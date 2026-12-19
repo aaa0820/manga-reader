@@ -6,13 +6,17 @@ import {
   toggleItemCategory, toggleShelf,
 } from "../store";
 import {
-  downloadChapter, downloadKey, downloading, isDownloaded, removeDownload,
+  cancelDownloadTask, downloadChapter, downloadKey, downloading,
+  enqueueDownloads, getDownloadTask, isDownloaded, removeDownload,
 } from "../downloads";
 import { extractCoverRgb } from "../coverColor";
+import { deleteLocalBook, LOCAL_SOURCE_ID } from "../local";
 import { isTauri } from "../platform";
 import type { Chapter, MangaDetail, MangaSummary } from "../types";
 import CachedImage from "../components/CachedImage.vue";
 import Icon from "../components/Icon.vue";
+import SourceSwitchSheet from "../components/SourceSwitchSheet.vue";
+import type { ChapterHint, SwitchOutcome } from "../switchSource";
 import { registerBackHandler } from "../back";
 
 const props = defineProps<{ sourceId: string; mangaId: string }>();
@@ -23,6 +27,8 @@ const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
   /** 点标签/查看推荐，去搜索页（返回回本页） */
   search: [sourceId: string, keyword: string];
+  /** 智能换源成功：父层把详情换成新源同名书（来处不变） */
+  switchSource: [outcome: SwitchOutcome];
 }>();
 
 const detail = ref<MangaDetail | null>(null);
@@ -55,12 +61,14 @@ watch(menuOpen, (open) => {
 });
 onBeforeUnmount(() => {
   unregisterMenu?.();
+  unregisterSelect?.();
   clearTimeout(toastTimer);
 });
 
 const displayChapters = computed(() =>
   reversed.value ? [...chapters.value].reverse() : chapters.value,
 );
+const isLocal = computed(() => props.sourceId === LOCAL_SOURCE_ID);
 const progress = computed(() => getProgress(props.sourceId, props.mangaId));
 const onShelf = computed(() => isOnShelf(props.sourceId, props.mangaId));
 const sourceName = computed(() => {
@@ -220,6 +228,24 @@ async function loadRecommendations() {
   }
 }
 
+/* 本地书删除：菜单里两段确认（第一次变「确认删除？」） */
+const deleteArmed = ref(false);
+async function askDeleteLocal() {
+  if (!deleteArmed.value) {
+    deleteArmed.value = true;
+    showToast("再点一次「删除本地漫画」确认，文件和进度一起删");
+    setTimeout(() => (deleteArmed.value = false), 3000);
+    return;
+  }
+  menuOpen.value = false;
+  try {
+    await deleteLocalBook(props.mangaId);
+    emit("back");
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : String(e));
+  }
+}
+
 function toggle() {
   if (!detail.value) return;
   toggleShelf({
@@ -283,7 +309,13 @@ function showToast(msg: string) {
 }
 async function onDownload(c: Chapter) {
   if (!detail.value) return;
-  if (downloading[downloadKey(props.sourceId, props.mangaId, c.id)]) return;
+  const key = downloadKey(props.sourceId, props.mangaId, c.id);
+  if (downloading[key]) {
+    // 排队/下载中再点 = 取消这一话
+    cancelDownloadTask(key);
+    showToast(getDownloadTask(props.sourceId, props.mangaId, c.id) ? "正在取消这一话…" : "已取消这一话的下载");
+    return;
+  }
   if (isDownloaded(props.sourceId, props.mangaId, c.id)) {
     removeDownload(downloadKey(props.sourceId, props.mangaId, c.id));
     showToast("已删除这一话的下载记录");
@@ -313,6 +345,95 @@ const continueDownloaded = computed(
     isDownloaded(props.sourceId, props.mangaId, continueChapter.value.id),
 );
 
+/* ---------- 批量下载：章节多选 ---------- */
+const selectMode = ref(false);
+const selectedIds = ref<Set<string>>(new Set());
+let unregisterSelect: (() => void) | undefined;
+watch(selectMode, (open) => {
+  unregisterSelect?.();
+  unregisterSelect = open
+    ? registerBackHandler(() => { exitSelectMode(); return true; })
+    : undefined;
+});
+function enterSelectMode() {
+  selectMode.value = true;
+  selectedIds.value = new Set();
+}
+function exitSelectMode() {
+  selectMode.value = false;
+  selectedIds.value = new Set();
+}
+function toggleSelect(c: Chapter) {
+  const next = new Set(selectedIds.value);
+  if (next.has(c.id)) next.delete(c.id);
+  else next.add(c.id);
+  selectedIds.value = next;
+}
+function selectChapters(list: Chapter[]) {
+  selectedIds.value = new Set(list.map((c) => c.id));
+}
+/** 未下载且不在队列的话（全选/未读快捷选都只选这些，省得选完又跳过） */
+function downloadable(list: Chapter[]): Chapter[] {
+  return list.filter(
+    (c) =>
+      !isDownloaded(props.sourceId, props.mangaId, c.id) &&
+      !getDownloadTask(props.sourceId, props.mangaId, c.id),
+  );
+}
+const selectedDownloadable = computed(() =>
+  downloadable(chapters.value.filter((c) => selectedIds.value.has(c.id))),
+);
+function batchDownload() {
+  if (!detail.value || !selectedIds.value.size) return;
+  const picked = chapters.value.filter((c) => selectedIds.value.has(c.id));
+  const r = enqueueDownloads(
+    picked.map((c) => ({
+      sourceId: props.sourceId,
+      mangaId: props.mangaId,
+      mangaTitle: detail.value!.title,
+      coverUrl: detail.value!.coverUrl,
+      chapter: c,
+      chapterTitle: chapterLabel(c),
+    })),
+  );
+  exitSelectMode();
+  const skipped = r.skippedDownloaded + r.skippedQueued;
+  showToast(
+    r.added
+      ? `已加入下载队列 ${r.added} 话${skipped ? `，跳过 ${skipped} 话（已下载/已在队列）` : ""}，在设置→下载管理看进度`
+      : "选中的都已下载或已在队列里",
+  );
+}
+
+/* ---------- 智能换源 ---------- */
+const showSwitch = ref(false);
+/** 详情加载失败时 detail 为空，书名从书架/进度里捞；都没有则弹层里手动输入 */
+const knownTitle = computed(
+  () =>
+    detail.value?.title ??
+    shelfItem(props.sourceId, props.mangaId)?.title ??
+    progress.value?.mangaTitle ??
+    "",
+);
+/** 对位提示：以进度话为准（没有进度就不带，换源后从第一话/详情开始） */
+const switchHint = computed<ChapterHint>(() => {
+  const p = progress.value;
+  if (!p) return {};
+  const idx = chapters.value.findIndex((c) => c.id === p.chapterId);
+  const ch = idx >= 0 ? chapters.value[idx] : undefined;
+  return {
+    number: ch?.number,
+    title: ch?.title ?? p.chapterTitle,
+    index: idx >= 0 ? idx : p.chapterIndex,
+    total: chapters.value.length || p.chapterTotal,
+    pageIndex: p.pageIndex,
+  };
+});
+function onSwitched(outcome: SwitchOutcome) {
+  showSwitch.value = false;
+  emit("switchSource", outcome);
+}
+
 onMounted(load);
 </script>
 
@@ -335,7 +456,7 @@ onMounted(load);
         </button>
         <span class="spacer"></span>
         <button
-          v-if="detail && chapters.length"
+          v-if="detail && chapters.length && !isLocal"
           class="detail-icon-btn"
           :aria-label="continueDownloaded ? '继续阅读话已下载，点按删除' : '下载继续阅读话'"
           :title="continueChapter ? `下载${chapterLabel(continueChapter)}` : '下载'"
@@ -353,8 +474,14 @@ onMounted(load);
           </button>
           <div v-if="menuOpen" class="detail-menu" @click.stop>
             <button @click="load"><Icon name="refresh" :size="18" />刷新详情</button>
-            <button :disabled="!sourceWebUrl" @click="openSourceWeb">
+            <button v-if="!isLocal" @click="menuOpen = false; showSwitch = true">
+              <Icon name="swap" :size="18" />智能换源
+            </button>
+            <button v-if="!isLocal" :disabled="!sourceWebUrl" @click="openSourceWeb">
               <Icon name="globe" :size="18" />原网页
+            </button>
+            <button v-if="isLocal" @click.stop="askDeleteLocal">
+              <Icon name="trash" :size="18" />{{ deleteArmed ? "确认删除？" : "删除本地漫画" }}
             </button>
           </div>
         </div>
@@ -387,6 +514,9 @@ onMounted(load);
       <div class="empty-title">加载失败</div>
       <p>{{ error }}</p>
       <button class="btn-tonal" @click="load">重试</button>
+      <button v-if="!isLocal" class="btn-tonal" @click="showSwitch = true">
+        <Icon name="swap" :size="17" />换个源看
+      </button>
     </div>
 
     <template v-else-if="detail">
@@ -411,6 +541,7 @@ onMounted(load);
             <span>进度记录</span>
           </button>
           <button
+            v-if="!isLocal"
             class="detail-op"
             :class="{ on: !!sourceWebUrl }"
             :disabled="!sourceWebUrl"
@@ -436,7 +567,7 @@ onMounted(load);
             v-for="c in store.categories" :key="c.id"
             class="chip" :class="{ active: itemCategories.includes(c.id) }"
             @click="toggleItemCategory(props.sourceId, props.mangaId, c.id)"
-          >{{ c.name }}</button>
+          >{{ c.name }}{{ c.hidden ? " · 隐藏" : "" }}</button>
         </div>
 
         <div v-if="detail.description" class="desc-block">
@@ -498,6 +629,14 @@ onMounted(load);
           <h2>共 {{ chapters.length }} 章</h2>
           <span v-if="unreadCount && progress" class="detail-ch-sub">{{ unreadCount }} 话未读</span>
           <span class="spacer"></span>
+          <button
+            v-if="!isLocal && chapters.length"
+            class="detail-select-btn"
+            :class="{ active: selectMode }"
+            @click="selectMode ? exitSelectMode() : enterSelectMode()"
+          >
+            <Icon name="download" :size="15" />{{ selectMode ? "取消多选" : "多选下载" }}
+          </button>
           <div v-if="chapters.length > 1" class="detail-order-seg" role="group" aria-label="章节顺序">
             <button :class="{ active: !reversed }" @click="reversed && toggleOrder()">正序</button>
             <button :class="{ active: reversed }" @click="!reversed && toggleOrder()">倒序</button>
@@ -508,6 +647,9 @@ onMounted(load);
           <div class="empty-icon"><Icon name="layers" :size="34" /></div>
           <div class="empty-title">暂时没有可读章节</div>
           <p>这个源下可能只有外链章节，或暂无中文/英文翻译。</p>
+          <button v-if="!isLocal" class="btn-tonal" @click="showSwitch = true">
+            <Icon name="swap" :size="17" />换个源看
+          </button>
         </div>
 
         <div v-else class="detail-ch-list">
@@ -515,10 +657,19 @@ onMounted(load);
             v-for="c in displayChapters"
             :key="c.id"
             class="detail-ch-item"
-            :class="chapterState(c)"
-            @click="emit('read', c, chapters, detail.title, detail.coverUrl)"
+            :class="[chapterState(c), { selected: selectMode && selectedIds.has(c.id) }]"
+            @click="selectMode ? toggleSelect(c) : emit('read', c, chapters, detail.title, detail.coverUrl)"
           >
             <span
+              v-if="selectMode"
+              class="detail-ch-check"
+              :class="{ on: selectedIds.has(c.id) }"
+              aria-hidden="true"
+            >
+              <Icon v-if="selectedIds.has(c.id)" name="check" :size="14" />
+            </span>
+            <span
+              v-else
               class="detail-ch-dot"
               :class="{ hide: chapterState(c) === 'read' }"
               aria-hidden="true"
@@ -531,10 +682,11 @@ onMounted(load);
               <span v-if="chapterSub(c)" class="detail-ch-sub2">{{ chapterSub(c) }}</span>
             </span>
             <span
+              v-if="!isLocal && !selectMode"
               class="detail-ch-download"
-              :class="{ done: isDownloaded(props.sourceId, props.mangaId, c.id) }"
+              :class="{ done: isDownloaded(props.sourceId, props.mangaId, c.id), failed: getDownloadTask(props.sourceId, props.mangaId, c.id)?.status === 'failed' }"
               role="button"
-              :aria-label="isDownloaded(props.sourceId, props.mangaId, c.id) ? '已下载，点按删除' : '下载这一话'"
+              :aria-label="downloading[downloadKey(props.sourceId, props.mangaId, c.id)] ? '下载中，点按取消' : isDownloaded(props.sourceId, props.mangaId, c.id) ? '已下载，点按删除' : getDownloadTask(props.sourceId, props.mangaId, c.id)?.status === 'failed' ? '下载失败，点按重试' : '下载这一话'"
               @click.stop="onDownload(c)"
             >
               <span
@@ -543,14 +695,46 @@ onMounted(load);
               >{{ downloading[downloadKey(props.sourceId, props.mangaId, c.id)] }}</span>
               <Icon
                 v-else
-                :name="isDownloaded(props.sourceId, props.mangaId, c.id) ? 'check' : 'download'"
+                :name="isDownloaded(props.sourceId, props.mangaId, c.id) ? 'check' : getDownloadTask(props.sourceId, props.mangaId, c.id)?.status === 'failed' ? 'refresh' : 'download'"
                 :size="18"
               />
             </span>
           </button>
         </div>
+
+        <!-- 多选下载底栏 -->
+        <div v-if="selectMode" class="detail-select-bar">
+          <div class="detail-select-quick">
+            <button @click="selectChapters(downloadable(chapters))">全选未下载</button>
+            <button @click="selectChapters(downloadable(chapters.filter((c) => chapterState(c) === 'unread')))">未读</button>
+            <button @click="selectChapters(downloadable(chapters.slice(-10)))">最新 10 话</button>
+            <button :disabled="!selectedIds.size" @click="selectedIds = new Set()">清空</button>
+          </div>
+          <div class="detail-select-actions">
+            <span class="detail-select-count">
+              已选 {{ selectedIds.size }} 话<template v-if="selectedIds.size !== selectedDownloadable.length"> · 可下 {{ selectedDownloadable.length }}</template>
+            </span>
+            <button class="detail-select-cancel" @click="exitSelectMode">取消</button>
+            <button
+              class="detail-select-go"
+              :disabled="!selectedDownloadable.length"
+              @click="batchDownload"
+            >
+              <Icon name="download" :size="17" />下载 {{ selectedDownloadable.length }} 话
+            </button>
+          </div>
+        </div>
       </div>
     </template>
+    <SourceSwitchSheet
+      v-if="showSwitch"
+      :current-source-id="props.sourceId"
+      :manga-id="props.mangaId"
+      :title="knownTitle"
+      :hint="switchHint"
+      @close="showSwitch = false"
+      @switched="onSwitched"
+    />
     <div v-if="toast" class="app-toast">{{ toast }}</div>
   </div>
 </template>

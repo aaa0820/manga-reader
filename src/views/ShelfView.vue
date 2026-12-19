@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
+import { t } from "../i18n";
 import { getProgress, settings, store, toggleShelf, updateSettings } from "../store";
 import { extractCoverRgb } from "../coverColor";
 import { getSource } from "../sources";
@@ -7,8 +8,23 @@ import type { Chapter, ShelfItem } from "../types";
 import MangaCard from "../components/MangaCard.vue";
 import CachedImage from "../components/CachedImage.vue";
 import EmptyState from "../components/EmptyState.vue";
+import LocalImport from "../components/LocalImport.vue";
 import Icon from "../components/Icon.vue";
 import { registerBackHandler } from "../back";
+import {
+  assignBookToSeries,
+  dissolveLocalSeries,
+  localBook,
+  localSeries,
+  LOCAL_SOURCE_ID,
+  moveBookInSeries,
+  renameLocalSeries,
+  seriesBooks,
+  seriesOfBook,
+  sortSeriesByVolume,
+  volumeLabelOf,
+  type LocalSeries,
+} from "../local";
 
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
@@ -43,19 +59,150 @@ function progressPercent(item: ShelfItem): number | undefined {
 
 /** 分类筛选：all 全部 / none 未分类 / 分类 id */
 const activeCategory = ref<string>("all");
+/* 隐藏分类：默认不显示（分类 chip 与其专属漫画都不露），
+ * 点「显示隐藏分类」后本次打开期间可见；离开书架再回来恢复隐藏 */
+const showHiddenCategories = ref(false);
+const hiddenCategoryIds = computed(
+  () => new Set(store.categories.filter((c) => c.hidden).map((c) => c.id)),
+);
+const hasHiddenCategories = computed(() => hiddenCategoryIds.value.size > 0);
+const visibleCategories = computed(() =>
+  store.categories.filter((c) => showHiddenCategories.value || !c.hidden),
+);
+/** 只归在隐藏分类里的书（同时也在可见分类/未分类的不算隐藏） */
+function isHiddenShelfItem(item: ShelfItem): boolean {
+  if (showHiddenCategories.value || !item.categoryIds?.length) return false;
+  return item.categoryIds.every((id) => hiddenCategoryIds.value.has(id));
+}
+const visibleShelf = computed(() => sortedShelf.value.filter((i) => !isHiddenShelfItem(i)));
 const filteredShelf = computed(() => {
-  if (activeCategory.value === "all") return sortedShelf.value;
+  if (activeCategory.value === "all") return visibleShelf.value;
   if (activeCategory.value === "none") {
-    return sortedShelf.value.filter((i) => !i.categoryIds?.length);
+    return visibleShelf.value.filter((i) => !i.categoryIds?.length);
   }
-  return sortedShelf.value.filter((i) =>
+  return visibleShelf.value.filter((i) =>
     i.categoryIds?.includes(activeCategory.value),
   );
 });
 function categoryCount(id: string): number {
-  if (id === "all") return store.shelf.length;
-  if (id === "none") return store.shelf.filter((i) => !i.categoryIds?.length).length;
-  return store.shelf.filter((i) => i.categoryIds?.includes(id)).length;
+  if (id === "all") return visibleShelf.value.length;
+  if (id === "none") return visibleShelf.value.filter((i) => !i.categoryIds?.length).length;
+  return visibleShelf.value.filter((i) => i.categoryIds?.includes(id)).length;
+}
+
+/* ---------- 本地系列合集：同系列本地书合并成一张系列卡 ---------- */
+interface ShelfEntry {
+  key: string;
+  title: string;
+  coverUrl?: string;
+  /** 单本书条目 */
+  item?: ShelfItem;
+  /** 系列条目（items 为当前筛选下在架的各卷，按系列内顺序） */
+  series?: LocalSeries;
+  items: ShelfItem[];
+}
+function toEntries(list: ShelfItem[]): ShelfEntry[] {
+  const seriesPresent = new Map<string, ShelfItem[]>();
+  for (const item of list) {
+    if (item.sourceId !== LOCAL_SOURCE_ID) continue;
+    const series = seriesOfBook(item.mangaId);
+    if (!series) continue;
+    const arr = seriesPresent.get(series.id) ?? [];
+    arr.push(item);
+    seriesPresent.set(series.id, arr);
+  }
+  const entries: ShelfEntry[] = [];
+  const emitted = new Set<string>();
+  for (const item of list) {
+    const series = item.sourceId === LOCAL_SOURCE_ID ? seriesOfBook(item.mangaId) : undefined;
+    const volumes = series ? seriesPresent.get(series.id) ?? [] : [];
+    if (series && volumes.length >= 2) {
+      if (emitted.has(series.id)) continue;
+      emitted.add(series.id);
+      const items = [...volumes].sort(
+        (a, b) => series.bookIds.indexOf(a.mangaId) - series.bookIds.indexOf(b.mangaId),
+      );
+      entries.push({
+        key: `series:${series.id}`,
+        title: series.name,
+        coverUrl: items[0]?.coverUrl,
+        series,
+        items,
+      });
+    } else {
+      entries.push({
+        key: `${item.sourceId}:${item.mangaId}`,
+        title: item.title,
+        coverUrl: item.coverUrl,
+        item,
+        items: [item],
+      });
+    }
+  }
+  return entries;
+}
+const filteredEntries = computed(() => toEntries(filteredShelf.value));
+const visibleEntries = computed(() => toEntries(visibleShelf.value));
+
+function entrySub(entry: ShelfEntry): string {
+  return entry.series
+    ? `本地漫画 · 合集 ${entry.items.length} 卷`
+    : sourceName(entry.items[0].sourceId);
+}
+function entryBadge(entry: ShelfEntry): string | undefined {
+  if (!entry.series) {
+    return progressBadge(entry.items[0].sourceId, entry.items[0].mangaId);
+  }
+  const reading = entryContinueItem(entry);
+  const badge = progressBadge(reading.sourceId, reading.mangaId);
+  return badge ?? `${entry.items.length} 卷`;
+}
+function entryHasProgress(entry: ShelfEntry): boolean {
+  return entry.items.some((i) => getProgress(i.sourceId, i.mangaId));
+}
+/** 系列继续阅读落点：最近读的那卷，没读过则第一卷 */
+function entryContinueItem(entry: ShelfEntry): ShelfItem {
+  let best = entry.items[0];
+  let bestAt = -1;
+  for (const item of entry.items) {
+    const at = getProgress(item.sourceId, item.mangaId)?.updatedAt ?? -1;
+    if (at > bestAt) {
+      bestAt = at;
+      best = item;
+    }
+  }
+  return best;
+}
+function entryProgressText(entry: ShelfEntry): string {
+  if (!entry.series) return progressText(entry.items[0]);
+  if (!entryHasProgress(entry)) return `合集 ${entry.items.length} 卷 · 还没开始读`;
+  const item = entryContinueItem(entry);
+  const book = localBook(item.mangaId);
+  const vol = book ? volumeLabelOf(book) : undefined;
+  return `合集 ${entry.items.length} 卷 · 读到${vol ? ` ${vol}` : `《${item.title}》`} · ${progressText(item)}`;
+}
+function entryProgressPercent(entry: ShelfEntry): number | undefined {
+  if (!entry.series) return progressPercent(entry.items[0]);
+  if (!entryHasProgress(entry)) return undefined;
+  let done = 0;
+  let total = 0;
+  for (const item of entry.items) {
+    const chapters = localBook(item.mangaId)?.chapterCount ?? 0;
+    const p = getProgress(item.sourceId, item.mangaId);
+    total += p?.chapterTotal ?? chapters;
+    if (p && p.chapterIndex !== undefined) done += p.chapterIndex + 1;
+  }
+  if (!total) return undefined;
+  return Math.min(100, Math.round((done / total) * 100));
+}
+
+function toggleShowHidden() {
+  showHiddenCategories.value = !showHiddenCategories.value;
+  // 收起隐藏分类时，若正看着某个隐藏分类，回到全部
+  if (
+    !showHiddenCategories.value &&
+    hiddenCategoryIds.value.has(activeCategory.value)
+  ) activeCategory.value = "all";
 }
 
 /** 书架排序（设置页可调）：最近添加 / 最近阅读 / 名称 */
@@ -92,20 +239,20 @@ const layouts = [
 const cfIndex = ref(0);
 watch(activeCategory, () => (cfIndex.value = 0));
 watch(
-  () => filteredShelf.value.length,
+  () => filteredEntries.value.length,
   (n) => {
     if (cfIndex.value >= n) cfIndex.value = Math.max(0, n - 1);
   },
 );
 
-const cfCurrent = computed(() => filteredShelf.value[cfIndex.value]);
+const cfCurrent = computed(() => filteredEntries.value[cfIndex.value]);
 
 /* 当前封面主色 -> 整页背景晕染；取色失败回退风格色（--primary-rgb） */
 const cfRgb = ref<string>("");
 const cfRgbPrev = ref<string>("");
 let colorToken = 0;
 let cfPrevTimer: number | undefined;
-async function extractCoverColor(item: ShelfItem | undefined) {
+async function extractCoverColor(item: { coverUrl?: string } | undefined) {
   const mine = ++colorToken;
   const rgb = await extractCoverRgb(item?.coverUrl);
   if (mine !== colorToken) return;
@@ -160,9 +307,14 @@ function pickSort(id: "added" | "recent" | "title") {
   openMenu.value = "";
 }
 function removeCurrent() {
-  const item = cfCurrent.value;
+  const entry = cfCurrent.value;
   openMenu.value = "";
-  if (item) toggleShelf(item);
+  if (entry?.item) toggleShelf(entry.item);
+}
+function dissolveCurrent() {
+  const entry = cfCurrent.value;
+  openMenu.value = "";
+  if (entry?.series) dissolveLocalSeries(entry.series.id);
 }
 /* 全部藏书展开区：点按切换，上滑展开 / 下滑收起 */
 const cfListOpen = ref(false);
@@ -180,7 +332,7 @@ function onCfListTouchEnd(e: TouchEvent) {
 
 /** 指示点窗口：最多 7 个，当前居中滑动 */
 const cfDots = computed(() => {
-  const n = filteredShelf.value.length;
+  const n = filteredEntries.value.length;
   if (n <= 7) return Array.from({ length: n }, (_, i) => i);
   const start = Math.min(Math.max(0, cfIndex.value - 3), n - 7);
   return Array.from({ length: 7 }, (_, i) => start + i);
@@ -188,10 +340,10 @@ const cfDots = computed(() => {
 
 /** 只渲染居中 ±2 本（性能：少两张大图合成层）；数量多时首尾循环，少时不重复同一本 */
 const cfEntries = computed(() => {
-  const list = filteredShelf.value;
+  const list = filteredEntries.value;
   const n = list.length;
   if (!n) return [];
-  const entries: { item: ShelfItem; offset: number; index: number }[] = [];
+  const entries: { item: ShelfEntry; offset: number; index: number }[] = [];
   if (n <= 5) {
     list.forEach((item, index) =>
       entries.push({ item, index, offset: index - cfIndex.value }),
@@ -206,7 +358,7 @@ const cfEntries = computed(() => {
 });
 
 function cfGo(delta: number) {
-  const n = filteredShelf.value.length;
+  const n = filteredEntries.value.length;
   if (n < 2) return;
   cfIndex.value = (cfIndex.value + delta + n) % n;
 }
@@ -263,16 +415,62 @@ function onCfPointerUp() {
 }
 function onCfCardClick(index: number, offset: number) {
   if (dragMoved) return;
-  const item = filteredShelf.value[index];
-  if (!item) return;
-  if (offset === 0) emit("open", item.sourceId, item.mangaId);
+  const entry = filteredEntries.value[index];
+  if (!entry) return;
+  if (offset === 0) openEntry(entry);
   else cfIndex.value = index;
+}
+
+
+/* ---------- 系列展开面板：各卷列表 + 整理 ---------- */
+const expandedSeriesId = ref("");
+const expandedSeries = computed(() =>
+  localSeries.find((x) => x.id === expandedSeriesId.value),
+);
+const expandedVolumes = computed(() =>
+  expandedSeries.value ? seriesBooks(expandedSeries.value) : [],
+);
+const seriesNameDraft = ref("");
+let unregisterSheet: (() => void) | undefined;
+watch(expandedSeriesId, (id) => {
+  unregisterSheet?.();
+  seriesNameDraft.value = expandedSeries.value?.name ?? "";
+  unregisterSheet = id
+    ? registerBackHandler(() => { expandedSeriesId.value = ""; return true; })
+    : undefined;
+});
+onBeforeUnmount(() => unregisterSheet?.());
+// 系列被解散/删空时自动关面板
+watch(expandedSeries, (series) => {
+  if (expandedSeriesId.value && !series) expandedSeriesId.value = "";
+});
+function openEntry(entry: ShelfEntry) {
+  if (entry.series) expandedSeriesId.value = entry.series.id;
+  else if (entry.item) emit("open", entry.item.sourceId, entry.item.mangaId);
+}
+function commitSeriesName() {
+  const series = expandedSeries.value;
+  if (!series) return;
+  if (!renameLocalSeries(series.id, seriesNameDraft.value)) {
+    seriesNameDraft.value = series.name;
+  }
+}
+function openVolume(bookId: string) {
+  expandedSeriesId.value = "";
+  emit("open", LOCAL_SOURCE_ID, bookId);
+}
+function volumeProgressText(bookId: string): string {
+  const p = getProgress(LOCAL_SOURCE_ID, bookId);
+  if (!p) return "还没开始读";
+  const page = p.pageTotal ? ` · 第 ${p.pageIndex + 1}/${p.pageTotal} 页` : "";
+  return `读到 ${p.chapterTitle}${page}`;
 }
 
 /* 继续阅读：有进度直达阅读器（同历史页），没进度进详情选话 */
 const busyKey = ref("");
 const readError = ref("");
-async function continueRead(item: ShelfItem) {
+async function continueRead(entry: ShelfEntry) {
+  const item = entryContinueItem(entry);
   const p = getProgress(item.sourceId, item.mangaId);
   if (!p) {
     emit("open", item.sourceId, item.mangaId);
@@ -296,17 +494,17 @@ async function continueRead(item: ShelfItem) {
 
 /* ---------- 双排流动：上下两排反向匀速无缝滚动 ---------- */
 /** 每排封面序列：奇偶分排、封顶 20 本、不足 8 本重复补齐撑满宽度 */
-function flowSequence(parity: number): ShelfItem[] {
-  const list = filteredShelf.value;
+function flowSequence(parity: number): ShelfEntry[] {
+  const list = filteredEntries.value;
   let row = list.filter((_, i) => i % 2 === parity).slice(0, 20);
   if (!row.length) row = list.slice(0, 1);
-  const seq: ShelfItem[] = [];
+  const seq: ShelfEntry[] = [];
   while (seq.length < 8 && row.length) seq.push(...row);
   return seq.slice(0, Math.max(8, row.length));
 }
 const flowRowA = computed(() => flowSequence(0));
 const flowRowB = computed(() => flowSequence(1));
-function flowDuration(seq: ShelfItem[]): string {
+function flowDuration(seq: ShelfEntry[]): string {
   return `${Math.max(28, seq.length * 4.5)}s`;
 }
 
@@ -327,23 +525,30 @@ function onVisibility() {
 onMounted(() => document.addEventListener("visibilitychange", onVisibility));
 onBeforeUnmount(() => document.removeEventListener("visibilitychange", onVisibility));
 onActivated(() => (pageActive.value = true));
-onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
+onDeactivated(() => {
+  pageActive.value = false;
+  openMenu.value = "";
+  expandedSeriesId.value = "";
+  // 离开书架即恢复隐藏，下次进来需重新手动显示
+  if (showHiddenCategories.value) toggleShowHidden();
+});
 </script>
 
 <template>
-  <div class="page shelf-page" :class="{ 'shelf-page-cf': settings.shelfLayout === 'coverflow' && store.shelf.length, 'shelf-anim-paused': cfAnimPaused }">
+  <div class="page shelf-page" :class="{ 'shelf-page-cf': settings.shelfLayout === 'coverflow' && visibleShelf.length, 'shelf-anim-paused': cfAnimPaused }">
     <!-- 3D 布局：当前封面主色晕染整页，切换书籍交叉淡入 -->
-    <template v-if="settings.shelfLayout === 'coverflow' && store.shelf.length">
+    <template v-if="settings.shelfLayout === 'coverflow' && visibleShelf.length">
       <div v-if="cfRgbPrev" class="shelf-cf-bg" :style="cfBgStyle(cfRgbPrev)"></div>
       <div :key="cfRgb" class="shelf-cf-bg shelf-cf-bg-in" :style="cfBgStyle(cfRgb)"></div>
     </template>
 
     <div
-      v-if="settings.shelfLayout === 'coverflow' && store.shelf.length"
+      v-if="settings.shelfLayout === 'coverflow' && visibleShelf.length"
       class="shelf-cf-head"
     >
-      <h1>书架</h1>
+      <h1>{{ t("page.shelfShort") }}</h1>
       <div class="shelf-cf-head-actions">
+        <LocalImport variant="round" />
         <button class="shelf-round-btn" aria-label="搜索漫画" @click="emit('goSearch')">
           <Icon name="search" :size="23" />
         </button>
@@ -368,27 +573,30 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
     </div>
 
     <div v-else class="page-head-lg">
-      <h1>我的书架</h1>
+      <h1>{{ t("page.shelf") }}</h1>
       <p>
         {{
-          store.shelf.length
-            ? `共 ${store.shelf.length} 部 · 在详情页点爱心，喜欢的漫画会出现在这里`
+          visibleShelf.length
+            ? `共 ${visibleEntries.length} 部${visibleEntries.length !== visibleShelf.length ? `（含合集，共 ${visibleShelf.length} 卷/部）` : ""} · 在详情页点爱心，喜欢的漫画会出现在这里`
             : "在详情页点爱心，喜欢的漫画会出现在这里"
         }}
       </p>
     </div>
 
-    <EmptyState
-      v-if="store.shelf.length === 0"
-      icon="heart"
-      title="还没有收藏"
-      desc="在详情页点按爱心，喜欢的漫画会收进这面海报墙"
-      action-label="去发现漫画"
-      @action="emit('goSearch')"
-    />
+    <template v-if="store.shelf.length === 0">
+      <EmptyState
+        icon="heart"
+        title="还没有收藏"
+        desc="在详情页点按爱心，或导入本机的 CBZ/ZIP/EPUB/7Z/PDF/图片漫画"
+        action-label="去发现漫画"
+        @action="emit('goSearch')"
+      />
+      <div class="shelf-empty-import"><LocalImport /></div>
+    </template>
 
     <template v-else>
       <div v-if="settings.shelfLayout !== 'coverflow'" class="shelf-toolbar">
+        <LocalImport />
         <div class="segmented shelf-layout-switch" role="tablist" aria-label="书架布局">
           <button
             v-for="l in layouts"
@@ -405,19 +613,28 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
         <button class="chip" :class="{ active: activeCategory === 'all' }"
           @click="activeCategory = 'all'">全部 {{ categoryCount('all') }}</button>
         <button
-          v-for="c in store.categories" :key="c.id"
-          class="chip" :class="{ active: activeCategory === c.id }"
+          v-for="c in visibleCategories" :key="c.id"
+          class="chip"
+          :class="{ active: activeCategory === c.id, 'shelf-cat-hidden-chip': c.hidden }"
           @click="activeCategory = c.id"
-        >{{ c.name }} {{ categoryCount(c.id) }}</button>
+        >{{ c.name }}{{ c.hidden ? " · 隐藏" : "" }} {{ categoryCount(c.id) }}</button>
         <button class="chip" :class="{ active: activeCategory === 'none' }"
           @click="activeCategory = 'none'">未分类 {{ categoryCount('none') }}</button>
+        <button
+          v-if="hasHiddenCategories"
+          class="chip shelf-cat-hidden-chip"
+          :aria-pressed="showHiddenCategories"
+          @click="toggleShowHidden"
+        >{{ showHiddenCategories ? "收起隐藏分类" : "显示隐藏分类" }}</button>
       </div>
 
       <EmptyState
-        v-if="filteredShelf.length === 0"
+        v-if="filteredEntries.length === 0"
         icon="book"
-        title="这个分类还没有漫画"
-        desc="在漫画详情页可以把已收藏的漫画归到分类里"
+        :title="hasHiddenCategories && !showHiddenCategories && activeCategory === 'all' ? '这里没有可见的漫画' : '这个分类还没有漫画'"
+        :desc="hasHiddenCategories && !showHiddenCategories && activeCategory === 'all'
+          ? '漫画都在隐藏分类里，点上方「显示隐藏分类」查看'
+          : '在漫画详情页可以把已收藏的漫画归到分类里'"
       />
 
       <!-- 网格 -->
@@ -427,13 +644,13 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
         :style="settings.shelfColumns ? { gridTemplateColumns: `repeat(${settings.shelfColumns}, 1fr)` } : undefined"
       >
         <MangaCard
-          v-for="item in filteredShelf"
-          :key="`${item.sourceId}:${item.mangaId}`"
-          :title="item.title"
-          :cover-url="item.coverUrl"
-          :sub="sourceName(item.sourceId)"
-          :badge="settings.shelfShowProgress ? progressBadge(item.sourceId, item.mangaId) : undefined"
-          @open="emit('open', item.sourceId, item.mangaId)"
+          v-for="entry in filteredEntries"
+          :key="entry.key"
+          :title="entry.title"
+          :cover-url="entry.coverUrl"
+          :sub="entrySub(entry)"
+          :badge="settings.shelfShowProgress || entry.series ? entryBadge(entry) : undefined"
+          @open="openEntry(entry)"
         />
       </div>
 
@@ -457,7 +674,7 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
           >
             <button
               v-for="e in cfEntries"
-              :key="`${e.item.sourceId}:${e.item.mangaId}`"
+              :key="e.item.key"
               class="shelf-cf-card"
               :class="{ center: e.offset === 0 }"
               :style="cfStyle(e.offset)"
@@ -473,6 +690,9 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
                 <span v-if="!e.item.coverUrl" class="shelf-cover-fallback">
                   <Icon name="book" :size="40" />
                 </span>
+                <span v-if="e.item.series" class="shelf-series-badge">
+                  <Icon name="layers" :size="13" />{{ e.item.items.length }} 卷
+                </span>
                 <span class="shelf-cf-shine" aria-hidden="true"></span>
               </span>
             </button>
@@ -482,10 +702,10 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
         <div v-if="cfCurrent" class="shelf-cf-info">
           <h2 :key="`t-${cfIndex}`" class="shelf-cf-info-in">{{ cfCurrent.title }}</h2>
           <p :key="`p-${cfIndex}`" class="shelf-cf-info-in shelf-cf-info-in-delay">
-            {{ sourceName(cfCurrent.sourceId) }} ·
-            {{ progressPercent(cfCurrent) !== undefined
-              ? `已读 ${progressPercent(cfCurrent)}%`
-              : progressText(cfCurrent) }}
+            {{ entrySub(cfCurrent) }} ·
+            {{ entryProgressPercent(cfCurrent) !== undefined
+              ? `已读 ${entryProgressPercent(cfCurrent)}%`
+              : entryProgressText(cfCurrent) }}
           </p>
           <div class="shelf-cf-actions">
             <button
@@ -494,7 +714,7 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
               @click="continueRead(cfCurrent)"
             >
               <Icon name="bookOpen" :size="20" />
-              {{ busyKey ? "加载中…" : getProgress(cfCurrent.sourceId, cfCurrent.mangaId) ? "继续阅读" : "开始阅读" }}
+              {{ busyKey ? "加载中…" : entryHasProgress(cfCurrent) ? "继续阅读" : "开始阅读" }}
             </button>
             <div class="shelf-menu-wrap">
               <button
@@ -504,8 +724,14 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
                 <Icon name="moreHorizontal" :size="23" />
               </button>
               <div v-if="openMenu === 'book'" class="shelf-menu shelf-menu-up">
-                <button @click="openMenu = ''; emit('open', cfCurrent.sourceId, cfCurrent.mangaId)">查看详情</button>
-                <button class="danger" @click="removeCurrent">移出书架</button>
+                <template v-if="cfCurrent.series">
+                  <button @click="openMenu = ''; openEntry(cfCurrent)">查看各卷</button>
+                  <button class="danger" @click="dissolveCurrent">解散合集</button>
+                </template>
+                <template v-else>
+                  <button @click="openMenu = ''; openEntry(cfCurrent)">查看详情</button>
+                  <button class="danger" @click="removeCurrent">移出书架</button>
+                </template>
               </div>
             </div>
           </div>
@@ -529,18 +755,18 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
           >
             <Icon name="bookOpen" :size="21" />
             <span>全部藏书</span>
-            <span class="shelf-cf-all-count">{{ filteredShelf.length }}</span>
+            <span class="shelf-cf-all-count">{{ filteredEntries.length }}</span>
             <Icon :name="cfListOpen ? 'chevronDown' : 'chevronUp'" :size="20" />
           </button>
           <div class="shelf-cf-all-body" :class="{ open: cfListOpen }">
             <div class="shelf-cf-all-inner">
               <div class="shelf-list">
                 <button
-                  v-for="(item, i) in filteredShelf"
-                  :key="`${item.sourceId}:${item.mangaId}`"
+                  v-for="(item, i) in filteredEntries"
+                  :key="item.key"
                   class="shelf-list-row"
                   :class="{ current: i === cfIndex }"
-                  @click="emit('open', item.sourceId, item.mangaId)"
+                  @click="openEntry(item)"
                 >
                   <span class="shelf-list-cover">
                     <CachedImage :src="item.coverUrl" :alt="item.title" />
@@ -551,16 +777,16 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
                   <span class="shelf-list-main">
                     <span class="shelf-list-title">{{ item.title }}</span>
                     <small>
-                      {{ sourceName(item.sourceId) }} ·
-                      {{ progressPercent(item) !== undefined
-                        ? `已读 ${progressPercent(item)}%`
-                        : progressText(item) }}
+                      {{ entrySub(item) }} ·
+                      {{ entryProgressPercent(item) !== undefined
+                        ? `已读 ${entryProgressPercent(item)}%`
+                        : entryProgressText(item) }}
                     </small>
                     <span
-                      v-if="settings.shelfShowProgress && progressPercent(item) !== undefined"
+                      v-if="settings.shelfShowProgress && entryProgressPercent(item) !== undefined"
                       class="shelf-progress-bar"
                     >
-                      <span :style="{ width: `${progressPercent(item)}%` }"></span>
+                      <span :style="{ width: `${entryProgressPercent(item)}%` }"></span>
                     </span>
                   </span>
                   <span v-if="i === cfIndex" class="shelf-list-current">正在看</span>
@@ -591,10 +817,10 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
               <template v-for="copy in 2" :key="copy">
                 <button
                   v-for="(item, i) in flowRowA"
-                  :key="`${copy}-${i}-${item.sourceId}:${item.mangaId}`"
+                  :key="`${copy}-${i}-${item.key}`"
                   class="shelf-flow-cover"
                   :aria-label="item.title"
-                  @click="emit('open', item.sourceId, item.mangaId)"
+                  @click="openEntry(item)"
                 >
                   <CachedImage :src="item.coverUrl" :alt="item.title" />
                   <span v-if="!item.coverUrl" class="shelf-cover-fallback">
@@ -612,10 +838,10 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
               <template v-for="copy in 2" :key="copy">
                 <button
                   v-for="(item, i) in flowRowB"
-                  :key="`${copy}-${i}-${item.sourceId}:${item.mangaId}`"
+                  :key="`${copy}-${i}-${item.key}`"
                   class="shelf-flow-cover"
                   :aria-label="item.title"
-                  @click="emit('open', item.sourceId, item.mangaId)"
+                  @click="openEntry(item)"
                 >
                   <CachedImage :src="item.coverUrl" :alt="item.title" />
                   <span v-if="!item.coverUrl" class="shelf-cover-fallback">
@@ -629,10 +855,10 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
 
         <div class="shelf-list">
           <button
-            v-for="item in filteredShelf"
-            :key="`${item.sourceId}:${item.mangaId}`"
+            v-for="item in filteredEntries"
+            :key="item.key"
             class="shelf-list-row"
-            @click="emit('open', item.sourceId, item.mangaId)"
+            @click="openEntry(item)"
           >
             <span class="shelf-list-cover">
               <CachedImage :src="item.coverUrl" :alt="item.title" />
@@ -642,12 +868,12 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
             </span>
             <span class="shelf-list-main">
               <span class="shelf-list-title">{{ item.title }}</span>
-              <small>{{ sourceName(item.sourceId) }} · {{ progressText(item) }}</small>
+              <small>{{ entrySub(item) }} · {{ entryProgressText(item) }}</small>
               <span
-                v-if="settings.shelfShowProgress && progressPercent(item) !== undefined"
+                v-if="settings.shelfShowProgress && entryProgressPercent(item) !== undefined"
                 class="shelf-progress-bar"
               >
-                <span :style="{ width: `${progressPercent(item)}%` }"></span>
+                <span :style="{ width: `${entryProgressPercent(item)}%` }"></span>
               </span>
             </span>
             <Icon name="chevronRight" :size="18" />
@@ -655,5 +881,91 @@ onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
         </div>
       </div>
     </template>
+  
+    <!-- 系列展开：各卷列表，可排序/移出/解散 -->
+    <div
+      v-if="expandedSeries"
+      class="sheet-mask"
+      @click.self="expandedSeriesId = ''"
+    >
+      <div class="source-sheet shelf-series-sheet" role="dialog" aria-label="系列各卷">
+        <div class="sheet-handle"></div>
+        <div class="sheet-head">
+          <div class="sheet-head-main">
+            <input
+              v-model="seriesNameDraft"
+              class="shelf-series-name"
+              aria-label="系列名"
+              @change="commitSeriesName"
+              @keyup.enter="($event.target as HTMLInputElement).blur()"
+            />
+            <p>本地合集 · {{ expandedVolumes.length }} 卷 · 点一卷打开，上下移调整顺序</p>
+          </div>
+          <button class="sheet-round-btn" aria-label="关闭" @click="expandedSeriesId = ''">
+            <Icon name="x" :size="20" />
+          </button>
+        </div>
+        <div class="shelf-series-actions">
+          <button class="btn-tonal" @click="sortSeriesByVolume(expandedSeries.id)">
+            按卷号排序
+          </button>
+          <button
+            class="btn-tonal set-danger-btn"
+            @click="dissolveLocalSeries(expandedSeries.id)"
+          >
+            解散合集
+          </button>
+        </div>
+        <div class="source-sheet-list shelf-series-list">
+          <div
+            v-for="(book, i) in expandedVolumes"
+            :key="book.id"
+            class="shelf-series-row"
+          >
+            <button class="shelf-series-main" @click="openVolume(book.id)">
+              <span class="shelf-list-cover">
+                <CachedImage :src="book.coverUrl" :alt="book.title" />
+              </span>
+              <span class="shelf-list-main">
+                <span class="shelf-list-title">
+                  <span v-if="volumeLabelOf(book)" class="shelf-series-vol">
+                    {{ volumeLabelOf(book) }}
+                  </span>
+                  {{ book.title }}
+                </span>
+                <small>
+                  {{ book.format.toUpperCase() }} · {{ book.chapterCount }} 章 ·
+                  {{ book.pageCount }} 页 · {{ volumeProgressText(book.id) }}
+                </small>
+              </span>
+            </button>
+            <span class="shelf-series-ops">
+              <button
+                class="shelf-series-op" aria-label="上移一卷" :disabled="i === 0"
+                @click="moveBookInSeries(expandedSeries.id, book.id, -1)"
+              >
+                <Icon name="chevronUp" :size="17" />
+              </button>
+              <button
+                class="shelf-series-op" aria-label="下移一卷"
+                :disabled="i === expandedVolumes.length - 1"
+                @click="moveBookInSeries(expandedSeries.id, book.id, 1)"
+              >
+                <Icon name="chevronDown" :size="17" />
+              </button>
+              <button
+                class="shelf-series-op" aria-label="移出合集"
+                @click="assignBookToSeries(book.id, null)"
+              >
+                <Icon name="x" :size="16" />
+              </button>
+            </span>
+          </div>
+          <p v-if="!expandedVolumes.length" class="shelf-series-empty">
+            这个合集里已经没有卷了。
+          </p>
+        </div>
+      </div>
+    </div>
   </div>
 </template>

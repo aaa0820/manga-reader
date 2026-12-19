@@ -7,11 +7,13 @@ import MangaCard from "../components/MangaCard.vue";
 import HomeCarousel from "../components/HomeCarousel.vue";
 import Icon from "../components/Icon.vue";
 import { registerBackHandler } from "../back";
+import { coverBlurred, filterByPrivacy } from "../privacy";
+import { unreadFeedCount } from "../updates";
 
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
   search: [sourceId: string, keyword: string];
-  goHistory: [];
+  goHistory: []; goFeed: []; goLatest: [];
   goSources: [];
   goRepo: [];
 }>();
@@ -85,10 +87,25 @@ function quickAction(fn: () => void) {
 }
 let loadSeq = 0;
 
-/** 轮播取当前分区前几本：普通列表取 items，分组型取第一个分组 */
-const carouselItems = computed(() =>
-  items.value.length ? items.value : (parts.value[0]?.items ?? []),
+/* 屏蔽与隐私：关键词命中/成人隐藏的先过滤，轮播与网格共用过滤结果 */
+const visibleItems = computed(() => filterByPrivacy(items.value, current.value?.adult));
+const visibleParts = computed(() =>
+  parts.value.map((p) => ({ title: p.title, ...filterByPrivacy(p.items, current.value?.adult) })),
 );
+const privacyHiddenCount = computed(
+  () =>
+    visibleItems.value.hiddenCount +
+    visibleParts.value.reduce((n, p) => n + p.hiddenCount, 0),
+);
+
+/** 轮播取当前分区前几本：普通列表取 items，分组型取第一个分组；
+ *  安全模式模糊时成人条目不进全幅轮播（大图模糊也不合适，直接排除） */
+const carouselItems = computed(() => {
+  const list = visibleItems.value.visible.length
+    ? visibleItems.value.visible
+    : (visibleParts.value[0]?.visible ?? []);
+  return list.filter((m) => !coverBlurred(m, current.value?.adult));
+});
 const carouselKey = computed(
   () => `${current.value?.id ?? ""}:${sectionIdx.value}:${categoryIdx.value}`,
 );
@@ -268,40 +285,50 @@ onMounted(loadFirst);
     </div>
 
     <template v-else>
-      <template v-if="parts.some((p) => p.items.length)">
-        <section v-for="(part, pi) in parts" :key="pi" class="home-part">
-          <h2 v-if="part.title" class="part-title">{{ part.title }}</h2>
-          <div class="manga-grid">
+      <template v-if="visibleParts.some((p) => p.visible.length)">
+        <section v-for="(part, pi) in visibleParts" :key="pi" class="home-part">
+          <h2 v-if="part.title && part.visible.length" class="part-title">{{ part.title }}</h2>
+          <div v-if="part.visible.length" class="manga-grid">
             <MangaCard
-              v-for="m in part.items"
+              v-for="m in part.visible"
               :key="`${m.sourceId}:${m.id}`"
               :title="m.title"
               :cover-url="m.coverUrl"
               :sub="m.author ?? ''"
+              :blurred="coverBlurred(m, current?.adult)"
               @open="emit('open', m.sourceId, m.id)"
             />
           </div>
         </section>
       </template>
-      <div v-else-if="items.length" class="manga-grid">
+      <div v-else-if="visibleItems.visible.length" class="manga-grid">
         <MangaCard
-          v-for="m in items"
+          v-for="m in visibleItems.visible"
           :key="`${m.sourceId}:${m.id}`"
           :title="m.title"
           :cover-url="m.coverUrl"
           :sub="m.author ?? ''"
+          :blurred="coverBlurred(m, current?.adult)"
           @open="emit('open', m.sourceId, m.id)"
         />
       </div>
       <div v-else class="empty-state">
         <div class="empty-icon"><Icon name="compass" :size="34" /></div>
         <div class="empty-title">这里暂时没有内容</div>
-        <p>
+        <p v-if="privacyHiddenCount">
+          本页 {{ privacyHiddenCount }} 本已被关键词屏蔽 / NSFW 安全模式隐藏，
+          可在设置 → 屏蔽与隐私里调整。
+        </p>
+        <p v-else>
           「{{ current?.name }}」的「{{ section?.title }}」分区返回了空列表，
           可能是源站暂时无数据、接口变化，或当前网络出口被源站拦截。
         </p>
         <button class="btn-tonal" :disabled="loading" @click="loadFirst">重试</button>
       </div>
+
+      <p v-if="privacyHiddenCount && (visibleItems.visible.length || visibleParts.some((p) => p.visible.length))" class="privacy-hidden-note">
+        已按屏蔽与隐私设置隐藏 {{ privacyHiddenCount }} 本
+      </p>
 
       <p v-if="error" class="manager-msg">{{ error }}</p>
       <div v-if="hasMore" class="load-more-row">
@@ -351,7 +378,7 @@ onMounted(loadFirst);
       </section>
     </div>
 
-    <!-- 快捷入口：高透毛玻璃面板浮在大图上；历史只在这里进（书架在底栏，不重复放）。
+    <!-- 快捷入口：高透毛玻璃面板浮在大图上；历史与更新流只在这里进（书架在底栏，不重复放）。
          常驻预渲染只切 class：每次 v-if 新挂载时 backdrop-filter 首帧未生效会闪一下 -->
     <div
       class="quick-mask"
@@ -385,6 +412,17 @@ onMounted(loadFirst);
         <div class="quick-grid">
           <button class="quick-item" @click="quickAction(() => emit('goHistory'))">
             <span class="quick-circle"><Icon name="history" :size="22" /></span>历史
+          </button>
+          <button class="quick-item" @click="quickAction(() => emit('goFeed'))">
+            <span class="quick-circle">
+              <Icon name="bell" :size="22" />
+              <span v-if="unreadFeedCount" class="quick-badge">
+                {{ unreadFeedCount > 99 ? "99+" : unreadFeedCount }}
+              </span>
+            </span>更新
+          </button>
+          <button class="quick-item" @click="quickAction(() => emit('goLatest'))">
+            <span class="quick-circle"><Icon name="sparkles" :size="22" /></span>最新
           </button>
           <button class="quick-item" @click="goCategories">
             <span class="quick-circle"><Icon name="grid" :size="22" /></span>全部分类

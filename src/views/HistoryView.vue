@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
+import { t } from "../i18n";
 import { deleteProgress, store } from "../store";
 import { getSource } from "../sources";
 import type { Chapter } from "../types";
@@ -209,7 +210,7 @@ onBeforeUnmount(() => {
         <Icon name="back" :size="22" />
       </button>
       <div>
-        <h1>阅读历史</h1>
+        <h1>{{ t("page.history") }}</h1>
         <p v-if="items.length">{{ items.length }} 条记录 · 接着上次的进度继续看</p>
         <p v-else>读过的漫画会出现在这里</p>
       </div>
