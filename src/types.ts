@@ -17,6 +17,10 @@ export interface MangaSummary {
   author?: string;
   /** 连载状态等简短说明 */
   status?: string;
+  /** 标签（源在列表里给时才有；关键词屏蔽/成人判定用） */
+  tags?: string[];
+  /** 源明确标记为成人内容 */
+  adult?: boolean;
 }
 
 /** 漫画详情 */
@@ -76,6 +80,8 @@ export interface MangaSource {
   id: string;
   name: string;
   description: string;
+  /** 成人源（源声明或用户在源管理手动标记）；NSFW 安全模式据此处理 */
+  adult?: boolean;
   /** 源站主页链接（阅读器「原网页」用）；没有的源省略 */
   webUrl?: string;
   /** 某部漫画在源站的页面链接；省略时回退 webUrl */
@@ -108,6 +114,8 @@ export interface ShelfCategory {
   id: string;
   name: string;
   createdAt: number;
+  /** 隐藏分类：书架默认不显示该分类及其专属漫画，需手动点「显示隐藏分类」 */
+  hidden?: boolean;
 }
 
 /** 阅读进度 */

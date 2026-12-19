@@ -3,7 +3,16 @@
  * 打包成一个 JSON 文件导出；导入时先校验格式再整体替换。
  * 注意备份里含源的 cookies 等本地数据，只应自己保管，不要外传。
  */
-import { replaceLocalData, settings, store, type AppSettings } from "./store";
+import {
+  bookReaderSettings,
+  replaceBookReaderSettings,
+  replaceLocalData,
+  sanitizeBookReaderSettings,
+  settings,
+  store,
+  type AppSettings,
+  type BookReaderSettings,
+} from "./store";
 import { bumpSources, pinnedSourceIds, replacePinnedSources } from "./sources";
 import {
   loadStoredSources,
@@ -13,8 +22,34 @@ import {
 import type { ReadingProgress, ShelfCategory, ShelfItem } from "./types";
 import { downloads, replaceDownloads, type DownloadedChapter } from "./downloads";
 import { applySourceRepoBackup, exportSourceRepoBackup } from "./sourceRepos";
+import { readingStats, replaceReadingStats, type ReadingStats } from "./stats";
+import {
+  replaceSavedSearches,
+  sanitizeSavedSearches,
+  savedSearches,
+  type SavedSearch,
+} from "./savedSearches";
+import {
+  reloadUpdateState,
+  sanitizeUpdateFeed,
+  updateFeed,
+  UPDATE_FEED_KEY,
+  UPDATE_SNAPSHOT_KEY,
+  type UpdateFeedEntry,
+} from "./updates";
+import {
+  exportLocalSeries,
+  replaceLocalSeries,
+  sanitizeLocalSeries,
+} from "./local";
+import {
+  exportAiTranslations,
+  replaceAiTranslations,
+  sanitizeAiTranslations,
+  type AiTranslationEntry,
+} from "./aiTranslate";
 
-export const UPDATE_SNAPSHOT_KEY = "manga-reader:update-snapshot";
+export { UPDATE_SNAPSHOT_KEY };
 
 export interface BackupFile {
   app: "manga-reader";
@@ -28,11 +63,23 @@ export interface BackupFile {
   categories?: ShelfCategory[];
   downloads?: Record<string, DownloadedChapter>;
   updateSnapshot?: unknown;
+  /** Feed 更新流条目（含已读标记）；旧备份没有 */
+  updateFeed?: UpdateFeedEntry[];
+  /** 阅读统计（时长/页数/话数/排行）；旧备份没有，恢复时保留本机 */
+  readingStats?: ReadingStats;
   /** 已保存的源库（index.json）地址列表与当前源库；旧备份没有这几项 */
   sourceRepos?: string[];
   currentSourceRepo?: string;
   lastSourceUrl?: string;
   pinnedSources?: string[];
+  /** 每本独立阅读设置（模式/方向/滤镜覆盖）；旧备份没有，恢复时保留本机 */
+  bookReaderSettings?: Record<string, BookReaderSettings>;
+  /** 保存搜索（关键词+范围）；旧备份没有，恢复时保留本机 */
+  savedSearches?: SavedSearch[];
+  /** AI 译文缓存（不含接口配置与 Key，Key 只存本机）；旧备份没有，恢复时保留本机 */
+  aiTranslations?: Record<string, AiTranslationEntry>;
+  /** 本地书合集/系列收纳（只存 bookId 引用，书文件不在备份里）；旧备份没有，恢复时保留本机 */
+  localSeries?: unknown;
 }
 
 export function buildBackup(): BackupFile {
@@ -55,7 +102,16 @@ export function buildBackup(): BackupFile {
     categories: store.categories,
     downloads: { ...downloads },
     updateSnapshot,
+    updateFeed: [...updateFeed.entries],
+    readingStats: JSON.parse(JSON.stringify(readingStats)) as ReadingStats,
     pinnedSources: [...pinnedSourceIds()],
+    bookReaderSettings: JSON.parse(JSON.stringify(bookReaderSettings)) as Record<
+      string,
+      BookReaderSettings
+    >,
+    savedSearches: JSON.parse(JSON.stringify(savedSearches)) as SavedSearch[],
+    aiTranslations: exportAiTranslations(),
+    localSeries: exportLocalSeries(),
     ...exportSourceRepoBackup(),
   };
 }
@@ -127,6 +183,7 @@ export function parseBackup(text: string): BackupFile {
     s.settings = isObj(s.settings) ? s.settings : {};
     s.data = isObj(s.data) ? s.data : {};
     s.cookies = isObj(s.cookies) ? s.cookies : {};
+    if (typeof s.adult !== "boolean") delete s.adult;
   }
   if (raw.categories !== undefined) {
     if (!Array.isArray(raw.categories)) throw new Error("备份格式不正确：categories 不是数组。");
@@ -135,6 +192,7 @@ export function parseBackup(text: string): BackupFile {
         throw new Error("备份格式不正确：书架分类字段缺失。");
       }
       c.createdAt = isNum(c.createdAt) ? c.createdAt : Date.now();
+      if (c.hidden !== true) delete c.hidden;
     }
   }
   if (raw.downloads !== undefined) {
@@ -164,6 +222,33 @@ export function parseBackup(text: string): BackupFile {
   }
   if (raw.lastSourceUrl !== undefined && !isStr(raw.lastSourceUrl)) {
     throw new Error("备份格式不正确：lastSourceUrl 不是字符串。");
+  }
+  if (raw.updateFeed !== undefined) {
+    raw.updateFeed = sanitizeUpdateFeed(raw.updateFeed);
+  }
+  if (raw.readingStats !== undefined && !isObj(raw.readingStats)) {
+    throw new Error("备份格式不正确：readingStats 不是对象。");
+  }
+  if (raw.bookReaderSettings !== undefined) {
+    if (!isObj(raw.bookReaderSettings)) {
+      throw new Error("备份格式不正确：bookReaderSettings 不是对象。");
+    }
+    raw.bookReaderSettings = sanitizeBookReaderSettings(raw.bookReaderSettings);
+  }
+  if (raw.savedSearches !== undefined) {
+    if (!Array.isArray(raw.savedSearches)) {
+      throw new Error("备份格式不正确：savedSearches 不是数组。");
+    }
+    raw.savedSearches = sanitizeSavedSearches(raw.savedSearches);
+  }
+  if (raw.aiTranslations !== undefined) {
+    if (!isObj(raw.aiTranslations)) {
+      throw new Error("备份格式不正确：aiTranslations 不是对象。");
+    }
+    raw.aiTranslations = sanitizeAiTranslations(raw.aiTranslations);
+  }
+  if (raw.localSeries !== undefined) {
+    raw.localSeries = sanitizeLocalSeries(raw.localSeries);
   }
   if (raw.pinnedSources !== undefined) {
     if (!Array.isArray(raw.pinnedSources)) {
@@ -197,8 +282,28 @@ export function applyBackup(backup: BackupFile) {
     if (backup.updateSnapshot !== undefined) {
       localStorage.setItem(UPDATE_SNAPSHOT_KEY, JSON.stringify(backup.updateSnapshot));
     }
+    if (backup.updateFeed !== undefined) {
+      localStorage.setItem(UPDATE_FEED_KEY, JSON.stringify(backup.updateFeed));
+    }
   } catch {
-    /* 快照恢复失败不影响主体数据 */
+    /* 快照/更新流恢复失败不影响主体数据 */
   }
+  // 旧备份没有统计时保留本机现有统计，不清空
+  if (backup.readingStats !== undefined) replaceReadingStats(backup.readingStats);
+  // 旧备份没有每本独立设置时保留本机现有的，不清空
+  if (backup.bookReaderSettings !== undefined) {
+    replaceBookReaderSettings(backup.bookReaderSettings);
+  }
+  // 旧备份没有保存搜索时保留本机现有的，不清空
+  if (backup.savedSearches !== undefined) {
+    replaceSavedSearches(backup.savedSearches);
+  }
+  // 旧备份没有 AI 译文缓存时保留本机现有的，不清空（Key 本就不在备份里）
+  if (backup.aiTranslations !== undefined) {
+    replaceAiTranslations(backup.aiTranslations);
+  }
+  // 旧备份没有本地系列时保留本机现有的，不清空
+  if (backup.localSeries !== undefined) replaceLocalSeries(backup.localSeries);
+  reloadUpdateState();
   bumpSources();
 }

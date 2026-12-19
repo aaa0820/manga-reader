@@ -22,6 +22,24 @@ async function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T>
   return invoke<T>(cmd, args);
 }
 
+/** 本地漫画等模块调用 Rust 命令的统一入口（浏览器预览直接抛错）。 */
+export async function tauriInvoke<T>(
+  cmd: string,
+  args: Record<string, unknown> = {},
+): Promise<T> {
+  if (!isTauri) throw new Error("本地漫画需要在 App 内使用");
+  return invoke<T>(cmd, args);
+}
+
+/** 本地漫画图片 URL：local://<bookId>/pages/c000/p0001.jpg */
+export const LOCAL_URL_PREFIX = "local://";
+export function isLocalUrl(url: string): boolean {
+  return url.startsWith(LOCAL_URL_PREFIX);
+}
+export function localRel(url: string): string {
+  return url.slice(LOCAL_URL_PREFIX.length);
+}
+
 export interface HttpResponse {
   status: number;
   body: string;
@@ -52,21 +70,46 @@ export async function normalizeHeaders(
   return out;
 }
 
-/** 通用请求（源插件用）：任意方法 + 文本 body，返回状态/响应头/body。 */
+/**
+ * 通用请求（源插件用）：任意方法 + 文本 body，返回状态/响应头/body。
+ * timeoutMs 可选：默认走 Rust 客户端 30 秒；AI 翻译等慢接口传更长。
+ */
 export async function httpRequest(
   method: string,
   url: string,
   headers: Record<string, unknown> = {},
   body?: string,
+  options: { timeoutMs?: number } = {},
 ): Promise<HttpResponse> {
   const h = await normalizeHeaders(headers);
   if (isTauri) {
-    return invoke<HttpResponse>("http_request", { method, url, headers: h, body: body ?? null });
+    return invoke<HttpResponse>("http_request", {
+      method,
+      url,
+      headers: h,
+      body: body ?? null,
+      timeoutSecs: options.timeoutMs
+        ? Math.min(300, Math.max(5, Math.round(options.timeoutMs / 1000)))
+        : null,
+    });
   }
-  const res = await fetch(url, { method, headers: h, body });
-  const respHeaders: Record<string, string> = {};
-  res.headers.forEach((v, k) => (respHeaders[k] = v));
-  return { status: res.status, body: await res.text(), headers: respHeaders };
+  const controller = options.timeoutMs ? new AbortController() : undefined;
+  const timer = controller
+    ? window.setTimeout(() => controller.abort(), options.timeoutMs)
+    : undefined;
+  try {
+    const res = await fetch(url, { method, headers: h, body, signal: controller?.signal });
+    const respHeaders: Record<string, string> = {};
+    res.headers.forEach((v, k) => (respHeaders[k] = v));
+    return { status: res.status, body: await res.text(), headers: respHeaders };
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") {
+      throw new Error(`请求超时（${Math.round((options.timeoutMs ?? 0) / 1000)} 秒）`);
+    }
+    throw e;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 /** GET 请求，可带自定义头。Tauri 下由 Rust 代抓，浏览器下用 fetch。 */
@@ -159,6 +202,21 @@ export function resolveImageUrl(
   headers: Record<string, unknown> = {},
   maxWidth?: number,
 ): Promise<string> {
+  if (isLocalUrl(url)) {
+    if (!isTauri) return Promise.resolve(url);
+    return (async () => {
+      try {
+        const localPath = await invoke<string>("local_image_path", {
+          rel: localRel(url),
+          maxWidth: maxWidth ?? null,
+        });
+        const { convertFileSrc } = await import("@tauri-apps/api/core");
+        return convertFileSrc(localPath);
+      } catch {
+        return url;
+      }
+    })();
+  }
   if (!isTauri || url.startsWith("data:")) return Promise.resolve(url);
   const task = (async () => {
     const h = withImageUa(url, await normalizeHeaders(headers));
@@ -195,6 +253,9 @@ export async function imageDataUrl(
   headers: Record<string, unknown> = {},
 ): Promise<string> {
   if (url.startsWith("data:")) return url;
+  if (isTauri && isLocalUrl(url)) {
+    return invoke<string>("local_image_data_url", { rel: localRel(url) });
+  }
   if (isTauri) {
     const h = withImageUa(url, await normalizeHeaders(headers));
     return invoke<string>("image_data_url", { url, headers: h });
@@ -251,6 +312,9 @@ export async function saveImageFile(
   headers: Record<string, unknown>,
   filename: string,
 ): Promise<string> {
+  if (isTauri && isLocalUrl(url)) {
+    return invoke<string>("local_save_image", { rel: localRel(url), filename });
+  }
   if (isTauri) {
     const h = withImageUa(url, await normalizeHeaders(headers));
     return invoke<string>("save_image_file", { url, headers: h, filename });
@@ -266,4 +330,54 @@ export async function saveImageFile(
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   return name;
+}
+
+/* ---------- 分享当前页 ---------- */
+
+export type ShareImageResult = "shared" | "shared-link" | "saved" | "cancelled";
+
+/**
+ * 分享一页图片：优先系统分享面板带图片文件（Web Share API，
+ * 安卓 WebView 是否支持取决于系统 WebView 版本）；不支持分享文件时
+ * 退到分享图片链接（仅 http(s) 原图链接）；再不行保存到本地，
+ * 用户可从下载目录/相册自行分享。用户在分享面板取消返回 cancelled。
+ * 图片字节经 imageDataUrl 通道取（Tauri 下 Rust 代抓，带防盗链头），
+ * 浏览器预览跨域无 CORS 时会抛错，调用方提示改用保存/复制链接。
+ */
+export async function shareImageFile(
+  url: string,
+  headers: Record<string, unknown>,
+  filename: string,
+  text: string,
+): Promise<ShareImageResult> {
+  const nav = navigator as Navigator & {
+    share?: (data: { title?: string; text?: string; url?: string; files?: File[] }) => Promise<void>;
+    canShare?: (data: { files?: File[] }) => boolean;
+  };
+  if (nav.share) {
+    try {
+      const dataUrl = await imageDataUrl(url, headers);
+      const blob = await (await fetch(dataUrl)).blob();
+      const ext = (blob.type.split("/")[1] || "jpg").replace("jpeg", "jpg");
+      const name = filename.includes(".") ? filename : `${filename}.${ext}`;
+      const file = new File([blob], name, { type: blob.type || "image/jpeg" });
+      if (!nav.canShare || nav.canShare({ files: [file] })) {
+        await nav.share({ title: filename, text, files: [file] });
+        return "shared";
+      }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return "cancelled";
+      // 取图失败/分享文件被拒：继续走下面的链接/保存兜底
+    }
+    if (/^https?:\/\//.test(url)) {
+      try {
+        await nav.share({ title: filename, text, url });
+        return "shared-link";
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") return "cancelled";
+      }
+    }
+  }
+  await saveImageFile(url, headers, filename);
+  return "saved";
 }

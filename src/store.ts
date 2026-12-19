@@ -1,4 +1,4 @@
-import { reactive } from "vue";
+import { reactive, ref } from "vue";
 import type { ReadingProgress, ShelfCategory, ShelfItem } from "./types";
 
 /**
@@ -76,6 +76,14 @@ export function deleteCategory(id: string) {
   save(SHELF_KEY, store.shelf);
 }
 
+/** 隐藏/取消隐藏分类：隐藏后书架默认不显示，需手动点「显示隐藏分类」才出现。 */
+export function setCategoryHidden(id: string, hidden: boolean) {
+  store.categories = store.categories.map((c) =>
+    c.id === id ? { ...c, hidden: hidden || undefined } : c,
+  );
+  save(CATEGORIES_KEY, store.categories);
+}
+
 export function shelfItem(sourceId: string, mangaId: string) {
   return store.shelf.find((i) => i.sourceId === sourceId && i.mangaId === mangaId);
 }
@@ -151,6 +159,66 @@ export function deleteProgress(sourceId: string, mangaId: string) {
   save(PROGRESS_KEY, store.progress);
 }
 
+/**
+ * 智能换源迁移：书架条目换成新源同名书（分类/加入时间保留，
+ * 目标已在书架则合并分类去重），阅读进度移到新源对位话
+ * （目标已有进度时保留话序更靠后的那份），旧进度删除。
+ * wasOnShelf=false 时不凭空加书架，只迁进度。
+ */
+export function migrateMangaIdentity(
+  from: { sourceId: string; mangaId: string },
+  to: Omit<ShelfItem, "addedAt" | "categoryIds">,
+  progress: Omit<ReadingProgress, "updatedAt"> | undefined,
+  wasOnShelf: boolean,
+) {
+  const oldItem = shelfItem(from.sourceId, from.mangaId);
+  if (oldItem || wasOnShelf) {
+    const existing = shelfItem(to.sourceId, to.mangaId);
+    const categoryIds = [
+      ...new Set([...(existing?.categoryIds ?? []), ...(oldItem?.categoryIds ?? [])]),
+    ];
+    store.shelf = store.shelf.filter(
+      (i) =>
+        !(i.sourceId === from.sourceId && i.mangaId === from.mangaId) &&
+        !(i.sourceId === to.sourceId && i.mangaId === to.mangaId),
+    );
+    store.shelf = [
+      {
+        ...to,
+        addedAt: existing?.addedAt ?? oldItem?.addedAt ?? Date.now(),
+        categoryIds: categoryIds.length ? categoryIds : undefined,
+      },
+      ...store.shelf,
+    ];
+    save(SHELF_KEY, store.shelf);
+  }
+  if (progress) {
+    const existing = getProgress(to.sourceId, to.mangaId);
+    const keepExisting =
+      existing &&
+      (existing.chapterIndex ?? -1) > (progress.chapterIndex ?? -1);
+    if (!keepExisting) {
+      store.progress[progressKey(to.sourceId, to.mangaId)] = {
+        ...progress,
+        updatedAt: Date.now(),
+      };
+    }
+  }
+  // 新源没对位到章节（progress 为空）时保留旧进度，不因换源把记录弄丢
+  if (progress && !(from.sourceId === to.sourceId && from.mangaId === to.mangaId)) {
+    delete store.progress[progressKey(from.sourceId, from.mangaId)];
+  }
+  save(PROGRESS_KEY, store.progress);
+  // 每本独立阅读设置跟随换源迁移（目标已有则保留目标的）
+  const fromKey = progressKey(from.sourceId, from.mangaId);
+  const toKey = progressKey(to.sourceId, to.mangaId);
+  if (fromKey !== toKey && bookReaderSettings[fromKey]) {
+    if (!bookReaderSettings[toKey]) bookReaderSettings[toKey] = bookReaderSettings[fromKey];
+    delete bookReaderSettings[fromKey];
+    save(BOOK_READER_KEY, bookReaderSettings);
+  }
+}
+
 /* ---------- 应用设置（主题 / 首页源） ---------- */
 
 export interface AppSettings {
@@ -169,6 +237,18 @@ export interface AppSettings {
   shelfColumns: number;
   /** 书架卡片显示阅读进度徽标 */
   shelfShowProgress: boolean;
+  /** 打开 App（及切回前台且距上次检查较久）时自动检查书架更新 */
+  autoCheckShelfUpdates: boolean;
+  /** 检查发现新话时发系统通知（需系统通知权限；无权限退应用内提示） */
+  notifyNewChapters: boolean;
+  /** 检查更新发现新话时自动加入下载队列 */
+  autoDownloadNewChapters: boolean;
+  /** 同时下载的话数（1-3，单话内逐页串行） */
+  downloadConcurrency: number;
+  /** 关键词屏蔽：标题/作者/标签命中即在首页/搜索隐藏 */
+  blockedKeywords: string[];
+  /** NSFW 安全模式：关闭 / 成人内容模糊封面 / 成人内容直接隐藏 */
+  nsfwSafeMode: "off" | "blur" | "hide";
   /** 阅读器背景色 */
   readerBg: "black" | "white" | "gray";
   /** 翻页模式双页并排（宽屏/平板） */
@@ -209,6 +289,8 @@ export interface AppSettings {
   trimBorders: boolean;
   /** 读完自动进入下一话 */
   autoNextChapter: boolean;
+  /** 跨话瀑布流：条漫滚近话尾时预加载下一话并无缝接在下方（需自动下一话开启） */
+  crossChapterScroll: boolean;
   /** 自动进入下一话时跳过已读完的章节 */
   skipReadChapters: boolean;
   /** 底栏阅读进度条显示 */
@@ -245,6 +327,35 @@ export interface AppSettings {
   readerEyeCare: boolean;
   /** 反色（夜间看白底漫画） */
   readerInvert: boolean;
+  /** 分镜阅读：自动检测格子逐格放大（单页式，检测失败回退整页） */
+  guidedView: boolean;
+  /** 气泡放大：点按对话气泡放大看字 */
+  bubbleZoom: boolean;
+  /** 夜间遮罩调光：黑色遮罩不透明度 %（0 = 关，上限 80），压暗页面亮度 */
+  nightShade: number;
+  /** 画质增强：高质量插值+保边降噪+反锐化（非 AI 模型超分） */
+  imageEnhance: "off" | "light" | "strong";
+  /** 智能暗色：检测底色，白底页自动反色、黑底/彩页不动 */
+  smartDark: boolean;
+  /* 界面语言 / 壁纸 / 液态玻璃 / 应用更新 */
+  /** 界面语言：核心文案中英切换 */
+  language: "zh" | "en";
+  /** 背景壁纸：无 / 内置渐变 / 自定义图片（图片只存本机，不进备份） */
+  wallpaper: "none" | "aurora" | "sunset" | "ocean" | "forest" | "custom";
+  /** 壁纸压暗 %（0-70，保证文字可读） */
+  wallpaperDim: number;
+  /** 液态玻璃：毛玻璃模糊半径 px */
+  glassBlur: number;
+  /** 液态玻璃：玻璃底不透明度 %（越低越透） */
+  glassOpacity: number;
+  /** 液态玻璃：透出颜色的饱和度 % */
+  glassSaturation: number;
+  /** 液态玻璃：顶部高光强度 % */
+  glassHighlight: number;
+  /** 卡片圆角 px（玻璃圆润程度） */
+  cornerRadius: number;
+  /** 启动时自动检查应用更新（每天最多一次，只提示不自动装） */
+  autoCheckAppUpdate: boolean;
 }
 
 const legacyReaderMode = (() => {
@@ -276,20 +387,29 @@ export function sanitizeSettings(raw: Partial<AppSettings>): Partial<AppSettings
     invertTapAxis: ["none", "horizontal", "vertical", "both"],
     zoomMode: ["screen", "width", "height", "original"],
     pageLayout: ["single", "double", "auto"],
+    nsfwSafeMode: ["off", "blur", "hide"],
+    imageEnhance: ["off", "light", "strong"],
+    language: ["zh", "en"],
+    wallpaper: ["none", "aurora", "sunset", "ocean", "forest", "custom"],
   };
   const nums: Record<string, [number, number]> = {
     shelfColumns: [0, 8], readerImageWidth: [30, 100], pageGap: [0, 64],
     preloadPages: [0, 20], autoScrollSpeed: [5, 500],
-    readerBrightness: [30, 200], readerContrast: [30, 200],
+    downloadConcurrency: [1, 3],
+    readerBrightness: [30, 200], readerContrast: [30, 200], nightShade: [0, 80],
+    wallpaperDim: [0, 70], glassBlur: [0, 40], glassOpacity: [8, 92],
+    glassSaturation: [80, 240], glassHighlight: [0, 100], cornerRadius: [8, 36],
   };
   const bools = [
-    "homeCarousel", "shelfShowProgress", "doublePage", "tapToTurn",
+    "homeCarousel", "shelfShowProgress", "autoCheckShelfUpdates",
+    "notifyNewChapters", "autoDownloadNewChapters",
+    "doublePage", "tapToTurn",
     "keepScreenOn", "volumeKeyTurn", "showPageNumber", "immersiveMode",
     "invertTapZones", "longPressSave", "autoScroll", "trimBorders",
-    "autoNextChapter", "skipReadChapters", "showProgressBar", "doubleTapZoom",
+    "autoNextChapter", "crossChapterScroll", "skipReadChapters", "showProgressBar", "doubleTapZoom",
     "pageTurnAnimation", "reverseDoublePage", "disableZoom",
     "splitWidePages", "rotateWidePages", "readerGrayscale", "readerEyeCare",
-    "readerInvert",
+    "readerInvert", "guidedView", "bubbleZoom", "smartDark", "autoCheckAppUpdate",
   ];
   for (const [k, allowed] of Object.entries(enums)) {
     if (typeof src[k] === "string" && allowed.includes(src[k] as string)) out[k] = src[k];
@@ -300,6 +420,16 @@ export function sanitizeSettings(raw: Partial<AppSettings>): Partial<AppSettings
     }
   }
   for (const k of bools) if (typeof src[k] === "boolean") out[k] = src[k];
+  if (Array.isArray(src.blockedKeywords)) {
+    out.blockedKeywords = [
+      ...new Set(
+        src.blockedKeywords
+          .filter((w): w is string => typeof w === "string")
+          .map((w) => w.trim())
+          .filter(Boolean),
+      ),
+    ].slice(0, 200);
+  }
   if (typeof src.accent === "string") out.accent = src.accent;
   if (typeof src.homeSourceId === "string") out.homeSourceId = src.homeSourceId;
   return out as Partial<AppSettings>;
@@ -314,6 +444,12 @@ export const settings = reactive<AppSettings>({
   shelfLayout: "grid",
   shelfColumns: 0,
   shelfShowProgress: true,
+  autoCheckShelfUpdates: false,
+  notifyNewChapters: true,
+  autoDownloadNewChapters: false,
+  downloadConcurrency: 2,
+  blockedKeywords: [],
+  nsfwSafeMode: "off",
   readerBg: "black",
   doublePage: false,
   readerImageWidth: 100,
@@ -333,6 +469,7 @@ export const settings = reactive<AppSettings>({
   autoScrollSpeed: 60,
   trimBorders: false,
   autoNextChapter: true,
+  crossChapterScroll: true,
   skipReadChapters: false,
   showProgressBar: true,
   doubleTapZoom: true,
@@ -351,6 +488,20 @@ export const settings = reactive<AppSettings>({
   readerGrayscale: false,
   readerEyeCare: false,
   readerInvert: false,
+  guidedView: false,
+  bubbleZoom: false,
+  nightShade: 0,
+  imageEnhance: "off",
+  smartDark: false,
+  language: "zh",
+  wallpaper: "none",
+  wallpaperDim: 18,
+  glassBlur: 18,
+  glassOpacity: 36,
+  glassSaturation: 160,
+  glassHighlight: 65,
+  cornerRadius: 18,
+  autoCheckAppUpdate: true,
   ...loadedSettings,
 });
 
@@ -367,9 +518,14 @@ if (typeof window !== "undefined") {
   });
 }
 
+const APPEARANCE_FIELDS = [
+  "language", "wallpaper", "wallpaperDim", "glassBlur", "glassOpacity",
+  "glassSaturation", "glassHighlight", "cornerRadius",
+] as const;
 export function updateSettings(patch: Partial<AppSettings>) {
   Object.assign(settings, patch);
   saveSettingsSoon();
+  if (APPEARANCE_FIELDS.some((f) => f in patch)) applyTheme();
 }
 
 /* ---------- 主题色（风格） ---------- */
@@ -420,9 +576,52 @@ export const ACCENTS: AccentDef[] = [
   },
 ];
 
+/* 自定义壁纸图片：data URL 只存本机独立键，不进备份
+ * （备份带大图会膨胀；换设备需重新选图，预设壁纸会随设置同步）。 */
+const WALLPAPER_KEY = "manga-reader:wallpaper-image";
+export const wallpaperImage = ref<string>((() => {
+  try { return localStorage.getItem(WALLPAPER_KEY) ?? ""; } catch { return ""; }
+})());
+export function setWallpaperImage(dataUrl: string) {
+  wallpaperImage.value = dataUrl;
+  try {
+    if (dataUrl) localStorage.setItem(WALLPAPER_KEY, dataUrl);
+    else localStorage.removeItem(WALLPAPER_KEY);
+  } catch { /* 图片太大存不下时本次会话仍生效 */ }
+}
+
 export function applyTheme() {
   const root = document.documentElement;
   root.dataset.theme = settings.theme;
+  root.lang = settings.language === "en" ? "en" : "zh-CN";
+  root.dataset.wallpaper =
+    settings.wallpaper === "custom" && !wallpaperImage.value ? "none" : settings.wallpaper;
+  // 液态玻璃参数 → CSS 变量（底栏/快捷面板/顶胶囊/弹层共用）
+  const dark = settings.theme === "dark";
+  const op = settings.glassOpacity / 100;
+  root.style.setProperty("--glass-blur",
+    `blur(${settings.glassBlur}px) saturate(${settings.glassSaturation / 100})`);
+  root.style.setProperty("--nav-glass-bg",
+    dark ? `rgba(24, 28, 38, ${op})` : `rgba(255, 255, 255, ${op})`);
+  root.style.setProperty("--quick-bg",
+    dark ? `rgba(18, 22, 30, ${Math.min(0.95, op * 0.9)})`
+         : `rgba(255, 255, 255, ${Math.min(0.95, op * 0.85)})`);
+  root.style.setProperty("--quick-card",
+    dark ? `rgba(255, 255, 255, ${Math.min(0.6, op * 0.4)})`
+         : `rgba(255, 255, 255, ${Math.min(0.92, op + 0.12)})`);
+  root.style.setProperty("--nav-glass-highlight",
+    `rgba(255, 255, 255, ${(settings.glassHighlight / 100) * (dark ? 0.22 : 0.85)})`);
+  root.style.setProperty("--radius", `${settings.cornerRadius}px`);
+  root.style.setProperty("--radius-s", `${Math.max(6, settings.cornerRadius - 4)}px`);
+  root.style.setProperty("--radius-l", `${settings.cornerRadius + 4}px`);
+  // 有壁纸时卡片底改半透明玻璃（配合 CSS backdrop-filter），无壁纸恢复实色
+  if (root.dataset.wallpaper !== "none") {
+    const cardOp = Math.min(0.94, Math.max(0.62, op + 0.34));
+    root.style.setProperty("--surface",
+      dark ? `rgba(22, 26, 34, ${cardOp})` : `rgba(255, 255, 255, ${cardOp})`);
+  } else {
+    root.style.removeProperty("--surface");
+  }
   const accent = ACCENTS.find((a) => a.id === settings.accent) ?? ACCENTS[0];
   const c = settings.theme === "dark" ? accent.dark : accent.light;
   root.style.setProperty("--primary", c.primary);
@@ -476,4 +675,102 @@ export function replaceLocalData(data: {
   save(PROGRESS_KEY, store.progress);
   save(SETTINGS_KEY, settings);
   applyTheme();
+}
+
+/* ---------- 每本独立阅读设置 ----------
+ * 按 sourceId:mangaId 存覆盖项（模式/方向/页间距/背景/滤镜），
+ * 阅读器内开启后该书的这些项与全局设置脱钩；清除后回退全局。
+ * 其余阅读设置（点按区、预加载、自动滚动等）仍走全局，不按书记。 */
+export type BookReaderSettings = Partial<
+  Pick<
+    AppSettings,
+    | "readerMode"
+    | "pageDirection"
+    | "pageGap"
+    | "readerBg"
+    | "readerBrightness"
+    | "readerContrast"
+    | "readerGrayscale"
+    | "readerEyeCare"
+    | "readerInvert"
+    | "nightShade"
+    | "imageEnhance"
+    | "smartDark"
+  >
+>;
+
+export const BOOK_READER_FIELDS = [
+  "readerMode",
+  "pageDirection",
+  "pageGap",
+  "readerBg",
+  "readerBrightness",
+  "readerContrast",
+  "readerGrayscale",
+  "readerEyeCare",
+  "readerInvert",
+  "nightShade",
+  "imageEnhance",
+  "smartDark",
+] as const satisfies readonly (keyof BookReaderSettings)[];
+
+const BOOK_READER_KEY = "manga-reader:book-reader-settings";
+
+export function sanitizeBookReaderSettings(
+  raw: unknown,
+): Record<string, BookReaderSettings> {
+  const out: Record<string, BookReaderSettings> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const clean = sanitizeSettings(value as Partial<AppSettings>);
+    const picked: Record<string, unknown> = {};
+    for (const f of BOOK_READER_FIELDS) {
+      if (clean[f] !== undefined) picked[f] = clean[f];
+    }
+    if (Object.keys(picked).length) out[key] = picked as BookReaderSettings;
+  }
+  return out;
+}
+
+export const bookReaderSettings = reactive<Record<string, BookReaderSettings>>(
+  sanitizeBookReaderSettings(load<unknown>(BOOK_READER_KEY, {})),
+);
+
+export function getBookReaderSettings(
+  sourceId: string,
+  mangaId: string,
+): BookReaderSettings | undefined {
+  return bookReaderSettings[progressKey(sourceId, mangaId)];
+}
+
+/** 写入/合并本书覆盖项（只接受 BOOK_READER_FIELDS 内的合法值）。 */
+export function setBookReaderSettings(
+  sourceId: string,
+  mangaId: string,
+  patch: BookReaderSettings,
+) {
+  const key = progressKey(sourceId, mangaId);
+  const merged = sanitizeBookReaderSettings({
+    [key]: { ...bookReaderSettings[key], ...patch },
+  })[key];
+  if (merged) bookReaderSettings[key] = merged;
+  else delete bookReaderSettings[key];
+  save(BOOK_READER_KEY, bookReaderSettings);
+}
+
+/** 清除本书独立设置，回到全局设置。 */
+export function clearBookReaderSettings(sourceId: string, mangaId: string) {
+  delete bookReaderSettings[progressKey(sourceId, mangaId)];
+  save(BOOK_READER_KEY, bookReaderSettings);
+}
+
+/** 备份恢复：整体替换每本独立设置。 */
+export function replaceBookReaderSettings(
+  all: Record<string, BookReaderSettings>,
+) {
+  const clean = sanitizeBookReaderSettings(all);
+  for (const k of Object.keys(bookReaderSettings)) delete bookReaderSettings[k];
+  Object.assign(bookReaderSettings, clean);
+  save(BOOK_READER_KEY, bookReaderSettings);
 }
