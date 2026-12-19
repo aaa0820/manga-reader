@@ -51,7 +51,25 @@ export interface PageImage {
   headers?: Record<string, string>;
 }
 
-/** 漫画源插件接口：四个核心方法 */
+/** 首页发现页的一个分区（如热门 / 最近更新 / 分类 / 排行榜） */
+export interface ExploreSection {
+  title: string;
+  /** 分类型分区：先选分类再加载（如题材列表、排行榜周期） */
+  categories?: string[];
+  /**
+   * 加载一页。page 从 1 开始；category 为 categories 的下标（无分类时忽略）。
+   * 返回 items 为平铺列表，parts 为带标题的分组（multiPartPage 型源）；
+   * maxPage 未知时省略，hasMore=false 表示没有下一页。
+   */
+  load(page: number, category?: number): Promise<{
+    items?: MangaSummary[];
+    parts?: { title: string; items: MangaSummary[] }[];
+    maxPage?: number;
+    hasMore?: boolean;
+  }>;
+}
+
+/** 漫画源插件接口：四个核心方法 + 可选的首页发现页 */
 export interface MangaSource {
   id: string;
   name: string;
@@ -64,6 +82,8 @@ export interface MangaSource {
   chapters(mangaId: string): Promise<Chapter[]>;
   /** 某一话的全部页面图片 */
   pages(chapterId: string, mangaId?: string): Promise<PageImage[]>;
+  /** 首页发现页分区；没有的源首页只能搜索 */
+  explore?: ExploreSection[];
 }
 
 /** 书架条目 */

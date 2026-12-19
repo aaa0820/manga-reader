@@ -10,6 +10,7 @@ import type { ReadingProgress, ShelfItem } from "./types";
  */
 
 const SHELF_KEY = "manga-reader:shelf";
+const SETTINGS_KEY = "manga-reader:settings";
 const PROGRESS_KEY = "manga-reader:progress";
 
 function load<T>(key: string, fallback: T): T {
@@ -66,4 +67,33 @@ export function setProgress(p: Omit<ReadingProgress, "updatedAt">) {
     updatedAt: Date.now(),
   };
   save(PROGRESS_KEY, store.progress);
+}
+
+/* ---------- 应用设置（主题 / 首页源） ---------- */
+
+export interface AppSettings {
+  theme: "light" | "dark";
+  /** 首页展示哪个源的发现页；空 = 第一个有 explore 的源 */
+  homeSourceId: string;
+}
+
+export const settings = reactive<AppSettings>({
+  theme: "light",
+  homeSourceId: "",
+  ...load<Partial<AppSettings>>(SETTINGS_KEY, {}),
+});
+
+export function applyTheme() {
+  document.documentElement.dataset.theme = settings.theme;
+}
+
+export function setTheme(theme: AppSettings["theme"]) {
+  settings.theme = theme;
+  save(SETTINGS_KEY, settings);
+  applyTheme();
+}
+
+export function setHomeSource(id: string) {
+  settings.homeSourceId = id;
+  save(SETTINGS_KEY, settings);
 }

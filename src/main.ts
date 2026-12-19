@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import { isAndroid, isTauri } from "./platform";
+import { applyTheme } from "./store";
 import "./style.css";
 
 // 安卓 WebView 里 env(safe-area-inset-top) 常为 0，内容会压到状态栏下；
@@ -9,4 +10,5 @@ if (isTauri && isAndroid) {
   document.documentElement.style.setProperty("--safe-top-min", "32px");
 }
 
+applyTheme();
 createApp(App).mount("#app");

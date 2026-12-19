@@ -1,22 +1,25 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { Chapter } from "./types";
+import HomeView from "./views/HomeView.vue";
 import ShelfView from "./views/ShelfView.vue";
 import SearchView from "./views/SearchView.vue";
 import HistoryView from "./views/HistoryView.vue";
+import SettingsView from "./views/SettingsView.vue";
 import DetailView from "./views/DetailView.vue";
 import ReaderView from "./views/ReaderView.vue";
 import Icon from "./components/Icon.vue";
 
 /**
  * 简单状态机做页面切换，不引入路由库。
- * Mihon 式导航：书架 / 浏览 / 历史 三个底栏标签（宽屏变侧边栏），
- * 详情页与阅读器不显示底栏。
+ * 底栏：首页 / 书架 / 历史 / 设置（宽屏变侧边栏）；
+ * 搜索、详情、阅读器为叠加页，不显示底栏。
  */
-type Tab = "shelf" | "search" | "history";
+type Tab = "home" | "shelf" | "history" | "settings";
 type Route =
   | { name: Tab }
-  | { name: "detail"; sourceId: string; mangaId: string; from: Tab }
+  | { name: "search"; sourceId: string; keyword: string; from: Tab }
+  | { name: "detail"; sourceId: string; mangaId: string; from: Tab | "search" }
   | {
       name: "reader";
       sourceId: string;
@@ -24,24 +27,36 @@ type Route =
       mangaTitle: string;
       chapter: Chapter;
       chapters: Chapter[];
-      from: Tab;
+      from: Tab | "search";
     };
 
-const route = ref<Route>({ name: "shelf" });
+const route = ref<Route>({ name: "home" });
 
 const tabs: { name: Tab; label: string; icon: string }[] = [
+  { name: "home", label: "首页", icon: "home" },
   { name: "shelf", label: "书架", icon: "book" },
-  { name: "search", label: "浏览", icon: "compass" },
   { name: "history", label: "历史", icon: "history" },
+  { name: "settings", label: "设置", icon: "settings" },
 ];
 
-const showNav = computed(
-  () => route.value.name === "shelf" || route.value.name === "search" || route.value.name === "history",
+const showNav = computed(() =>
+  ["home", "shelf", "history", "settings"].includes(route.value.name),
 );
 
-function openDetail(sourceId: string, mangaId: string, from: Tab) {
+function openDetail(sourceId: string, mangaId: string, from: Tab | "search") {
   route.value = { name: "detail", sourceId, mangaId, from };
   window.scrollTo(0, 0);
+}
+
+function openSearch(sourceId: string, keyword: string, from: Tab) {
+  route.value = { name: "search", sourceId, keyword, from };
+  window.scrollTo(0, 0);
+}
+
+function backFromDetail(from: Tab | "search") {
+  route.value = from === "search"
+    ? { name: "search", sourceId: "", keyword: "", from: "home" }
+    : { name: from };
 }
 
 function openReader(chapter: Chapter, chapters: Chapter[], mangaTitle: string) {
@@ -73,26 +88,39 @@ function openReader(chapter: Chapter, chapters: Chapter[], mangaTitle: string) {
 
   <div v-else class="app-shell">
     <main class="app-main" :class="{ 'no-nav': !showNav }">
-      <ShelfView
-        v-if="route.name === 'shelf'"
-        @open="(s, m) => openDetail(s, m, 'shelf')"
-        @go-search="route = { name: 'search' }"
-      />
+      <KeepAlive>
+        <HomeView
+          v-if="route.name === 'home'"
+          @open="(s, m) => openDetail(s, m, 'home')"
+          @search="(s, k) => openSearch(s, k, 'home')"
+          @go-history="route = { name: 'history' }"
+        />
+        <ShelfView
+          v-else-if="route.name === 'shelf'"
+          @open="(s, m) => openDetail(s, m, 'shelf')"
+          @go-search="route = { name: 'home' }"
+        />
+        <HistoryView
+          v-else-if="route.name === 'history'"
+          @open="(s, m) => openDetail(s, m, 'history')"
+          @go-search="route = { name: 'home' }"
+        />
+        <SettingsView v-else-if="route.name === 'settings'" />
+      </KeepAlive>
       <SearchView
-        v-else-if="route.name === 'search'"
+        v-if="route.name === 'search'"
+        :key="`${route.sourceId}:${route.keyword}`"
+        :initial-source-id="route.sourceId || undefined"
+        :initial-keyword="route.keyword"
         @open="(s, m) => openDetail(s, m, 'search')"
-      />
-      <HistoryView
-        v-else-if="route.name === 'history'"
-        @open="(s, m) => openDetail(s, m, 'history')"
-        @go-search="route = { name: 'search' }"
+        @back="route = { name: route.from }"
       />
       <DetailView
         v-else-if="route.name === 'detail'"
         :key="`${route.sourceId}:${route.mangaId}`"
         :source-id="route.sourceId"
         :manga-id="route.mangaId"
-        @back="route = { name: route.from }"
+        @back="backFromDetail(route.from)"
         @read="openReader"
       />
     </main>
