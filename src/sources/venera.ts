@@ -489,48 +489,95 @@ function defaultOptions(optionList: AnyObj[] | undefined): (string | null)[] {
 
 /**
  * 把 Venera 的 explore / category / ranking 适配成首页分区。
- * 结构依据官方文档 doc/comic_source.md：
- * - explore[]: {title, type: multiPartPage|multiPageComicList|mixed, load(page), loadNext?(next)}
+ * 结构依据官方文档 doc/comic_source.md 与官方源库实际写法：
+ * - explore[]: {title, type, load(page), loadNext?(next)}，type 有
+ *   multiPartPage（返回 {title,comics}[]）、multiPageComicList（返回
+ *   {comics,maxPage}）、mixed（返回 {data:[Comic[]|{title,comics}],maxPage}）、
+ *   singlePageWithMultiPart（拷贝/包子等 14 个官方源在用，返回
+ *   {分组标题: Comic[]} 对象映射，load 参数为 null）
  * - category: {title, parts:[{name,type,categories,categoryParams?,groupParam?,itemType}], enableRankingPage}
  * - categoryComics: {load(category,param,options,page), optionList, ranking:{options,load(option,page)}}
+ * 返回形状按实际数据归一化，不只认 type 字段，避免形状对不上时静默变空。
  */
+type ExploreResult = {
+  items?: MangaSummary[];
+  parts?: { title: string; items: MangaSummary[] }[];
+  maxPage?: number;
+  hasMore?: boolean;
+};
+
+function normalizeExploreResult(
+  id: string, r: AnyObj, type: string | undefined, page: number,
+): ExploreResult {
+  const summaries = (list: AnyObj[] | undefined) =>
+    (Array.isArray(list) ? list : []).map((c) => toSummary(id, c));
+  const partOf = (title: unknown, comics: AnyObj) => ({
+    title: String(title ?? ""),
+    items: summaries(Array.isArray(comics) ? comics : comics?.comics),
+  });
+  // {comics, maxPage}：multiPageComicList / 分类 / 排行榜
+  if (r && Array.isArray(r.comics)) {
+    return {
+      items: summaries(r.comics), maxPage: r.maxPage,
+      hasMore: r.maxPage != null ? page < r.maxPage : r.comics.length > 0,
+    };
+  }
+  // {data: [...], maxPage}：mixed
+  if (r && Array.isArray(r.data)) {
+    const parts = r.data.map((d: AnyObj) =>
+      Array.isArray(d) ? partOf("", d) : partOf(d?.title, d?.comics));
+    return {
+      parts: parts.filter((p: { items: MangaSummary[] }) => p.items.length), maxPage: r.maxPage,
+      hasMore: r.maxPage != null ? page < r.maxPage : parts.some((p: { items: MangaSummary[] }) => p.items.length),
+    };
+  }
+  // 数组：multiPartPage 的 {title,comics}[]，或直接 Comic[]
+  if (Array.isArray(r)) {
+    if (r.some((x) => x && Array.isArray(x.comics))) {
+      const parts = r.map((p) => partOf(p?.title, p?.comics))
+        .filter((p) => p.items.length);
+      return { parts, hasMore: false };
+    }
+    return { items: summaries(r), hasMore: false };
+  }
+  // 对象映射 {分组标题: Comic[]}：singlePageWithMultiPart（拷贝/包子等）
+  if (r && typeof r === "object") {
+    const entries = Object.entries(r).filter(
+      ([, v]) => Array.isArray(v) || Array.isArray((v as AnyObj)?.comics));
+    if (entries.length) {
+      const parts = entries.map(([title, v]) => partOf(title, v))
+        .filter((p) => p.items.length);
+      return { parts, hasMore: false };
+    }
+  }
+  throw new Error(
+    `源返回了无法识别的发现页数据（type=${type ?? "未声明"}），` +
+    `可能是源格式与当前兼容层不一致`);
+}
+
 function buildExplore(stored: StoredSource, id: string): ExploreSection[] {
   const inst = instance(stored);
   const sections: ExploreSection[] = [];
-  const summaries = (list: AnyObj[] | undefined) => (list ?? []).map((c) => toSummary(id, c));
-  const partsOf = (list: AnyObj[]) =>
-    list.map((part) => ({ title: String(part?.title ?? ""), items: summaries(part?.comics) }));
-
   for (const ex of Array.isArray(inst.explore) ? inst.explore : []) {
     if (!ex || (typeof ex.load !== "function" && typeof ex.loadNext !== "function")) continue;
     let nextToken: string | null = null;
     sections.push({
       title: String(ex.title || "发现"),
       async load(page) {
-        if (ex.type === "multiPartPage") {
-          const r = await ex.load(null);
-          return { parts: partsOf(Array.isArray(r) ? r : []), hasMore: false };
-        }
-        if (ex.type === "mixed") {
-          const r = await ex.load(page - 1);
-          const data: AnyObj[] = Array.isArray(r?.data) ? r.data : [];
-          const parts = data.map((d) =>
-            Array.isArray(d)
-              ? { title: "", items: summaries(d) }
-              : { title: String(d?.title ?? ""), items: summaries(d?.comics) });
-          return { parts, maxPage: r?.maxPage,
-                   hasMore: r?.maxPage != null ? page < r.maxPage : data.length > 0 };
-        }
-        // multiPageComicList（默认）
         if (typeof ex.load === "function") {
-          const r = await ex.load(page);
-          return { items: summaries(r?.comics), maxPage: r?.maxPage,
-                   hasMore: r?.maxPage != null ? page < r.maxPage : (r?.comics?.length ?? 0) > 0 };
+          // singlePageWithMultiPart / multiPartPage 的 load 参数为 null，
+          // mixed 为 0 基 index，其余为 1 基页码
+          const arg = ex.type === "singlePageWithMultiPart" || ex.type === "multiPartPage"
+            ? null
+            : ex.type === "mixed" ? page - 1 : page;
+          const r = await ex.load(arg);
+          return normalizeExploreResult(id, r, ex.type, page);
         }
         if (page === 1) nextToken = null;
         const r = await ex.loadNext(nextToken);
         nextToken = r?.next ?? null;
-        return { items: summaries(r?.comics), hasMore: nextToken != null };
+        const out = normalizeExploreResult(id, r, ex.type, page);
+        return { ...out, hasMore: nextToken != null };
       },
     });
   }
@@ -559,8 +606,7 @@ function buildExplore(stored: StoredSource, id: string): ExploreSection[] {
           ? await inst.search.load(c.name, defaultOptions(inst.search.optionList), page)
           : await inst.categoryComics.load(c.name, c.param,
               defaultOptions(inst.categoryComics?.optionList), page);
-        return { items: summaries(r?.comics), maxPage: r?.maxPage,
-                 hasMore: r?.maxPage != null ? page < r.maxPage : (r?.comics?.length ?? 0) > 0 };
+        return normalizeExploreResult(id, r, "category", page);
       },
     });
   }
@@ -580,8 +626,7 @@ function buildExplore(stored: StoredSource, id: string): ExploreSection[] {
       categories: parsed.length ? parsed.map((o) => o.label) : undefined,
       async load(page, category = 0) {
         const r = await ranking.load(parsed[category]?.value ?? parsed[0]?.value ?? null, page);
-        return { items: summaries(r?.comics), maxPage: r?.maxPage,
-                 hasMore: r?.maxPage != null ? page < r.maxPage : (r?.comics?.length ?? 0) > 0 };
+        return normalizeExploreResult(id, r, "ranking", page);
       },
     });
   }
@@ -667,13 +712,15 @@ export function adaptSource(stored: StoredSource): MangaSource {
       if (keyword.trim()) {
         if (typeof inst.search?.load !== "function") throw new Error(`源「${stored.name}」不支持搜索`);
         const r = await inst.search.load(keyword.trim(), defaultOptions(inst.search.optionList), page);
-        return (r?.comics ?? []).map((c: AnyObj) => toSummary(id, c));
+        return normalizeExploreResult(id, r, "search", page).items ?? [];
       }
       const explore = Array.isArray(inst.explore) ? inst.explore[0] : null;
       if (!explore?.load) throw new Error(`源「${stored.name}」没有发现页，请输入关键词搜索`);
-      const r = await explore.load(explore.type === "multiPageComicList" ? page : null);
-      if (Array.isArray(r)) return r.flatMap((part: AnyObj) => (part.comics ?? []).map((c: AnyObj) => toSummary(id, c)));
-      return (r?.comics ?? []).map((c: AnyObj) => toSummary(id, c));
+      const arg = explore.type === "multiPageComicList" ? page
+        : explore.type === "mixed" ? page - 1 : null;
+      const r = await explore.load(arg);
+      const out = normalizeExploreResult(id, r, explore.type, page);
+      return out.items ?? (out.parts ?? []).flatMap((part) => part.items);
     },
     async detail(mangaId) {
       const d = await loadInfo(mangaId);
