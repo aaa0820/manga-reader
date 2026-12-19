@@ -198,6 +198,8 @@ export const mangadexSource: MangaSource = {
     const quality = data.chapter.dataSaver.length ? "data-saver" : "data";
     return files.map<PageImage>((file) => ({
       url: `${data.baseUrl}/${quality}/${data.chapter.hash}/${file}`,
+      // at-home 图片域名同样拦浏览器 UA，必须带应用 UA
+      headers: { "User-Agent": MD_HEADERS["User-Agent"] },
     }));
   },
 };
