@@ -59,7 +59,7 @@ function timeLabel(ts: number): string {
       <div class="empty-title">还没有阅读记录</div>
       <p>读过的漫画会出现在这里，方便接着上次的进度继续看。</p>
       <button class="btn-primary" @click="emit('goSearch')">
-        <Icon name="compass" :size="19" />去浏览漫画
+        <Icon name="compass" :size="19" />去首页看漫画
       </button>
     </div>
 
