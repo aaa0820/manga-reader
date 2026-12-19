@@ -51,11 +51,14 @@ onMounted(runSearch);
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <button class="icon-btn head-back" aria-label="返回" @click="emit('back')">
+    <div class="search-head">
+      <button class="icon-btn glass-round-btn" aria-label="返回" @click="emit('back')">
         <Icon name="back" :size="22" />
       </button>
-      <h1>搜索</h1>
+      <div class="search-head-main">
+        <h1>搜索</h1>
+        <p>在当前漫画源里找书</p>
+      </div>
     </div>
 
     <form class="search-box" @submit.prevent="runSearch">
@@ -77,11 +80,11 @@ onMounted(runSearch);
       </button>
     </form>
 
-    <div class="chip-row">
+    <div class="chip-row chip-row-scroll">
       <button
         v-for="s in sources"
         :key="s.id"
-        class="chip"
+        class="chip chip-lg"
         :class="{ active: s.id === sourceId }"
         @click="switchSource(s.id)"
       >
@@ -92,7 +95,7 @@ onMounted(runSearch);
 
     <div v-if="loading" class="manga-grid" aria-label="加载中">
       <div v-for="i in 9" :key="i" class="skeleton">
-        <div class="cover" style="position: relative; aspect-ratio: 3 / 4.2; border-radius: 12px"></div>
+        <div class="cover skeleton-cover"></div>
         <div class="sk-line"></div>
         <div class="sk-line short"></div>
       </div>

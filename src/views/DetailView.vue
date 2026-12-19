@@ -123,7 +123,16 @@ onMounted(load);
       <button class="icon-btn" aria-label="返回" @click="emit('back')">
         <Icon name="back" :size="23" />
       </button>
-      <span class="topbar-title">{{ detail?.title ?? "" }}</span>
+      <span class="topbar-title">{{ detail?.title ?? "漫画详情" }}</span>
+      <button
+        v-if="detail"
+        class="icon-btn topbar-action"
+        :class="{ on: onShelf }"
+        :aria-label="onShelf ? '移出书架' : '加入书架'"
+        @click="toggle"
+      >
+        <Icon name="heart" :size="21" />
+      </button>
     </div>
 
     <div v-if="loading" class="spinner" aria-label="加载中"></div>
@@ -198,7 +207,7 @@ onMounted(load);
           </button>
         </div>
 
-        <div v-if="chapters.length === 0" class="empty-state" style="padding: 44px 24px">
+        <div v-if="chapters.length === 0" class="empty-state empty-state-compact">
           <div class="empty-icon"><Icon name="layers" :size="34" /></div>
           <div class="empty-title">暂时没有可读章节</div>
           <p>这个源下可能只有外链章节，或暂无中文/英文翻译。</p>
