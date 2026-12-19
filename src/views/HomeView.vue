@@ -28,7 +28,6 @@ const sectionIdx = ref(0);
 const categoryIdx = ref(0);
 const section = computed(() => sections.value[sectionIdx.value]);
 
-const keyword = ref("");
 const items = ref<MangaSummary[]>([]);
 const parts = ref<{ title: string; items: MangaSummary[] }[]>([]);
 const page = ref(0);
@@ -55,6 +54,13 @@ const carouselItems = computed(() =>
 );
 const carouselKey = computed(
   () => `${current.value.id}:${sectionIdx.value}:${categoryIdx.value}`,
+);
+/** 有足够封面可轮播（或正在加载分区）时用全幅大图布局，否则回退顶部栏+源名 */
+const heroMode = computed(
+  () =>
+    sections.value.length > 0 &&
+    (loading.value ||
+      carouselItems.value.filter((m) => m.coverUrl).slice(0, 5).length >= 2),
 );
 
 async function loadFirst() {
@@ -151,21 +157,26 @@ onMounted(loadFirst);
 </script>
 
 <template>
-  <div class="page home-page">
+  <div class="page home-page" :class="{ 'home-hero': heroMode }">
+    <!-- 顶部浮层：左源名胶囊（点开抽屉换源）+ 右圆形搜索按钮；全幅轮播时浮在大图上 -->
     <div class="home-topbar">
-      <button class="round-btn" aria-label="选择首页源" @click="showPicker = true">
-        <Icon name="menu" :size="22" />
+      <button class="home-source-btn" aria-label="选择首页源" @click="showPicker = true">
+        <span class="home-source-icon"><Icon name="grid" :size="20" /></span>
+        <span class="home-source-name">{{ current.name }}</span>
+        <Icon name="chevronDown" :size="16" class="home-source-chev" />
       </button>
-      <form class="search-box home-search" @submit.prevent="emit('search', current.id, keyword)">
-        <Icon name="search" :size="20" />
-        <input v-model="keyword" type="search" enterkeyhint="search" placeholder="搜搜漫画" />
-      </form>
-      <button class="round-btn" aria-label="历史" @click="emit('goHistory')">
-        <Icon name="clock" :size="22" />
+      <button class="round-btn home-search-btn" aria-label="搜索" @click="emit('search', current.id, '')">
+        <Icon name="search" :size="24" />
       </button>
     </div>
 
-    <h1 class="home-title">{{ current.name }}</h1>
+    <div v-if="heroMode && loading" class="carousel-skeleton" aria-hidden="true"></div>
+    <HomeCarousel
+      v-else-if="heroMode"
+      :items="carouselItems"
+      :reset-key="carouselKey"
+      @open="(sid, mid) => emit('open', sid, mid)"
+    />
 
     <div v-if="sections.length" class="chip-row">
       <button
@@ -186,8 +197,6 @@ onMounted(loadFirst);
       >{{ c }}</button>
     </div>
 
-    <div v-if="loading" class="carousel-skeleton" aria-hidden="true"></div>
-
     <div v-if="loading" class="manga-grid" aria-label="加载中">
       <div v-for="i in 9" :key="i" class="skeleton">
         <div class="cover" style="position: relative; aspect-ratio: 3 / 4.2; border-radius: 14px"></div>
@@ -206,15 +215,10 @@ onMounted(loadFirst);
     <div v-else-if="!sections.length" class="empty-state">
       <div class="empty-icon"><Icon name="compass" :size="34" /></div>
       <div class="empty-title">这个源没有发现页</div>
-      <p>点左上角换一个源，或用上方搜索框找漫画。</p>
+      <p>点左上角换一个源，或点右上角搜索找漫画。</p>
     </div>
 
     <template v-else>
-      <HomeCarousel
-        :items="carouselItems"
-        :reset-key="carouselKey"
-        @open="(sid, mid) => emit('open', sid, mid)"
-      />
       <template v-if="parts.length">
         <section v-for="(part, pi) in parts" :key="pi" class="home-part">
           <h2 v-if="part.title" class="part-title">{{ part.title }}</h2>
