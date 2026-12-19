@@ -22,3 +22,5 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 sha2 = "0.10"
 # 网络重试的异步等待（只用 time，其余由 tauri/reqwest 的 tokio 提供）
 tokio = { version = "1", features = ["time"] }
+# 阅读页降采样变体：只开 jpeg/png/webp 解码 + jpeg 编码，不引默认全家桶
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
