@@ -949,12 +949,17 @@ button:focus-visible, input:focus-visible {
 .home-carousel img { -webkit-user-drag: none; pointer-events: none; }
 .carousel-track {
   display: flex;
+  width: 100%;
   transition: transform 0.45s cubic-bezier(0.22, 0.8, 0.3, 1);
 }
 .carousel-track.dragging { transition: none; }
 .carousel-slide {
   position: relative;
   flex: 0 0 100%;
+  /* flex 子项默认 min-width:auto 会被封面图固有宽度撑过 100%，
+     导致当前张右移、左侧露一条上一张的边；钉死宽度严丝合缝 */
+  min-width: 0;
+  max-width: 100%;
   height: clamp(340px, 48vh, 540px);
   height: clamp(340px, 48dvh, 540px);
   padding: 0;
@@ -966,6 +971,7 @@ button:focus-visible, input:focus-visible {
 }
 .carousel-slide img {
   width: 100%; height: 100%;
+  max-width: 100%;
   object-fit: cover;
   object-position: center 12%;
   display: block;
