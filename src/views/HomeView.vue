@@ -177,25 +177,22 @@ onMounted(loadFirst);
 
 <template>
   <div class="page home-page" :class="{ 'home-hero': heroMode }">
-    <!-- 顶部浮层：左源名胶囊（点开抽屉换源）+ 右圆形搜索按钮；全幅轮播时浮在大图上 -->
+    <!-- 顶部浮层：源名+快捷入口+搜索合并成一条毛玻璃胶囊；全幅轮播时浮在大图上 -->
     <div class="home-topbar">
-      <div class="home-topbar-left">
+      <div class="home-top-capsule">
         <button class="home-source-btn" aria-label="切换漫画源" @click="showPicker = true">
           <span class="home-source-icon"><Icon name="grid" :size="20" /></span>
           <span class="home-source-name">{{ current.name }}</span>
           <Icon name="chevronDown" :size="16" class="home-source-chev" />
         </button>
-        <button
-          class="round-btn home-quick-btn"
-          aria-label="快捷入口"
-          @click="showQuick = true"
-        >
+        <span class="home-top-divider" aria-hidden="true"></span>
+        <button class="home-top-icon-btn" aria-label="快捷入口" @click="showQuick = true">
           <Icon name="sparkles" :size="22" />
         </button>
+        <button class="home-top-icon-btn" aria-label="搜索" @click="emit('search', current.id, '')">
+          <Icon name="search" :size="24" />
+        </button>
       </div>
-      <button class="round-btn home-search-btn" aria-label="搜索" @click="emit('search', current.id, '')">
-        <Icon name="search" :size="24" />
-      </button>
     </div>
 
     <div v-if="heroMode && loading" class="carousel-skeleton" aria-hidden="true"></div>
