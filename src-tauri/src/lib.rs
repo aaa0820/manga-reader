@@ -17,10 +17,12 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
-/// 默认 UA 用浏览器样式：不少漫画站（如包子漫画）会按 UA 拦截
-/// 非浏览器客户端并返回 403，源自己设了 UA 时以源的为准（apply_headers 覆盖）。
-const USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 \
-(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+/// 默认 UA 用桌面 Chrome 样式：不少漫画站（如包子漫画）会按 UA 拦截
+/// 非浏览器客户端并返回 403；也不能用移动 UA——绅士漫画等站会按移动 UA
+/// 返回移动版页面，源的选择器是按桌面版写的，匹配不到就整页为空。
+/// 源自己设了 UA 时以源的为准（apply_headers 覆盖）。
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
 fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
