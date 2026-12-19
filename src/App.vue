@@ -284,8 +284,7 @@ function openReaderFromHistory(
         :class="{ active: route.name === t.name }"
         @click="route = { name: t.name }"
       >
-        <span class="nav-pill"><Icon :name="t.icon" :size="23" /></span>
-        <span>{{ t.label }}</span>
+        <span class="nav-pill"><Icon :name="t.icon" :size="23" /><span>{{ t.label }}</span></span>
       </button>
     </nav>
   </div>
