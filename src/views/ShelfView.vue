@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { getProgress, store } from "../store";
 import { getSource } from "../sources";
+import CachedImage from "../components/CachedImage.vue";
 
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
@@ -38,7 +39,7 @@ function sourceName(id: string): string {
         @click="emit('open', item.sourceId, item.mangaId)"
       >
         <div class="cover">
-          <img v-if="item.coverUrl" :src="item.coverUrl" :alt="item.title" loading="lazy" />
+          <CachedImage v-if="item.coverUrl" :src="item.coverUrl" :alt="item.title" loading="lazy" />
         </div>
         <div class="title">{{ item.title }}</div>
         <div class="sub">{{ sourceName(item.sourceId) }} · {{ progressLabel(item.sourceId, item.mangaId) }}</div>

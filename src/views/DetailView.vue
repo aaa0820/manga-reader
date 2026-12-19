@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { getSource } from "../sources";
 import { getProgress, isOnShelf, toggleShelf } from "../store";
 import type { Chapter, MangaDetail } from "../types";
+import CachedImage from "../components/CachedImage.vue";
 
 const props = defineProps<{ sourceId: string; mangaId: string }>();
 const emit = defineEmits<{
@@ -78,7 +79,7 @@ onMounted(load);
     <template v-else-if="detail">
       <div class="detail-head">
         <div class="cover">
-          <img v-if="detail.coverUrl" :src="detail.coverUrl" :alt="detail.title" />
+          <CachedImage v-if="detail.coverUrl" :src="detail.coverUrl" :alt="detail.title" />
         </div>
         <div>
           <h1>{{ detail.title }}</h1>

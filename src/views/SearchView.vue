@@ -2,6 +2,7 @@
 import { onMounted, ref } from "vue";
 import { getSource, sources } from "../sources";
 import type { MangaSummary } from "../types";
+import CachedImage from "../components/CachedImage.vue";
 
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
@@ -69,7 +70,7 @@ onMounted(runSearch);
         @click="emit('open', m.sourceId, m.id)"
       >
         <div class="cover">
-          <img v-if="m.coverUrl" :src="m.coverUrl" :alt="m.title" loading="lazy" />
+          <CachedImage v-if="m.coverUrl" :src="m.coverUrl" :alt="m.title" loading="lazy" />
         </div>
         <div class="title">{{ m.title }}</div>
         <div class="sub">{{ m.author ?? "" }}</div>
