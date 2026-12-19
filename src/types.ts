@@ -38,6 +38,8 @@ export interface Chapter {
   pageCount?: number;
   /** 汉化组/发布者（按源站规范需要署名时使用） */
   group?: string;
+  /** 发布日期（ISO 字符串或源给的日期文案；源不提供时省略） */
+  date?: string;
 }
 
 /** 阅读器里的一页图片 */

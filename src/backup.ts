@@ -12,6 +12,7 @@ import {
 } from "./sources/venera";
 import type { ReadingProgress, ShelfCategory, ShelfItem } from "./types";
 import { downloads, replaceDownloads, type DownloadedChapter } from "./downloads";
+import { applySourceRepoBackup, exportSourceRepoBackup } from "./sourceRepos";
 
 export const UPDATE_SNAPSHOT_KEY = "manga-reader:update-snapshot";
 
@@ -27,6 +28,10 @@ export interface BackupFile {
   categories?: ShelfCategory[];
   downloads?: Record<string, DownloadedChapter>;
   updateSnapshot?: unknown;
+  /** 已保存的源库（index.json）地址列表与当前源库；旧备份没有这几项 */
+  sourceRepos?: string[];
+  currentSourceRepo?: string;
+  lastSourceUrl?: string;
 }
 
 export function buildBackup(): BackupFile {
@@ -49,6 +54,7 @@ export function buildBackup(): BackupFile {
     categories: store.categories,
     downloads: { ...downloads },
     updateSnapshot,
+    ...exportSourceRepoBackup(),
   };
 }
 
@@ -128,6 +134,17 @@ export function parseBackup(text: string): BackupFile {
   if (raw.downloads !== undefined && !isObj(raw.downloads)) {
     throw new Error("备份格式不正确：downloads 不是对象。");
   }
+  if (raw.sourceRepos !== undefined) {
+    if (!Array.isArray(raw.sourceRepos) || raw.sourceRepos.some((u) => !isStr(u))) {
+      throw new Error("备份格式不正确：sourceRepos 不是字符串数组。");
+    }
+  }
+  if (raw.currentSourceRepo !== undefined && !isStr(raw.currentSourceRepo)) {
+    throw new Error("备份格式不正确：currentSourceRepo 不是字符串。");
+  }
+  if (raw.lastSourceUrl !== undefined && !isStr(raw.lastSourceUrl)) {
+    throw new Error("备份格式不正确：lastSourceUrl 不是字符串。");
+  }
   return raw as unknown as BackupFile;
 }
 
@@ -141,6 +158,14 @@ export function applyBackup(backup: BackupFile) {
   });
   replaceDownloads(backup.downloads ?? {});
   replaceStoredSources(backup.sources);
+  // 旧备份没有源库地址时保留本机现有的，不清空
+  if (backup.sourceRepos !== undefined) {
+    applySourceRepoBackup({
+      sourceRepos: backup.sourceRepos,
+      currentSourceRepo: backup.currentSourceRepo,
+      lastSourceUrl: backup.lastSourceUrl,
+    });
+  }
   try {
     if (backup.updateSnapshot !== undefined) {
       localStorage.setItem(UPDATE_SNAPSHOT_KEY, JSON.stringify(backup.updateSnapshot));

@@ -7,6 +7,7 @@ import SearchView from "./views/SearchView.vue";
 import HistoryView from "./views/HistoryView.vue";
 import SettingsView from "./views/SettingsView.vue";
 import SourcesView from "./views/SourcesView.vue";
+import SourceRepoView from "./views/SourceRepoView.vue";
 import DetailView from "./views/DetailView.vue";
 import ReaderView from "./views/ReaderView.vue";
 import Icon from "./components/Icon.vue";
@@ -19,15 +20,25 @@ import { listSources } from "./sources";
  * 简单状态机做页面切换，不引入路由库。
  * 底栏：首页 / 书架 / 源管理 / 设置（宽屏变侧边栏）；
  * 历史从首页快捷面板进入，返回回首页；
- * 搜索、详情、阅读器为叠加页，不显示底栏。
+ * 搜索、详情、阅读器、插件仓库为叠加页，不显示底栏；插件仓库返回回源管理。
  */
 type Tab = "home" | "shelf" | "sources" | "settings";
 /** 可作为详情/搜索/阅读器来处的页面：底栏四页 + 面板进入的历史 */
 type Page = Tab | "history";
+/** 详情页来处：底栏/历史页、搜索页，或另一个详情页（点「建议」进的，返回回上一本） */
+type DetailFrom =
+  | Page
+  | "search"
+  | { name: "detail"; sourceId: string; mangaId: string; from: DetailFrom }
+  | {
+      name: "search"; sourceId: string; keyword: string;
+      from: Page | Extract<DetailFrom, { name: "detail" }>;
+    };
 type Route =
   | { name: Page }
-  | { name: "search"; sourceId: string; keyword: string; from: Page }
-  | { name: "detail"; sourceId: string; mangaId: string; from: Page | "search" }
+  | { name: "sourceRepo" }
+  | { name: "search"; sourceId: string; keyword: string; from: Page | Extract<DetailFrom, { name: "detail" }> }
+  | { name: "detail"; sourceId: string; mangaId: string; from: DetailFrom }
   | {
       name: "reader";
       sourceId: string;
@@ -36,7 +47,7 @@ type Route =
       chapter: Chapter;
       chapters: Chapter[];
       coverUrl?: string;
-      from: Page | "search";
+      from: DetailFrom;
     };
 
 const route = ref<Route>({ name: "home" });
@@ -52,7 +63,7 @@ const showNav = computed(() =>
   ["home", "shelf", "sources", "settings"].includes(route.value.name),
 );
 
-function openDetail(sourceId: string, mangaId: string, from: Page | "search") {
+function openDetail(sourceId: string, mangaId: string, from: DetailFrom) {
   route.value = { name: "detail", sourceId, mangaId, from };
   window.scrollTo(0, 0);
 }
@@ -76,10 +87,48 @@ function openSearchFromNav() {
   openSearch(currentHomeSourceId.value, "", route.value.name as Tab);
 }
 
-function backFromDetail(from: Page | "search") {
-  route.value = from === "search"
-    ? { name: "search", sourceId: "", keyword: "", from: "home" }
-    : { name: from };
+function backFromDetail(from: DetailFrom) {
+  route.value =
+    from === "search"
+      ? { name: "search", sourceId: "", keyword: "", from: "home" }
+      : typeof from === "object" && from.name === "detail"
+        ? { name: "detail", sourceId: from.sourceId, mangaId: from.mangaId, from: from.from }
+        : typeof from === "object"
+          ? { name: "search", sourceId: from.sourceId, keyword: from.keyword, from: from.from }
+          : { name: from };
+}
+
+/** 详情页内跳转（建议/标签搜索）：记下当前详情，返回时回本页 */
+function openFromDetail(sourceId: string, mangaId: string) {
+  const r = route.value;
+  if (r.name !== "detail") return;
+  openDetail(sourceId, mangaId, {
+    name: "detail", sourceId: r.sourceId, mangaId: r.mangaId, from: r.from,
+  });
+}
+function searchFromDetail(sourceId: string, keyword: string) {
+  const r = route.value;
+  if (r.name !== "detail") return;
+  route.value = {
+    name: "search", sourceId, keyword,
+    from: { name: "detail", sourceId: r.sourceId, mangaId: r.mangaId, from: r.from },
+  };
+  window.scrollTo(0, 0);
+}
+function openFromSearch(sourceId: string, mangaId: string) {
+  const r = route.value;
+  if (r.name !== "search") return;
+  openDetail(sourceId, mangaId, {
+    name: "search", sourceId: r.sourceId, keyword: r.keyword, from: r.from,
+  });
+}
+function backFromSearch() {
+  const r = route.value;
+  if (r.name !== "search") return;
+  route.value =
+    typeof r.from === "object"
+      ? { name: "detail", sourceId: r.from.sourceId, mangaId: r.from.mangaId, from: r.from.from }
+      : { name: r.from };
 }
 
 /* ---------- 层级返回（安卓返回键/手势、桌面 Esc） ---------- */
@@ -125,7 +174,10 @@ function goBack() {
       backFromDetail(r.from);
       break;
     case "search":
-      route.value = { name: r.from };
+      backFromSearch();
+      break;
+    case "sourceRepo":
+      route.value = { name: "sources" };
       break;
     case "shelf":
     case "sources":
@@ -227,7 +279,7 @@ function openReaderFromHistory(
   coverUrl: string | undefined,
   chapter: Chapter,
   chapters: Chapter[],
-  from: Page = "history",
+  from: DetailFrom = "history",
 ) {
   route.value = {
     name: "reader",
@@ -279,7 +331,7 @@ function openReaderFromHistory(
           @go-search="openSearch(currentHomeSourceId, '', 'history')"
           @read="openReaderFromHistory"
         />
-        <SourcesView v-else-if="route.name === 'sources'" />
+        <SourcesView v-else-if="route.name === 'sources'" @go-repo="route = { name: 'sourceRepo' }" />
         <SettingsView
           v-else-if="route.name === 'settings'"
           @open="(s, m) => openDetail(s, m, 'settings')"
@@ -288,13 +340,17 @@ function openReaderFromHistory(
           @go-history="route = { name: 'history' }"
         />
       </KeepAlive>
+      <SourceRepoView
+        v-if="route.name === 'sourceRepo'"
+        @back="route = { name: 'sources' }"
+      />
       <SearchView
-        v-if="route.name === 'search'"
+        v-else-if="route.name === 'search'"
         :key="`${route.sourceId}:${route.keyword}`"
         :initial-source-id="route.sourceId || undefined"
         :initial-keyword="route.keyword"
-        @open="(s, m) => openDetail(s, m, 'search')"
-        @back="route = { name: route.from }"
+        @open="openFromSearch"
+        @back="backFromSearch"
       />
       <DetailView
         v-else-if="route.name === 'detail'"
@@ -303,6 +359,8 @@ function openReaderFromHistory(
         :manga-id="route.mangaId"
         @back="backFromDetail(route.from)"
         @read="openReader"
+        @open="openFromDetail"
+        @search="searchFromDetail"
       />
     </main>
 
