@@ -6,6 +6,7 @@ import ShelfView from "./views/ShelfView.vue";
 import SearchView from "./views/SearchView.vue";
 import HistoryView from "./views/HistoryView.vue";
 import SettingsView from "./views/SettingsView.vue";
+import SourcesView from "./views/SourcesView.vue";
 import DetailView from "./views/DetailView.vue";
 import ReaderView from "./views/ReaderView.vue";
 import Icon from "./components/Icon.vue";
@@ -14,14 +15,17 @@ import { isAndroid, isTauri } from "./platform";
 
 /**
  * 简单状态机做页面切换，不引入路由库。
- * 底栏：首页 / 书架 / 历史 / 设置（宽屏变侧边栏）；
+ * 底栏：首页 / 书架 / 源管理 / 设置（宽屏变侧边栏）；
+ * 历史从首页快捷面板进入，返回回首页；
  * 搜索、详情、阅读器为叠加页，不显示底栏。
  */
-type Tab = "home" | "shelf" | "history" | "settings";
+type Tab = "home" | "shelf" | "sources" | "settings";
+/** 可作为详情/搜索/阅读器来处的页面：底栏四页 + 面板进入的历史 */
+type Page = Tab | "history";
 type Route =
-  | { name: Tab }
-  | { name: "search"; sourceId: string; keyword: string; from: Tab }
-  | { name: "detail"; sourceId: string; mangaId: string; from: Tab | "search" }
+  | { name: Page }
+  | { name: "search"; sourceId: string; keyword: string; from: Page }
+  | { name: "detail"; sourceId: string; mangaId: string; from: Page | "search" }
   | {
       name: "reader";
       sourceId: string;
@@ -30,7 +34,7 @@ type Route =
       chapter: Chapter;
       chapters: Chapter[];
       coverUrl?: string;
-      from: Tab | "search";
+      from: Page | "search";
     };
 
 const route = ref<Route>({ name: "home" });
@@ -38,25 +42,25 @@ const route = ref<Route>({ name: "home" });
 const tabs: { name: Tab; label: string; icon: string }[] = [
   { name: "home", label: "首页", icon: "home" },
   { name: "shelf", label: "书架", icon: "book" },
-  { name: "history", label: "历史", icon: "history" },
+  { name: "sources", label: "源管理", icon: "layers" },
   { name: "settings", label: "设置", icon: "settings" },
 ];
 
 const showNav = computed(() =>
-  ["home", "shelf", "history", "settings"].includes(route.value.name),
+  ["home", "shelf", "sources", "settings"].includes(route.value.name),
 );
 
-function openDetail(sourceId: string, mangaId: string, from: Tab | "search") {
+function openDetail(sourceId: string, mangaId: string, from: Page | "search") {
   route.value = { name: "detail", sourceId, mangaId, from };
   window.scrollTo(0, 0);
 }
 
-function openSearch(sourceId: string, keyword: string, from: Tab) {
+function openSearch(sourceId: string, keyword: string, from: Page) {
   route.value = { name: "search", sourceId, keyword, from };
   window.scrollTo(0, 0);
 }
 
-function backFromDetail(from: Tab | "search") {
+function backFromDetail(from: Page | "search") {
   route.value = from === "search"
     ? { name: "search", sourceId: "", keyword: "", from: "home" }
     : { name: from };
@@ -91,7 +95,7 @@ async function exitApp() {
 
 /**
  * 返回层级：浮层（抽屉/设置面板）→ 阅读器回详情 → 详情/搜索回来处
- * → 非首页 Tab 回首页 → 首页 2 秒内再按一次退出。
+ * → 书架/源管理/设置/历史回首页 → 首页 2 秒内再按一次退出。
  * 页面内返回按钮走各自的 emit，不经过这里，不冲突。
  */
 function goBack() {
@@ -108,8 +112,9 @@ function goBack() {
       route.value = { name: r.from };
       break;
     case "shelf":
-    case "history":
+    case "sources":
     case "settings":
+    case "history":
       route.value = { name: "home" };
       break;
     case "home": {
@@ -242,8 +247,7 @@ function openReaderFromHistory(
           @open="(s, m) => openDetail(s, m, 'home')"
           @search="(s, k) => openSearch(s, k, 'home')"
           @go-history="route = { name: 'history' }"
-          @go-shelf="route = { name: 'shelf' }"
-          @go-settings="route = { name: 'settings' }"
+          @go-sources="route = { name: 'sources' }"
         />
         <ShelfView
           v-else-if="route.name === 'shelf'"
@@ -253,9 +257,11 @@ function openReaderFromHistory(
         <HistoryView
           v-else-if="route.name === 'history'"
           @open="(s, m) => openDetail(s, m, 'history')"
+          @back="route = { name: 'home' }"
           @go-search="route = { name: 'home' }"
           @read="openReaderFromHistory"
         />
+        <SourcesView v-else-if="route.name === 'sources'" />
         <SettingsView v-else-if="route.name === 'settings'" />
       </KeepAlive>
       <SearchView

@@ -1226,6 +1226,9 @@ button:focus-visible, input:focus-visible {
 .page-head-lg { padding: calc(20px + var(--safe-top)) 0 14px; }
 .page-head-lg h1 { font-size: 30px; font-weight: 800; margin: 0; letter-spacing: 0.2px; }
 .page-head-lg p { color: var(--muted); font-size: 13.5px; margin: 6px 0 0; line-height: 1.55; }
+/* 面板进入的子页（历史）页头：返回按钮 + 大标题 */
+.page-head-back { display: flex; align-items: center; gap: 14px; }
+.page-head-back .round-btn { width: 44px; height: 44px; }
 
 .big-empty {
   display: flex;
@@ -1395,7 +1398,7 @@ button:focus-visible, input:focus-visible {
 .quick-source-chev { color: var(--muted); flex-shrink: 0; }
 .quick-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
   padding: 18px 2px 4px;
 }
