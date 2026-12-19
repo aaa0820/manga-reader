@@ -25,6 +25,23 @@ async function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T>
 export interface HttpResponse {
   status: number;
   body: string;
+  headers?: Record<string, string>;
+}
+
+/** 通用请求（源插件用）：任意方法 + 文本 body，返回状态/响应头/body。 */
+export async function httpRequest(
+  method: string,
+  url: string,
+  headers: Record<string, string> = {},
+  body?: string,
+): Promise<HttpResponse> {
+  if (isTauri) {
+    return invoke<HttpResponse>("http_request", { method, url, headers, body: body ?? null });
+  }
+  const res = await fetch(url, { method, headers, body });
+  const respHeaders: Record<string, string> = {};
+  res.headers.forEach((v, k) => (respHeaders[k] = v));
+  return { status: res.status, body: await res.text(), headers: respHeaders };
 }
 
 /** GET 请求，可带自定义头。Tauri 下由 Rust 代抓，浏览器下用 fetch。 */

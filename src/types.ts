@@ -63,7 +63,7 @@ export interface MangaSource {
   /** 章节列表（按阅读顺序升序） */
   chapters(mangaId: string): Promise<Chapter[]>;
   /** 某一话的全部页面图片 */
-  pages(chapterId: string): Promise<PageImage[]>;
+  pages(chapterId: string, mangaId?: string): Promise<PageImage[]>;
 }
 
 /** 书架条目 */
