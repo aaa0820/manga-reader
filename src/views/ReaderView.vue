@@ -227,7 +227,9 @@ function recordDims(i: number, img: HTMLImageElement) {
   const old = imageDims.value[i];
   // 同尺寸不重复写：条漫每页 load 都展开新对象会触发整列图片重渲染
   if (old && old.w === img.naturalWidth && old.h === img.naturalHeight) return;
-  imageDims.value = { ...imageDims.value, [i]: { w: img.naturalWidth, h: img.naturalHeight } };
+  // 原地写单个键：展开新对象会让所有读 imageDims 的计算属性全量重跑，
+  // 邻页 load 恰好发生在拖动中时就是一帧卡顿
+  imageDims.value[i] = { w: img.naturalWidth, h: img.naturalHeight };
 }
 function isWide(i: number): boolean {
   const d = imageDims.value[i];
@@ -243,6 +245,23 @@ const rotateActive = computed(() =>
   mode.value === "page" && settings.rotateWidePages && !effectiveDouble.value &&
   !splitActive.value && isWide(pageIndex.value),
 );
+/* 普通单页（适应屏幕）：三页轨道，邻页预先渲染在 DOM 里，
+   拖动时邻页跟手露出、翻页后节点按页码 key 复用不重挂载。
+   旧实现只有当前页一层，拖动露黑底，松手整块重挂载+新图解码/绘制，
+   就是左右划「卡」的来源。双页/拆分/旋转/非适应屏幕仍走单层。 */
+const plainTrack = computed(() =>
+  mode.value === "page" && !effectiveDouble.value && !splitActive.value &&
+  !rotateActive.value && settings.zoomMode === "screen",
+);
+const trackIndices = computed(() =>
+  [pageIndex.value - 1, pageIndex.value, pageIndex.value + 1]
+    .filter((i) => i >= 0 && i < pageUrls.value.length),
+);
+function slideTransform(i: number): string {
+  const off = i - pageIndex.value;
+  const sign = settings.pageDirection === "rtl" ? -1 : 1;
+  return `translate3d(${off * sign * 100}%, 0, 0)`;
+}
 /** 拆分时先看哪一半：右到左先看右半，反向双页互换；返回 true 表示显示右半 */
 const splitShowsRight = computed(() => {
   const firstIsRight = (settings.pageDirection === "rtl") !== settings.reverseDoublePage;
@@ -327,6 +346,7 @@ async function load() {
       ? downloaded.pages
       : await getSource(props.sourceId).pages(props.chapter.id, props.mangaId);
     if (token !== loadToken) return;
+    if (!pages.length) throw new Error("这一话没有页面图片（源返回了空列表，可能需登录或章节已下架）");
     rawPages.value = pages;
     const saved = getProgress(props.sourceId, props.mangaId);
     pageIndex.value =
@@ -338,8 +358,15 @@ async function load() {
     // 一话几十页时打开要等很久，是阅读器最明显的卡顿来源。
     pageUrls.value = pages.map(() => PAGE_PLACEHOLDER);
     originalUrls.value = pages.map(() => PAGE_PLACEHOLDER);
+    // 阅读页降采样目标宽：约屏宽×2（DPR 封顶 2）、上限 1440。
+    // 原图 2000~3000px 时三页轨道的解码位图/GPU 纹理按原尺寸算，
+    // 左右划跟手掉帧；降采样后纹理内存降到 1/4 以下。
+    const readerMaxWidth = Math.min(
+      1440,
+      Math.max(720, Math.round(window.innerWidth * Math.min(window.devicePixelRatio || 1, 2))),
+    );
     const resolveOne = async (i: number) => {
-      const resolved = await resolveImageUrl(pages[i].url, pages[i].headers);
+      const resolved = await resolveImageUrl(pages[i].url, pages[i].headers, readerMaxWidth);
       if (token !== loadToken) return;
       originalUrls.value[i] = resolved;
       if (pageUrls.value[i] === PAGE_PLACEHOLDER) pageUrls.value[i] = resolved;
@@ -354,6 +381,7 @@ async function load() {
     await Promise.all(priority.map(resolveOne));
     if (token !== loadToken) return;
     loading.value = false;
+    queueProgress(pageIndex.value);
     endTriggeredFor = "";
     userScrolled = false;
     await nextTick();
@@ -631,7 +659,7 @@ watch(() => settings.trimBorders, (on) => {
    工具栏毛玻璃在拖动期间临时关闭（.reader-swiping），免得压在移动大图上每帧重模糊。 */
 const pageContentEl = ref<HTMLElement | null>(null);
 const swipeDragging = ref(false);
-let swipe: { x: number; y: number; t: number; dx: number; active: boolean; raf: number } | null = null;
+let swipe: { x: number; y: number; t: number; dx: number; base: number; w: number; active: boolean; raf: number } | null = null;
 function swipeApply(dx: number) {
   const el = pageContentEl.value;
   if (el) el.style.transform = dx ? `translate3d(${dx}px,0,0)` : "";
@@ -648,17 +676,25 @@ function swipeReset(animate: boolean) {
     swipeApply(0);
   }
 }
+let swipeSettling = false;
 function onSwipeDown(e: PointerEvent) {
+  if (swipeSettling) return;
   if (mode.value !== "page" || zoomScale.value > 1 || showSettings.value || showToc.value) return;
-  swipe = { x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, active: false, raf: 0 };
+  swipe = { x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, base: 0, w: window.innerWidth, active: false, raf: 0 };
 }
 function onSwipeMove(e: PointerEvent) {
   if (!swipe) return;
-  const dx = e.clientX - swipe.x;
-  const dy = e.clientY - swipe.y;
+  // 合并事件取最新点：高刷屏 pointermove 可达 120Hz+，
+  // 逐个处理只会让位移落后手指一截
+  const coalesced = e.getCoalescedEvents?.();
+  const last = coalesced?.length ? coalesced[coalesced.length - 1] : e;
+  const rawDx = last.clientX - swipe.x;
   if (!swipe.active) {
-    if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    const dy = last.clientY - swipe.y;
+    if (Math.abs(rawDx) < 8 || Math.abs(rawDx) < Math.abs(dy) * 1.4) return;
     swipe.active = true;
+    // 激活阈值那几 px 不计入位移：否则页面先不动、激活瞬间跳 8px，像卡了一下
+    swipe.base = rawDx;
     swipeDragging.value = true;
     window.clearTimeout(longPressTimer);
     const el = pageContentEl.value;
@@ -666,10 +702,11 @@ function onSwipeMove(e: PointerEvent) {
   }
   // 首/末页方向加阻尼，拖不动的感觉而不是硬拽
   const rtl = settings.pageDirection === "rtl";
-  const towardNext = rtl ? dx > 0 : dx < 0;
+  const towardNext = rtl ? rawDx > 0 : rawDx < 0;
   const atEdge = towardNext
     ? pageIndex.value >= pageUrls.value.length - 1 && !splitActive.value
     : pageIndex.value <= 0 && !splitActive.value;
+  const dx = rawDx - swipe.base;
   swipe.dx = atEdge ? dx * 0.35 : dx;
   if (!swipe.raf) {
     swipe.raf = requestAnimationFrame(() => {
@@ -679,7 +716,7 @@ function onSwipeMove(e: PointerEvent) {
 }
 function onSwipeUp() {
   if (!swipe) return;
-  const { dx, active, t } = swipe;
+  const { dx, active, t, w: swipeW } = swipe;
   if (swipe.raf) cancelAnimationFrame(swipe.raf);
   swipe = null;
   if (!active) return;
@@ -689,9 +726,25 @@ function onSwipeUp() {
   const velocity = Math.abs(dx) / dt; // px/ms
   const rtl = settings.pageDirection === "rtl";
   const delta = (rtl ? dx > 0 : dx < 0) ? 1 : -1;
-  if (Math.abs(dx) > window.innerWidth * 0.16 || (Math.abs(dx) > 48 && velocity > 0.45)) {
-    swipeReset(false);
-    turnPage(delta);
+  if (Math.abs(dx) > swipeW * 0.16 || (Math.abs(dx) > 40 && velocity > 0.4)) {
+    const el = pageContentEl.value;
+    const canSlide = plainTrack.value && el &&
+      pageIndex.value + delta >= 0 && pageIndex.value + delta < pageUrls.value.length;
+    if (canSlide) {
+      // 先把轨道滑满一屏再切页码：邻页已在 DOM 里绘制好，
+      // 切页只是节点复用+transform 归零，无重挂载、无黑底跳切
+      swipeSettling = true;
+      el.style.transition = "transform 0.18s cubic-bezier(0.22,1,0.36,1)";
+      swipeApply((dx > 0 ? 1 : -1) * swipeW);
+      window.setTimeout(() => {
+        turnPage(delta);
+        swipeReset(false);
+        swipeSettling = false;
+      }, 185);
+    } else {
+      swipeReset(false);
+      turnPage(delta);
+    }
   } else {
     swipeReset(true);
   }
@@ -721,8 +774,10 @@ function onPointerDown(e: PointerEvent) {
 }
 function onPointerMove(e: PointerEvent) {
   onSwipeMove(e);
-  if (pressStart && Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) > 12) {
+  if (longPressTimer !== undefined && pressStart &&
+      (e.clientX - pressStart.x) ** 2 + (e.clientY - pressStart.y) ** 2 > 144) {
     window.clearTimeout(longPressTimer);
+    longPressTimer = undefined;
   }
   if (panStart && zoomScale.value > 1) {
     const dx = e.clientX - panStart.x;
@@ -783,7 +838,7 @@ let autoScrollTimer: number | undefined;
 function syncAutoScrollTimer() {
   const need = settings.autoScroll && mode.value === "scroll";
   if (need && autoScrollTimer === undefined) {
-    syncAutoScrollTimer();
+    autoScrollTimer = window.setInterval(autoScrollTick, 50);
   } else if (!need && autoScrollTimer !== undefined) {
     window.clearInterval(autoScrollTimer);
     autoScrollTimer = undefined;
@@ -861,6 +916,21 @@ function turnPage(delta: number) {
   // 向后翻到宽图时直接看后一半
   splitHalf.value = delta < 0 && settings.splitWidePages && isWide(next) ? 1 : 0;
   window.scrollTo(0, 0);
+  // 三页轨道不重挂载，CSS animation 不会重触发；点按翻页用 WAAPI 补位移动画
+  // （滑动翻页已滑满一屏，swipeSettling 时跳过）
+  if (plainTrack.value && settings.pageTurnAnimation && !swipeSettling) {
+    const el = pageContentEl.value;
+    if (el) {
+      const sign = (settings.pageDirection === "rtl" ? -1 : 1) * (delta >= 0 ? 1 : -1);
+      el.animate(
+        [
+          { transform: `translate3d(${sign * 26}px, 0, 0)`, opacity: 0.55 },
+          { transform: "translate3d(0, 0, 0)", opacity: 1 },
+        ],
+        { duration: 180, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    }
+  }
 }
 
 /**
@@ -950,6 +1020,7 @@ function onReaderClick(e: MouseEvent) {
 }
 
 function seekTo(value: number) {
+  if (!pageUrls.value.length) return;
   const idx = Math.min(Math.max(value - 1, 0), pageUrls.value.length - 1);
   pageIndex.value = idx;
   splitHalf.value = 0;
@@ -972,6 +1043,7 @@ function onKeydown(e: KeyboardEvent) {
     return;
   }
   if (mode.value !== "page") return;
+  if ([" ", "PageDown", "PageUp", "ArrowRight", "ArrowLeft"].includes(e.key)) e.preventDefault();
   if (e.key === " " || e.key === "PageDown") turnPage(1);
   else if (e.key === "PageUp") turnPage(-1);
   else if (e.key === "ArrowRight") turnPage(rtl ? -1 : 1);
@@ -987,8 +1059,8 @@ function flushProgress() {
     pendingProgress = null;
   }
 }
-watch([pageIndex, pageUrls], ([idx]) => {
-  if (!pageUrls.value.length || loading.value) return;
+function queueProgress(idx: number) {
+  if (!pageUrls.value.length) return;
   // 防抖落盘：条漫滚动时 pageIndex 频繁变化，旧实现每次都把整份
   // 进度 JSON 写 localStorage，滚动帧率被同步写入拖住。
   pendingProgress = {
@@ -1005,13 +1077,16 @@ watch([pageIndex, pageUrls], ([idx]) => {
   };
   window.clearTimeout(progressTimer);
   progressTimer = window.setTimeout(flushProgress, 400);
+}
+watch(pageIndex, (idx) => {
+  if (!loading.value) queueProgress(idx);
 });
 
 /** 预加载预解码：前后相邻页都备好，解码后的 Image 保留引用——
     旧实现只存 URL 集合，Image 对象被回收后解码位图也可能被丢，翻页还要重解码大图。 */
 const preloaded = new Map<string, HTMLImageElement>();
 function preload() {
-  const ahead = Math.max(settings.preloadPages, 2);
+  const ahead = settings.preloadPages;
   const step = effectiveDouble.value ? 2 : 1;
   const want: number[] = [];
   for (let i = pageIndex.value + step; i <= pageIndex.value + ahead + step && i < pageUrls.value.length; i++) want.push(i);
@@ -1083,7 +1158,7 @@ onMounted(() => {
     barsVisible.value = false;
     document.documentElement.requestFullscreen?.().catch(() => {});
   }
-  autoScrollTimer = window.setInterval(autoScrollTick, 50);
+  syncAutoScrollTimer();
   window.addEventListener("scroll", onWindowScroll, { passive: true });
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("resize", onResize);
@@ -1113,7 +1188,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="reader" :class="[`reader-bg-${settings.readerBg}`, { 'reader-immersive': settings.immersiveMode }]" :style="readerStyle">
+  <div class="reader" :class="[`reader-bg-${settings.readerBg}`, { 'reader-immersive': settings.immersiveMode, 'reader-is-swiping': swipeDragging }]" :style="readerStyle">
     <div class="reader-bar top" :class="{ 'hidden-top': !barsVisible }">
       <button class="reader-round-btn" aria-label="返回" @click="emit('back')">
         <Icon name="back" :size="22" />
@@ -1173,7 +1248,7 @@ onBeforeUnmount(() => {
       <div
         v-else
         class="reader-page"
-        :class="[`reader-zoom-${settings.zoomMode}`, { 'reader-zoomed': zoomScale > 1, 'reader-swiping': swipeDragging }]"
+        :class="[`reader-zoom-${settings.zoomMode}`, { 'reader-zoomed': zoomScale > 1, 'reader-swiping': swipeDragging, 'reader-track-mode': plainTrack }]"
         @click="onReaderClick"
         @pointerdown="onPointerDown"
         @pointermove="onPointerMove"
@@ -1190,9 +1265,9 @@ onBeforeUnmount(() => {
         >
           <div
             ref="pageContentEl"
-            :key="`${pageIndex}-${splitHalf}`"
+            :key="plainTrack ? 'plain-track' : `${pageIndex}-${splitHalf}`"
             class="reader-page-content"
-            :class="settings.pageTurnAnimation
+            :class="!plainTrack && settings.pageTurnAnimation
               ? (turnDirection >= 0 ? 'reader-anim-next' : 'reader-anim-prev')
               : ''"
           >
@@ -1219,6 +1294,19 @@ onBeforeUnmount(() => {
                 class="reader-rotate-img"
                 :style="{ ...rotateImgStyle, filter: imageFilter }"
                 @load="recordDims(pageIndex, $event.target as HTMLImageElement)" />
+            </div>
+            <div v-else-if="plainTrack" class="reader-track">
+              <div
+                v-for="i in trackIndices"
+                :key="i"
+                class="reader-slide"
+                :style="{ transform: slideTransform(i) }"
+              >
+                <img :src="pageUrls[i]" :data-index="i" alt="" draggable="false" decoding="async"
+                  :fetchpriority="i === pageIndex ? 'high' : 'low'"
+                  :style="{ filter: imageFilter }"
+                  @load="recordDims(i, $event.target as HTMLImageElement)" />
+              </div>
             </div>
             <img v-else :src="pageUrls[pageIndex]" :data-index="pageIndex" alt="" draggable="false" decoding="async" fetchpriority="high"
               :style="{ filter: imageFilter }"
@@ -1354,6 +1442,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <Transition name="reader-sheet">
     <div v-if="showToc" class="reader-toc-mask" @click="showToc = false">
       <div
         class="reader-toc-panel"
@@ -1414,11 +1503,15 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    </Transition>
+
+    <Transition name="reader-sheet">
     <div v-if="showSettings" class="reader-settings-mask" @click="showSettings = false">
       <div class="reader-settings-panel" @click.stop>
         <div class="reader-settings-grip" aria-hidden="true"></div>
         <ReaderSettings tabbed @close="showSettings = false" />
       </div>
     </div>
+    </Transition>
   </div>
 </template>

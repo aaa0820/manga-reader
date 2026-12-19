@@ -8,6 +8,7 @@ import MangaCard from "../components/MangaCard.vue";
 import CachedImage from "../components/CachedImage.vue";
 import EmptyState from "../components/EmptyState.vue";
 import Icon from "../components/Icon.vue";
+import { registerBackHandler } from "../back";
 
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
@@ -132,6 +133,24 @@ function cfBgStyle(rgb: string) {
 
 /* 顶部/底部「更多」菜单（布局切换、排序、详情、移出书架） */
 const openMenu = ref<"" | "top" | "book">("");
+let unregisterMenu: (() => void) | undefined;
+watch(openMenu, (v) => {
+  unregisterMenu?.();
+  unregisterMenu = v
+    ? registerBackHandler(() => { openMenu.value = ""; return true; })
+    : undefined;
+});
+onBeforeUnmount(() => unregisterMenu?.());
+// 当前筛选分类被删掉时回全部，避免悬空筛选只剩空状态
+watch(
+  () => store.categories.map((c) => c.id).join(","),
+  () => {
+    if (
+      activeCategory.value !== "all" && activeCategory.value !== "none" &&
+      !store.categories.some((c) => c.id === activeCategory.value)
+    ) activeCategory.value = "all";
+  },
+);
 function pickLayout(id: "grid" | "coverflow" | "flow") {
   updateSettings({ shelfLayout: id });
   openMenu.value = "";
@@ -308,7 +327,7 @@ function onVisibility() {
 onMounted(() => document.addEventListener("visibilitychange", onVisibility));
 onBeforeUnmount(() => document.removeEventListener("visibilitychange", onVisibility));
 onActivated(() => (pageActive.value = true));
-onDeactivated(() => (pageActive.value = false));
+onDeactivated(() => { pageActive.value = false; openMenu.value = ""; });
 </script>
 
 <template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { listSources } from "../sources";
 import { ACCENTS, settings, setAccent, setHomeSource, setTheme } from "../store";
 import type { MangaSummary } from "../types";
@@ -13,21 +13,40 @@ const emit = defineEmits<{
   search: [sourceId: string, keyword: string];
   goHistory: [];
   goSources: [];
+  goRepo: [];
 }>();
 
 const sources = computed(() => listSources());
 
-/** 当前首页源：设置里选的（且有 explore），否则第一个有 explore 的源 */
+/** 当前首页源：设置里选的（且有 explore），否则第一个有 explore 的插件源；无源时 undefined */
 const current = computed(() => {
   const picked = sources.value.find((s) => s.id === settings.homeSourceId);
   if (picked?.explore?.length) return picked;
   return sources.value.find((s) => s.explore?.length) ?? sources.value[0];
 });
-const sections = computed(() => current.value.explore ?? []);
+const sections = computed(() => current.value?.explore ?? []);
+
+/** 首页源指向已删除的源（如旧演示源）时，自动改记为第一个插件源（优先有 explore 的） */
+watch(
+  [sources, () => settings.homeSourceId],
+  ([list, pickedId]) => {
+    if (!pickedId || !list.length) return;
+    if (list.some((s) => s.id === pickedId)) return;
+    setHomeSource((list.find((s) => s.explore?.length) ?? list[0]).id);
+  },
+  { immediate: true },
+);
 
 const sectionIdx = ref(0);
 const categoryIdx = ref(0);
+watch(sections, (list) => {
+  if (sectionIdx.value >= list.length) sectionIdx.value = Math.max(0, list.length - 1);
+});
 const section = computed(() => sections.value[sectionIdx.value]);
+watch(section, (sec) => {
+  const n = sec?.categories?.length ?? 0;
+  if (categoryIdx.value >= n) categoryIdx.value = 0;
+});
 
 const items = ref<MangaSummary[]>([]);
 const parts = ref<{ title: string; items: MangaSummary[] }[]>([]);
@@ -71,7 +90,7 @@ const carouselItems = computed(() =>
   items.value.length ? items.value : (parts.value[0]?.items ?? []),
 );
 const carouselKey = computed(
-  () => `${current.value.id}:${sectionIdx.value}:${categoryIdx.value}`,
+  () => `${current.value?.id ?? ""}:${sectionIdx.value}:${categoryIdx.value}`,
 );
 /** 有足够封面可轮播（或正在加载分区）时用全幅大图布局，否则回退顶部栏+源名 */
 const heroMode = computed(
@@ -162,7 +181,7 @@ function pickCategory(i: number) {
   loadFirst();
 }
 
-watch(() => current.value.id, () => {
+watch(() => current.value?.id, () => {
   sectionIdx.value = 0;
   categoryIdx.value = 0;
   loadFirst();
@@ -172,6 +191,7 @@ watch(() => current.value.id, () => {
 onActivated(() => {
   if (!items.value.length && !parts.value.length && !loading.value) loadFirst();
 });
+onDeactivated(() => { showQuick.value = false; showPicker.value = false; });
 onMounted(loadFirst);
 </script>
 
@@ -180,9 +200,12 @@ onMounted(loadFirst);
     <!-- 顶部浮层：白色高透毛玻璃胶囊（主色大圆四宫格+源名+下拉）；点开快捷面板（面板里源卡切源）。搜索在底栏右侧圆钮 -->
     <div class="home-topbar">
       <div class="home-top-capsule">
-        <button class="home-source-btn" aria-label="快捷入口" @click="showQuick = true">
+        <button
+          class="home-source-btn" aria-label="快捷入口"
+          @click="sources.length ? (showQuick = true) : emit('goRepo')"
+        >
           <span class="home-source-icon"><Icon name="grid" :size="20" /></span>
-          <span class="home-source-name">{{ current.name }}</span>
+          <span class="home-source-name">{{ current?.name ?? "未添加源" }}</span>
           <Icon name="chevronDown" :size="15" class="home-source-chev" />
         </button>
       </div>
@@ -193,6 +216,7 @@ onMounted(loadFirst);
       v-else-if="heroMode"
       :items="carouselItems"
       :reset-key="carouselKey"
+      :paused="showQuick || showPicker"
       @open="(sid, mid) => emit('open', sid, mid)"
     />
 
@@ -215,7 +239,14 @@ onMounted(loadFirst);
       >{{ c }}</button>
     </div>
 
-    <div v-if="loading" class="manga-grid" aria-label="加载中">
+    <div v-if="!sources.length" class="empty-state">
+      <div class="empty-icon"><Icon name="compass" :size="34" /></div>
+      <div class="empty-title">还没有漫画源</div>
+      <p>软件本身不带漫画内容，去插件仓库安装一个源就能开始看。</p>
+      <button class="btn-tonal" @click="emit('goRepo')">去插件仓库安装</button>
+    </div>
+
+    <div v-else-if="loading" class="manga-grid" aria-label="加载中">
       <div v-for="i in 9" :key="i" class="skeleton">
         <div class="cover" style="position: relative; aspect-ratio: 3 / 4.2; border-radius: 14px"></div>
         <div class="sk-line"></div>
@@ -266,7 +297,7 @@ onMounted(loadFirst);
         <div class="empty-icon"><Icon name="compass" :size="34" /></div>
         <div class="empty-title">这里暂时没有内容</div>
         <p>
-          「{{ current.name }}」的「{{ section?.title }}」分区返回了空列表，
+          「{{ current?.name }}」的「{{ section?.title }}」分区返回了空列表，
           可能是源站暂时无数据、接口变化，或当前网络出口被源站拦截。
         </p>
         <button class="btn-tonal" :disabled="loading" @click="loadFirst">重试</button>
@@ -305,7 +336,7 @@ onMounted(loadFirst);
             v-for="s in sources"
             :key="s.id"
             class="source-sheet-item"
-            :class="{ active: s.id === current.id, dim: !s.explore?.length }"
+            :class="{ active: s.id === current?.id, dim: !s.explore?.length }"
             @click="pickSource(s.id)"
           >
             <span class="source-sheet-icon"><Icon name="book" :size="22" /></span>
@@ -314,14 +345,21 @@ onMounted(loadFirst);
               <small v-if="s.explore?.length">{{ s.explore.map((e) => e.title).join(" · ") }}</small>
               <small v-else>只能搜索 · 点按去搜索</small>
             </span>
-            <Icon v-if="s.id === current.id" name="check" :size="22" class="source-sheet-check" />
+            <Icon v-if="s.id === current?.id" name="check" :size="22" class="source-sheet-check" />
           </button>
         </div>
       </section>
     </div>
 
-    <!-- 快捷入口：高透毛玻璃面板浮在大图上；历史只在这里进（书架在底栏，不重复放） -->
-    <div v-if="showQuick" class="quick-mask" @click.self="showQuick = false">
+    <!-- 快捷入口：高透毛玻璃面板浮在大图上；历史只在这里进（书架在底栏，不重复放）。
+         常驻预渲染只切 class：每次 v-if 新挂载时 backdrop-filter 首帧未生效会闪一下 -->
+    <div
+      class="quick-mask"
+      :class="{ open: showQuick }"
+      :aria-hidden="!showQuick"
+      :inert="!showQuick"
+      @click.self="showQuick = false"
+    >
       <section class="quick-panel" role="dialog" aria-label="快捷入口">
         <div class="quick-head">
           <span>快捷入口</span>
@@ -336,7 +374,7 @@ onMounted(loadFirst);
         >
           <span class="home-source-icon"><Icon name="grid" :size="19" /></span>
           <span class="quick-source-main">
-            <span class="quick-source-name">{{ current.name }}</span>
+            <span class="quick-source-name">{{ current?.name ?? "未添加源" }}</span>
             <small>
               {{ sections.length ? `${sections.length} 个分区 · ` : "" }}轻点切换漫画源
             </small>

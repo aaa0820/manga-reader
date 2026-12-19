@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "../components/Icon.vue";
 import { bumpSources, isPinnedSource, togglePinnedSource } from "../sources";
 import {
@@ -10,6 +10,7 @@ import {
   OFFICIAL_SOURCE_REPO_URL, getSavedSourceRepos, rememberSourceRepo,
   removeSourceRepo, setCurrentSourceRepo, type SavedSourceRepo,
 } from "../sourceRepos";
+import { registerBackHandler } from "../back";
 
 /**
  * 插件仓库（参考图）：源库地址卡片 + 搜索扩展名称 + 条目列表，
@@ -151,15 +152,31 @@ async function install(e: RepoEntry) {
   }
 }
 
+const confirmUninstallId = ref<string | null>(null);
 function uninstall(e: RepoEntry) {
   const inst = installedOf(e);
   if (!inst) return;
+  const id = e.key ?? e.name;
+  if (confirmUninstallId.value !== id) {
+    confirmUninstallId.value = id;
+    msg.value = `再点一次「确认卸载」将卸载「${inst.name}」（书架/历史保留）`;
+    return;
+  }
+  confirmUninstallId.value = null;
   removeStoredSource(inst.key);
   if (isPinnedSource(`venera:${inst.key}`)) togglePinnedSource(`venera:${inst.key}`);
   msg.value = `已卸载「${inst.name}」`;
   refreshStored();
 }
 
+let unregisterAdd: (() => void) | undefined;
+watch(addOpen, (open) => {
+  unregisterAdd?.();
+  unregisterAdd = open
+    ? registerBackHandler(() => { addOpen.value = false; return true; })
+    : undefined;
+});
+onBeforeUnmount(() => unregisterAdd?.());
 onMounted(() => {
   if (currentUrl.value) void loadRepo(currentUrl.value);
   else addOpen.value = true;
@@ -226,7 +243,7 @@ onMounted(() => {
       <p v-if="msg" class="manager-msg repo-msg">{{ msg }}</p>
 
       <div v-if="visibleEntries.length" class="repo-list">
-        <div v-for="e in visibleEntries" :key="e.key ?? e.name" class="repo-item">
+        <div v-for="(e, ei) in visibleEntries" :key="`${ei}-${e.key ?? e.name}`" class="repo-item">
           <div class="repo-item-main">
             <span class="repo-item-name">{{ e.name }}</span>
             <small :class="{ 'repo-item-installed': stateOf(e) !== 'install' }">
@@ -236,7 +253,7 @@ onMounted(() => {
           <button
             v-if="stateOf(e) === 'uninstall'"
             class="repo-btn repo-btn-gray" @click="uninstall(e)"
-          >卸载</button>
+          >{{ confirmUninstallId === (e.key ?? e.name) ? "确认卸载" : "卸载" }}</button>
           <button
             v-else
             class="repo-btn repo-btn-primary"

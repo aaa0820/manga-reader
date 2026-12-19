@@ -9,13 +9,14 @@ const props = defineProps<{ initialSourceId?: string; initialKeyword?: string }>
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
   back: [];
+  goRepo: [];
 }>();
 
 const sources = computed(() => listSources());
 const sourceId = ref(
   sources.value.some((s) => s.id === props.initialSourceId)
     ? props.initialSourceId!
-    : sources.value[0].id,
+    : (sources.value[0]?.id ?? ""),
 );
 const keyword = ref(props.initialKeyword ?? "");
 const results = ref<MangaSummary[]>([]);
@@ -24,6 +25,7 @@ const error = ref("");
 
 let searchSeq = 0;
 async function runSearch() {
+  if (!sourceId.value) { results.value = []; error.value = ""; loading.value = false; return; }
   const seq = ++searchSeq;
   loading.value = true;
   error.value = "";
@@ -66,6 +68,14 @@ onMounted(runSearch);
       </div>
     </div>
 
+    <div v-if="!sources.length" class="empty-state">
+      <div class="empty-icon"><Icon name="compass" :size="34" /></div>
+      <div class="empty-title">还没有漫画源</div>
+      <p>软件本身不带漫画内容，去插件仓库安装一个源就能搜索。</p>
+      <button class="btn-tonal" @click="emit('goRepo')">去插件仓库安装</button>
+    </div>
+
+    <template v-else>
     <form class="search-box" @submit.prevent="runSearch">
       <Icon name="search" :size="21" />
       <input
@@ -96,7 +106,7 @@ onMounted(runSearch);
         <Icon v-if="s.id === sourceId" name="check" :size="16" />{{ s.name }}
       </button>
     </div>
-    <p class="source-note">{{ getSource(sourceId).description }}。软件本身不带漫画内容，源由用户自行添加（设置 → 源管理）。</p>
+    <p class="source-note">{{ sources.find((s) => s.id === sourceId)?.description ?? "" }}。软件本身不带漫画内容，源由用户自行添加（源管理 → 插件仓库）。</p>
 
     <div v-if="loading" class="manga-grid" aria-label="加载中">
       <div v-for="i in 9" :key="i" class="skeleton">
@@ -129,5 +139,6 @@ onMounted(runSearch);
         @open="emit('open', m.sourceId, m.id)"
       />
     </div>
+    </template>
   </div>
 </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { deleteProgress, store } from "../store";
 import { getSource } from "../sources";
 import type { Chapter } from "../types";
@@ -9,7 +9,7 @@ import Icon from "../components/Icon.vue";
 
 /**
  * 阅读历史（参考图风格）：顶部大标题，
- * 最近阅读 coverflow 横滑（中间大封面、两侧露边缩小变暗、倒影），
+ * 最近阅读 coverflow 横滑（中间大封面、两侧露边缩小变淡、落地影），
  * 下方继续阅读信息 + 黑色大胶囊按钮，再下面是全部历史列表。
  * 数据来自本地进度记录；旧记录缺漫画名/封面/总话数时降级显示。
  */
@@ -27,13 +27,13 @@ const emit = defineEmits<{
   ];
 }>();
 
-const items = computed(() =>
-  Object.values(store.progress)
+const items = computed(() => {
+  // 书架先建索引，避免每条历史线性扫书架（O(n²)）
+  const shelfMap = new Map(store.shelf.map((i) => [`${i.sourceId}:${i.mangaId}`, i]));
+  return Object.values(store.progress)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .map((p) => {
-      const onShelf = store.shelf.find(
-        (i) => i.sourceId === p.sourceId && i.mangaId === p.mangaId,
-      );
+      const onShelf = shelfMap.get(`${p.sourceId}:${p.mangaId}`);
       let sourceName = p.sourceId;
       try {
         sourceName = getSource(p.sourceId).name;
@@ -46,8 +46,8 @@ const items = computed(() =>
         coverUrl: p.coverUrl ?? onShelf?.coverUrl,
         sourceName,
       };
-    }),
-);
+    });
+});
 type Item = (typeof items.value)[number];
 
 /** coverflow 只放最近 10 部，全部记录在下方列表里 */
@@ -81,34 +81,54 @@ function timeLabel(ts: number): string {
   return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
-/* ---------- coverflow 横滑 ---------- */
+/* ---------- coverflow 横滑 ----------
+ * 流畅要点：滚动帧里只写 transform/opacity（纯合成），不写 filter
+ * （brightness 每帧整图重绘，叠上旧 -webkit-box-reflect 倒影更贵，
+ * 已在 CSS 去掉）；slide 几何（offsetLeft/Width）缓存，滚动帧不读
+ * layout 属性触发回流；远离中心且量化值没变的 slide 跳过写样式。 */
 const track = ref<HTMLElement | null>(null);
 let raf = 0;
+let slideGeom: { center: number; width: number }[] = [];
+let lastWritten: string[] = [];
 
-/** 按与中心的距离缩放/变暗每张封面，并更新当前项 */
+function measureFlow() {
+  const el = track.value;
+  if (!el) return;
+  slideGeom = Array.from(el.children).map((child) => {
+    const c = child as HTMLElement;
+    return { center: c.offsetLeft + c.offsetWidth / 2, width: Math.max(c.offsetWidth, 1) };
+  });
+  lastWritten = [];
+}
+
+/** 按与中心的距离缩放/变淡每张封面，并更新当前项 */
 function updateFlow() {
   const el = track.value;
   if (!el) return;
+  if (slideGeom.length !== el.children.length) measureFlow();
   const center = el.scrollLeft + el.clientWidth / 2;
   let best = 0;
   let bestDist = Infinity;
-  Array.from(el.children).forEach((child, i) => {
-    const c = child as HTMLElement;
-    const dist = Math.abs(c.offsetLeft + c.offsetWidth / 2 - center);
-    const ratio = Math.min(dist / Math.max(c.offsetWidth, 1), 1.6);
-    const scale = 1 - ratio * 0.16;
-    const cover = c.firstElementChild as HTMLElement | null;
-    if (cover) {
-      cover.style.transform = `scale(${scale.toFixed(3)})`;
-      cover.style.filter = `brightness(${(1 - ratio * 0.28).toFixed(3)})`;
-      cover.style.opacity = `${(1 - ratio * 0.18).toFixed(3)}`;
-    }
+  slideGeom.forEach((g, i) => {
+    const dist = Math.abs(g.center - center);
     if (dist < bestDist) {
       bestDist = dist;
       best = i;
     }
+    // 超出约 2.2 个 slide 宽的完全在屏外，样式保持上次即可
+    if (dist > g.width * 2.2 && lastWritten[i]) return;
+    const ratio = Math.min(dist / g.width, 1.6);
+    const key = `${(1 - ratio * 0.16).toFixed(3)}|${(1 - ratio * 0.22).toFixed(3)}`;
+    if (key === lastWritten[i]) return;
+    lastWritten[i] = key;
+    const cover = el.children[i]?.firstElementChild as HTMLElement | null;
+    if (cover) {
+      const [scale, opacity] = key.split("|");
+      cover.style.transform = `scale(${scale})`;
+      cover.style.opacity = opacity;
+    }
   });
-  activeIdx.value = best;
+  if (activeIdx.value !== best) activeIdx.value = best;
 }
 function onScroll() {
   cancelAnimationFrame(raf);
@@ -127,12 +147,17 @@ function onSlideClick(i: number, item: Item) {
   if (i !== activeIdx.value) scrollToIdx(i);
   else void continueRead(item);
 }
-onMounted(() => nextTick(updateFlow));
-onActivated(() => nextTick(updateFlow));
-watch(
-  () => flowItems.value.length,
-  () => nextTick(updateFlow),
-);
+function remeasureAndUpdate() {
+  slideGeom = [];
+  void nextTick(updateFlow);
+}
+onMounted(() => {
+  remeasureAndUpdate();
+  window.addEventListener("resize", remeasureAndUpdate);
+});
+onActivated(remeasureAndUpdate);
+onDeactivated(() => { confirmDelete.value = false; });
+watch(() => flowItems.value.length, remeasureAndUpdate);
 
 /* ---------- 继续阅读 / 删除 ---------- */
 const busyKey = ref("");
@@ -173,6 +198,7 @@ watch(activeIdx, () => (confirmDelete.value = false));
 onBeforeUnmount(() => {
   cancelAnimationFrame(raf);
   clearTimeout(confirmTimer);
+  window.removeEventListener("resize", remeasureAndUpdate);
 });
 </script>
 
@@ -210,7 +236,7 @@ onBeforeUnmount(() => {
         >
           <span class="flow-cover">
             <span class="cover-placeholder"><Icon name="book" :size="44" /></span>
-            <CachedImage v-if="item.coverUrl" :src="item.coverUrl" :alt="item.title" />
+            <CachedImage v-if="item.coverUrl" :src="item.coverUrl" :alt="item.title" :max-width="640" />
           </span>
         </button>
       </div>
@@ -284,7 +310,7 @@ onBeforeUnmount(() => {
         >
           <span class="thumb">
             <span class="cover-placeholder"><Icon name="book" :size="20" /></span>
-            <CachedImage v-if="item.coverUrl" :src="item.coverUrl" :alt="item.title" loading="lazy" />
+            <CachedImage v-if="item.coverUrl" :src="item.coverUrl" :alt="item.title" loading="lazy" :max-width="160" />
           </span>
           <span class="h-main">
             <span class="h-title">{{ item.title }}</span>

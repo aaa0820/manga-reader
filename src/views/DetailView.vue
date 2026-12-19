@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getSource } from "../sources";
 import {
   getProgress, isOnShelf, patchProgress, shelfItem, store,
@@ -13,6 +13,7 @@ import { isTauri } from "../platform";
 import type { Chapter, MangaDetail, MangaSummary } from "../types";
 import CachedImage from "../components/CachedImage.vue";
 import Icon from "../components/Icon.vue";
+import { registerBackHandler } from "../back";
 
 const props = defineProps<{ sourceId: string; mangaId: string }>();
 const emit = defineEmits<{
@@ -38,11 +39,24 @@ const recommendSection = ref("");
 
 /* 章节顺序：默认倒序（最新话在前，照 Mihon），选择持久化 */
 const ORDER_KEY = "detailChapterReversed";
-const reversed = ref(localStorage.getItem(ORDER_KEY) !== "0");
+const reversed = ref((() => {
+  try { return localStorage.getItem(ORDER_KEY) !== "0"; } catch { return true; }
+})());
 function toggleOrder() {
   reversed.value = !reversed.value;
-  localStorage.setItem(ORDER_KEY, reversed.value ? "1" : "0");
+  try { localStorage.setItem(ORDER_KEY, reversed.value ? "1" : "0"); } catch { /* 静默 */ }
 }
+let unregisterMenu: (() => void) | undefined;
+watch(menuOpen, (open) => {
+  unregisterMenu?.();
+  unregisterMenu = open
+    ? registerBackHandler(() => { menuOpen.value = false; return true; })
+    : undefined;
+});
+onBeforeUnmount(() => {
+  unregisterMenu?.();
+  clearTimeout(toastTimer);
+});
 
 const displayChapters = computed(() =>
   reversed.value ? [...chapters.value].reverse() : chapters.value,
@@ -329,15 +343,6 @@ onMounted(load);
         >
           <Icon :name="continueDownloaded ? 'check' : 'download'" :size="22" />
         </button>
-        <button
-          v-if="detail && chapters.length > 1"
-          class="detail-icon-btn"
-          :aria-label="reversed ? '当前倒序，点按正序' : '当前正序，点按倒序'"
-          :title="reversed ? '倒序' : '正序'"
-          @click="toggleOrder"
-        >
-          <Icon name="sort" :size="22" />
-        </button>
         <div v-if="detail" class="detail-menu-wrap">
           <button
             class="detail-icon-btn"
@@ -493,7 +498,10 @@ onMounted(load);
           <h2>共 {{ chapters.length }} 章</h2>
           <span v-if="unreadCount && progress" class="detail-ch-sub">{{ unreadCount }} 话未读</span>
           <span class="spacer"></span>
-          <span v-if="chapters.length > 1" class="detail-ch-sub">{{ reversed ? "倒序" : "正序" }}</span>
+          <div v-if="chapters.length > 1" class="detail-order-seg" role="group" aria-label="章节顺序">
+            <button :class="{ active: !reversed }" @click="reversed && toggleOrder()">正序</button>
+            <button :class="{ active: reversed }" @click="!reversed && toggleOrder()">倒序</button>
+          </div>
         </div>
 
         <div v-if="chapters.length === 0" class="empty-state empty-state-compact">

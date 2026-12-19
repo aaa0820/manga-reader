@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { getSource, listSources } from "../sources";
 import { loadStoredSources } from "../sources/venera";
 import {
@@ -106,7 +106,12 @@ function showToast(msg: string) {
 async function runConfirm() {
   const c = confirmState.value;
   confirmState.value = null;
-  if (c) await c.run();
+  if (!c) return;
+  try {
+    await c.run();
+  } catch (e) {
+    showToast(`操作失败：${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 /* ---------- 摘要值 ---------- */
@@ -130,12 +135,12 @@ const storedSourceCount = computed(() => {
   return loadStoredSources().length;
 });
 const sourceSummary = computed(() => {
-  const all = listSources();
+  void listSources(); // 依赖 sourcesVersion，源增删/启停后刷新
   const custom = loadStoredSources();
   const enabled = custom.filter((s) => s.enabled).length;
   return custom.length
-    ? `${all.length} 个 · 自加 ${enabled}/${custom.length} 启用`
-    : `${all.length} 个内置`;
+    ? `${custom.length} 个 · ${enabled} 启用`
+    : "未添加源";
 });
 const shelfSortLabel = computed(
   () =>
@@ -388,6 +393,7 @@ onActivated(() => {
   localBytes.value = measureLocalStorage();
   if (isTauri) void refreshStorage();
 });
+onDeactivated(() => { confirmState.value = null; });
 
 /* ---------- 下载管理 ---------- */
 const downloadList = computed(() =>
@@ -460,6 +466,9 @@ interface MenuRow {
   icon: string;
   color: string;
   title: string;
+  /** 标题下方 12px 灰字说明（参考图式），长摘要放这里不挤右侧 */
+  sub: string;
+  /** 右侧当前值小字，保持短，不截断 */
   value?: string;
   action: () => void;
 }
@@ -469,11 +478,13 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     rows: [
       {
         icon: "palette", color: "#7a4fe0", title: "外观与首页",
-        value: `${accentName.value} · ${settings.theme === "light" ? "浅色" : "深色"} · ${homeSourceName.value}`,
+        sub: `风格色 · 深浅色 · 首页源 ${homeSourceName.value}`,
+        value: `${accentName.value} · ${settings.theme === "light" ? "浅色" : "深色"}`,
         action: () => openSub("appearanceHome"),
       },
       {
         icon: "scroll", color: "#0f8a6d", title: "阅读设置",
+        sub: "阅读模式 · 翻页 · 滤镜",
         value: readerSummary.value,
         action: () => openSub("reader"),
       },
@@ -484,7 +495,8 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     rows: [
       {
         icon: "book", color: "#f2994a", title: "书架与历史",
-        value: `${shelfCount.value} 部 · 历史 ${historyCount.value} 条 · ${checking.value ? "检查中…" : downloadSummary.value}`,
+        sub: `历史 ${historyCount.value} 条 · ${checking.value ? "检查更新中…" : downloadSummary.value}`,
+        value: `${shelfCount.value} 部`,
         action: () => openSub("shelfHistory"),
       },
     ],
@@ -494,16 +506,19 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     rows: [
       {
         icon: "layers", color: "#00a8a8", title: "漫画源",
+        sub: "添加 · 启停 · 插件仓库",
         value: sourceSummary.value,
         action: () => emit("goSources"),
       },
       {
         icon: "cloud", color: "#2f80ed", title: "备份与存储",
+        sub: "导出导入 · 图片缓存",
         value: storageSummary.value,
         action: () => openSub("backupStorage"),
       },
       {
         icon: "info", color: "#828282", title: "关于",
+        sub: "版本与开源信息",
         value: "v0.1.0",
         action: () => openSub("about"),
       },
@@ -532,7 +547,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-menu-icon" :style="{ background: row.color }">
               <Icon :name="row.icon" :size="19" />
             </span>
-            <span class="set-menu-title">{{ row.title }}</span>
+            <span class="set-menu-main">
+              <span class="set-menu-title">{{ row.title }}</span>
+              <small class="set-menu-sub">{{ row.sub }}</small>
+            </span>
             <span v-if="row.value" class="set-menu-value">{{ row.value }}</span>
             <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
@@ -606,7 +624,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             @click="setHomeSource(s.id)"
           >
             <span class="set-menu-icon" style="background: #e84393"><Icon name="grid" :size="19" /></span>
-            <span class="set-menu-title">{{ s.name }}</span>
+            <span class="set-menu-main"><span class="set-menu-title set-menu-title-ellipsis">{{ s.name }}</span></span>
             <span v-if="effectiveHomeSourceId === s.id" class="set-menu-value set-menu-value-accent">当前</span>
             <Icon v-if="effectiveHomeSourceId === s.id" name="check" :size="16" class="set-menu-check" />
           </button>
