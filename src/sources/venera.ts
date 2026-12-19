@@ -1,0 +1,448 @@
+/**
+ * Venera 漫画源兼容层。
+ *
+ * 格式依据 Venera 官方文档 doc/comic_source.md 与 doc/js_api.md：
+ * 源是一个继承 ComicSource 的 JS 类，字段 name/key/version/minAppVersion/url，
+ * search.load(keyword, options, page)、explore[].load(page)、
+ * comic.loadInfo(id) -> ComicDetails（chapters 为 Map/对象 id->title）、
+ * comic.loadEp(comicId, epId) -> {images}，host API 有 Network / HtmlDocument /
+ * Convert / UI / Cookie / Comic / ComicDetails 等。
+ *
+ * 软件本身不内置任何第三方源；源由用户通过 URL 自行添加，代码文本存 localStorage。
+ * 执行时只注入 host API 并遮蔽 window/document/localStorage 等全局，
+ * 源拿不到 Tauri invoke。注意：同 realm 执行无法做到强隔离（恶意代码仍可能
+ * 通过原型链逃逸），只添加可信来源的源。
+ */
+import { httpGet, httpRequest } from "../platform";
+import type { Chapter, MangaDetail, MangaSource, MangaSummary, PageImage } from "../types";
+
+export interface StoredSource {
+  key: string;
+  name: string;
+  version: string;
+  /** 源文件 URL（更新地址） */
+  url: string;
+  code: string;
+  enabled: boolean;
+  addedAt: number;
+  settings: Record<string, unknown>;
+  data: Record<string, unknown>;
+  cookies: Record<string, { name: string; value: string; domain: string }[]>;
+}
+
+const STORAGE_KEY = "manga-reader.venera-sources.v1";
+
+export function loadStoredSources(): StoredSource[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const list = raw ? (JSON.parse(raw) as StoredSource[]) : [];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredSources(list: StoredSource[]) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+}
+
+function persist(stored: StoredSource) {
+  const list = loadStoredSources();
+  const i = list.findIndex((s) => s.key === stored.key);
+  if (i >= 0) list[i] = stored;
+  else list.push(stored);
+  saveStoredSources(list);
+}
+
+export function removeStoredSource(key: string) {
+  saveStoredSources(loadStoredSources().filter((s) => s.key !== key));
+  instances.delete(key);
+}
+
+export function setStoredSourceEnabled(key: string, enabled: boolean) {
+  const list = loadStoredSources();
+  const s = list.find((x) => x.key === key);
+  if (s) {
+    s.enabled = enabled;
+    saveStoredSources(list);
+  }
+}
+
+/* ---------- host API ---------- */
+
+class Comic {
+  id: string; title: string; subtitle?: string; subTitle?: string;
+  cover?: string; tags?: string[]; description?: string;
+  maxPage?: number; language?: string; favoriteId?: string; stars?: number;
+  constructor(o: Record<string, unknown> = {}) { Object.assign(this, o); this.id = String(o.id ?? ""); this.title = String(o.title ?? ""); }
+}
+class ComicDetails {
+  title = ""; subtitle?: string; cover?: string; description?: string;
+  tags?: unknown; chapters?: unknown; [k: string]: unknown;
+  constructor(o: Record<string, unknown> = {}) {
+    Object.assign(this, o);
+    this.subtitle = (o.subtitle ?? o.subTitle) as string | undefined;
+  }
+}
+class Comment { constructor(o: Record<string, unknown> = {}) { Object.assign(this, o); } }
+class Cookie {
+  name: string; value: string; domain: string;
+  constructor(o: { name: string; value: string; domain: string }) {
+    this.name = o.name; this.value = o.value; this.domain = o.domain;
+  }
+}
+class ImageLoadingConfig {
+  url?: string; method?: string; data?: unknown;
+  headers?: Record<string, string>; [k: string]: unknown;
+  constructor(o: Record<string, unknown> = {}) { Object.assign(this, o); }
+}
+
+function unsupported(api: string): never {
+  throw new Error(`该源用到了暂不支持的 Venera API：${api}`);
+}
+
+function bytesToHex(buf: ArrayBuffer): string {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function digest(name: string, data: ArrayBuffer): Promise<ArrayBuffer> {
+  if (!crypto?.subtle) unsupported(`Convert.${name}（当前环境无 WebCrypto）`);
+  return crypto.subtle.digest(name, data);
+}
+const Convert = {
+  encodeUtf8: (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer,
+  decodeUtf8: (b: ArrayBuffer) => new TextDecoder().decode(b),
+  encodeBase64: (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))),
+  decodeBase64: (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer as ArrayBuffer,
+  md5: () => unsupported("Convert.md5"),
+  sha1: (b: ArrayBuffer) => digest("SHA-1", b),
+  sha256: (b: ArrayBuffer) => digest("SHA-256", b),
+  sha512: (b: ArrayBuffer) => digest("SHA-512", b),
+  hmac: async (key: ArrayBuffer, value: ArrayBuffer, hash: string) => {
+    if (!crypto?.subtle) unsupported("Convert.hmac");
+    const algo = { md5: "", sha1: "SHA-1", sha256: "SHA-256", sha512: "SHA-512" }[hash.toLowerCase()];
+    if (!algo) unsupported(`Convert.hmac(${hash})`);
+    const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: algo }, false, ["sign"]);
+    return crypto.subtle.sign("HMAC", k, value);
+  },
+  hmacString: async (key: ArrayBuffer, value: ArrayBuffer, hash: string) =>
+    bytesToHex(await Convert.hmac(key, value, hash)),
+  decryptAesEcb: () => unsupported("Convert.decryptAesEcb"),
+  decryptAesCbc: () => unsupported("Convert.decryptAesCbc"),
+  decryptAesCfb: () => unsupported("Convert.decryptAesCfb"),
+  decryptAesOfb: () => unsupported("Convert.decryptAesOfb"),
+  decryptRsa: () => unsupported("Convert.decryptRsa"),
+  hexEncode: (b: ArrayBuffer) => bytesToHex(b),
+};
+
+class HtmlElementWrap {
+  constructor(private el: Element) {}
+  querySelector(sel: string) { const e = this.el.querySelector(sel); return e ? new HtmlElementWrap(e) : null; }
+  querySelectorAll(sel: string) { return [...this.el.querySelectorAll(sel)].map((e) => new HtmlElementWrap(e)); }
+  getElementById(id: string) { const e = this.el.querySelector(`#${CSS.escape(id)}`); return e ? new HtmlElementWrap(e) : null; }
+  get text() { return this.el.textContent ?? ""; }
+  get attributes() {
+    const o: Record<string, string> = {};
+    for (const a of this.el.attributes) o[a.name] = a.value;
+    return o;
+  }
+  get children() { return [...this.el.children].map((e) => new HtmlElementWrap(e)); }
+  get nodes() {
+    return [...this.el.childNodes].map((n) => ({
+      type: n.nodeType === 3 ? "text" : n.nodeType === 1 ? "element" : n.nodeType === 8 ? "comment" : "unknown",
+      text: n.textContent ?? "",
+      toElement: () => (n.nodeType === 1 ? new HtmlElementWrap(n as Element) : null),
+    }));
+  }
+  get parent(): HtmlElementWrap | null { return this.el.parentElement ? new HtmlElementWrap(this.el.parentElement) : null; }
+  get innerHtml() { return this.el.innerHTML; }
+  get innerHTML() { return this.el.innerHTML; }
+  get classNames() { return [...this.el.classList]; }
+  get id() { return this.el.id || null; }
+  get localName() { return this.el.localName; }
+  get previousSibling(): HtmlElementWrap | null { return this.el.previousElementSibling ? new HtmlElementWrap(this.el.previousElementSibling) : null; }
+  get nextSibling(): HtmlElementWrap | null { return this.el.nextElementSibling ? new HtmlElementWrap(this.el.nextElementSibling) : null; }
+}
+class HtmlDocument {
+  private doc: Document;
+  constructor(html: string) { this.doc = new DOMParser().parseFromString(html ?? "", "text/html"); }
+  querySelector(sel: string) { const e = this.doc.querySelector(sel); return e ? new HtmlElementWrap(e) : null; }
+  querySelectorAll(sel: string) { return [...this.doc.querySelectorAll(sel)].map((e) => new HtmlElementWrap(e)); }
+  getElementById(id: string) { const e = this.doc.getElementById(id); return e ? new HtmlElementWrap(e) : null; }
+  dispose() { /* DOMParser 文档由 GC 回收 */ }
+}
+
+function makeNetwork(stored: StoredSource) {
+  const cookieHeader = (url: string): string => {
+    try {
+      const host = new URL(url).hostname;
+      const pairs: string[] = [];
+      for (const [domain, list] of Object.entries(stored.cookies)) {
+        if (host === domain || host.endsWith(`.${domain.replace(/^\./, "")}`)) {
+          for (const c of list) pairs.push(`${c.name}=${c.value}`);
+        }
+      }
+      return pairs.join("; ");
+    } catch { return ""; }
+  };
+  const send = async (method: string, url: string, headers: Record<string, string> = {}, data?: unknown) => {
+    const h: Record<string, string> = { ...(headers ?? {}) };
+    const hasCookie = Object.keys(h).some((k) => k.toLowerCase() === "cookie");
+    const ck = cookieHeader(url);
+    if (ck && !hasCookie) h["Cookie"] = ck;
+    let body: string | undefined;
+    if (typeof data === "string") body = data;
+    else if (data instanceof ArrayBuffer) body = new TextDecoder().decode(data);
+    else if (data != null) body = JSON.stringify(data);
+    const res = await httpRequest(method, url, h, body);
+    return { status: res.status, headers: res.headers ?? {}, body: res.body };
+  };
+  return {
+    sendRequest: send,
+    get: (url: string, headers?: Record<string, string>) => send("GET", url, headers),
+    post: (url: string, headers: Record<string, string>, data?: unknown) => send("POST", url, headers, data),
+    put: (url: string, headers: Record<string, string>, data?: unknown) => send("PUT", url, headers, data),
+    patch: (url: string, headers: Record<string, string>, data?: unknown) => send("PATCH", url, headers, data),
+    delete: (url: string, headers?: Record<string, string>) => send("DELETE", url, headers),
+    fetchBytes: async (method: string, url: string, headers?: Record<string, string>, data?: unknown) => {
+      const r = await send(method, url, headers, data);
+      return { status: r.status, headers: r.headers, body: new TextEncoder().encode(r.body).buffer as ArrayBuffer };
+    },
+    setCookies(url: string, cookies: Cookie[]) {
+      const domain = new URL(url).hostname;
+      stored.cookies[domain] = cookies.map((c) => ({ name: c.name, value: c.value, domain: c.domain || domain }));
+      persist(stored);
+    },
+    getCookies(url: string) {
+      const host = new URL(url).hostname;
+      return Object.entries(stored.cookies)
+        .filter(([d]) => host === d || host.endsWith(`.${d.replace(/^\./, "")}`))
+        .flatMap(([, list]) => list.map((c) => new Cookie(c)));
+    },
+    deleteCookies(url: string) {
+      delete stored.cookies[new URL(url).hostname];
+      persist(stored);
+    },
+  };
+}
+
+const UI = {
+  showMessage: (m: string) => console.info("[源]", m),
+  showDialog: () => unsupported("UI.showDialog"),
+  launchUrl: () => unsupported("UI.launchUrl"),
+  showLoading: () => 0,
+  cancelLoading: () => {},
+  showInputDialog: () => unsupported("UI.showInputDialog"),
+  showSelectDialog: () => unsupported("UI.showSelectDialog"),
+};
+
+/* ---------- 源实例化 ---------- */
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyObj = any;
+
+function instantiate(stored: StoredSource): AnyObj {
+  const m = stored.code.match(/class\s+([A-Za-z_$][\w$]*)\s+extends\s+ComicSource/);
+  if (!m) throw new Error("源文件里找不到 `class X extends ComicSource`，不是 Venera 格式的源");
+  const base = class ComicSource {
+    name = ""; key = ""; version = ""; minAppVersion = ""; url = "";
+    loadSetting(k: string) {
+      if (k in stored.settings) return stored.settings[k];
+      const def = (this as AnyObj).settings?.[k]?.default;
+      return def ?? null;
+    }
+    loadData(k: string) { return stored.data[k] ?? null; }
+    saveData(k: string, v: unknown) { stored.data[k] = v; persist(stored); }
+    deleteData(k: string) { delete stored.data[k]; persist(stored); }
+  };
+  const network = makeNetwork(stored);
+  // Venera 提供全局 fetch（Network.fetchBytes 的封装）
+  const hostFetch = async (url: string, init: AnyObj = {}) => {
+    const r = await network.sendRequest(
+      init.method ?? "GET", url, init.headers ?? {}, init.body);
+    return {
+      status: r.status, ok: r.status >= 200 && r.status < 300, headers: r.headers,
+      text: async () => r.body,
+      json: async () => JSON.parse(r.body),
+      arrayBuffer: async () => new TextEncoder().encode(r.body).buffer as ArrayBuffer,
+    };
+  };
+  const host: Record<string, unknown> = {
+    ComicSource: base, Comic, ComicDetails, Comment, Cookie, ImageLoadingConfig,
+    Network: network, HtmlDocument, Convert, UI, fetch: hostFetch,
+    APP: { version: "1.6.0", locale: "zh_CN",
+           platform: /Android/i.test(navigator.userAgent) ? "android" : "windows" },
+    __date: (ts: number) => new Date(ts).toISOString().slice(0, 10),
+    createUuid: () => crypto.randomUUID(),
+    randomInt: (min: number, max: number) => Math.floor(Math.random() * (max - min + 1)) + min,
+    randomDouble: (min: number, max: number) => Math.random() * (max - min) + min,
+    console: { log: (...a: unknown[]) => console.info(`[源:${stored.name}]`, ...a),
+               warn: (...a: unknown[]) => console.warn(`[源:${stored.name}]`, ...a),
+               error: (...a: unknown[]) => console.error(`[源:${stored.name}]`, ...a) },
+    navigator: { userAgent: navigator.userAgent },
+    // 遮蔽浏览器/Tauri 全局，源只能用上面提供的 host API
+    window: undefined, document: undefined, globalThis: undefined, self: undefined,
+    localStorage: undefined, sessionStorage: undefined,
+    XMLHttpRequest: undefined, WebSocket: undefined, Worker: undefined,
+  };
+  const names = Object.keys(host);
+  const factory = new Function(...names, `"use strict";\n${stored.code}\nreturn ${m[1]};`);
+  const Cls = factory(...names.map((n) => host[n]));
+  const inst = new Cls();
+  if (typeof inst.init === "function") inst.init();
+  return inst;
+}
+
+const instances = new Map<string, AnyObj>();
+function instance(stored: StoredSource): AnyObj {
+  let inst = instances.get(stored.key);
+  if (!inst) { inst = instantiate(stored); instances.set(stored.key, inst); }
+  return inst;
+}
+
+/** 解析源代码拿元信息（添加源时校验用），不持久化 */
+export function parseSourceMeta(code: string, url: string): StoredSource {
+  const stored: StoredSource = {
+    key: "", name: "", version: "", url, code, enabled: true,
+    addedAt: Date.now(), settings: {}, data: {}, cookies: {},
+  };
+  const inst = instantiate(stored);
+  if (!inst.key || !inst.name) throw new Error("源缺少 name/key 字段");
+  stored.key = String(inst.key);
+  stored.name = String(inst.name);
+  stored.version = String(inst.version ?? "");
+  if (inst.url) stored.url = String(inst.url);
+  return stored;
+}
+
+export async function addSourceFromUrl(url: string): Promise<StoredSource> {
+  const { status, body } = await httpGet(url);
+  if (status < 200 || status >= 300) throw new Error(`下载源失败（HTTP ${status}）：${url}`);
+  const stored = parseSourceMeta(body, url);
+  const existing = loadStoredSources().find((s) => s.key === stored.key);
+  if (existing) { // 更新：保留设置/数据/cookie
+    stored.settings = existing.settings; stored.data = existing.data;
+    stored.cookies = existing.cookies; stored.enabled = existing.enabled;
+  }
+  persist(stored);
+  instances.delete(stored.key);
+  return stored;
+}
+
+export interface RepoEntry { name: string; key?: string; version?: string; description?: string; fileName?: string; filename?: string; url?: string }
+
+export async function fetchRepoIndex(indexUrl: string): Promise<{ entries: RepoEntry[]; resolve: (e: RepoEntry) => string }> {
+  const { status, body } = await httpGet(indexUrl);
+  if (status < 200 || status >= 300) throw new Error(`下载源库索引失败（HTTP ${status}）`);
+  const entries = JSON.parse(body) as RepoEntry[];
+  if (!Array.isArray(entries)) throw new Error("源库索引不是 JSON 数组");
+  const base = indexUrl.slice(0, indexUrl.lastIndexOf("/") + 1);
+  return {
+    entries,
+    resolve: (e) => e.url ?? base + (e.fileName ?? e.filename ?? ""),
+  };
+}
+
+/* ---------- 适配到 MangaSource ---------- */
+
+function toSummary(sourceId: string, c: AnyObj): MangaSummary {
+  return {
+    id: String(c.id), sourceId, title: String(c.title ?? ""),
+    coverUrl: c.cover || undefined,
+    author: c.subtitle ?? c.subTitle ?? undefined,
+    status: Array.isArray(c.tags) && c.tags.length ? c.tags.join(" · ") : undefined,
+  };
+}
+
+function defaultOptions(optionList: AnyObj[] | undefined): (string | null)[] {
+  return (optionList ?? []).map((o) => {
+    if (o?.default != null) return o.default;
+    const first = o?.options?.[0];
+    return typeof first === "string" ? first.split("-")[0] : null;
+  });
+}
+
+export function adaptSource(stored: StoredSource): MangaSource {
+  const id = `venera:${stored.key}`;
+  let infoCache: { mangaId: string; promise: Promise<AnyObj> } | null = null;
+  const loadInfo = (mangaId: string): Promise<AnyObj> => {
+    if (infoCache?.mangaId === mangaId) return infoCache.promise;
+    const inst = instance(stored);
+    if (typeof inst.comic?.loadInfo !== "function") {
+      return Promise.reject(new Error(`源「${stored.name}」没有实现 comic.loadInfo`));
+    }
+    const promise = Promise.resolve(inst.comic.loadInfo(mangaId));
+    infoCache = { mangaId, promise };
+    promise.catch(() => { if (infoCache?.promise === promise) infoCache = null; });
+    return promise;
+  };
+  return {
+    id,
+    name: stored.name,
+    description: `Venera 源 v${stored.version || "?"}（用户添加）`,
+    async search(keyword, page = 1) {
+      const inst = instance(stored);
+      if (keyword.trim()) {
+        if (typeof inst.search?.load !== "function") throw new Error(`源「${stored.name}」不支持搜索`);
+        const r = await inst.search.load(keyword.trim(), defaultOptions(inst.search.optionList), page);
+        return (r?.comics ?? []).map((c: AnyObj) => toSummary(id, c));
+      }
+      const explore = Array.isArray(inst.explore) ? inst.explore[0] : null;
+      if (!explore?.load) throw new Error(`源「${stored.name}」没有发现页，请输入关键词搜索`);
+      const r = await explore.load(explore.type === "multiPageComicList" ? page : null);
+      if (Array.isArray(r)) return r.flatMap((part: AnyObj) => (part.comics ?? []).map((c: AnyObj) => toSummary(id, c)));
+      return (r?.comics ?? []).map((c: AnyObj) => toSummary(id, c));
+    },
+    async detail(mangaId) {
+      const d = await loadInfo(mangaId);
+      const tags: string[] = [];
+      if (d.tags instanceof Map) for (const v of d.tags.values()) tags.push(...(v as string[]));
+      else if (d.tags && typeof d.tags === "object") for (const v of Object.values(d.tags)) if (Array.isArray(v)) tags.push(...v);
+      const detail: MangaDetail = {
+        id: mangaId, sourceId: id, title: String(d.title ?? ""),
+        coverUrl: d.cover || undefined,
+        author: d.subtitle ?? d.uploader ?? undefined,
+        description: d.description ?? undefined,
+        tags: tags.slice(0, 24),
+      };
+      return detail;
+    },
+    async chapters(mangaId) {
+      const d = await loadInfo(mangaId);
+      const ch = d.chapters;
+      if (!ch) return [{ id: "", title: "全一话" }];
+      // chapters 可能是 Map<id,title>，也可能是分组嵌套 Map<组名, Map<id,title>>
+      const flatten = (node: AnyObj, prefix: string): [string, string][] => {
+        if (Array.isArray(node)) return node.map((c: AnyObj) => [String(c.id ?? ""), prefix + String(c.title ?? "")]);
+        const pairs: [string, AnyObj][] = node instanceof Map ? [...node.entries()] : Object.entries(node);
+        return pairs.flatMap(([k, v]) =>
+          v != null && typeof v === "object"
+            ? flatten(v, `${k} · `)
+            : [[String(k), prefix + String(v)]] as [string, string][]);
+      };
+      const entries = flatten(ch, "");
+      // Venera 源的章节通常新->旧排列，反转成阅读顺序
+      return entries.reverse().map(([cid, title]): Chapter => ({ id: cid, title }));
+    },
+    async pages(chapterId, mangaId) {
+      const inst = instance(stored);
+      if (typeof inst.comic?.loadEp !== "function") throw new Error(`源「${stored.name}」没有实现 comic.loadEp`);
+      const r = await inst.comic.loadEp(mangaId ?? "", chapterId || null);
+      const images: string[] = r?.images ?? [];
+      let headers: Record<string, string> | undefined;
+      if (typeof inst.comic.onImageLoad === "function" && images.length) {
+        try {
+          const cfg = await inst.comic.onImageLoad(images[0], mangaId ?? "", chapterId || null);
+          if (cfg?.headers) headers = cfg.headers;
+          if (cfg?.modifyImage || cfg?.onResponse) {
+            console.warn(`[源:${stored.name}] onImageLoad 的图片改写暂不支持，已忽略`);
+          }
+        } catch (e) { console.warn(`[源:${stored.name}] onImageLoad 失败`, e); }
+      }
+      return images.map((url): PageImage => ({ url, headers }));
+    },
+  };
+}
+
+export function customSources(): MangaSource[] {
+  return loadStoredSources().filter((s) => s.enabled).map(adaptSource);
+}
