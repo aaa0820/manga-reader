@@ -1,0 +1,148 @@
+//! Rust 核心层（里程碑 1 骨架）。
+//!
+//! 职责：
+//! - `http_get`：代前端发 GET 请求，可带自定义请求头
+//!   （漫画图片防盗链通常要求 Referer / User-Agent，WebView 里设不了）。
+//! - `cache_image`：把图片下载到应用缓存目录，前端用 asset 协议显示，
+//!   避免重复下载，也为后续「整话下载离线」打底。
+//!
+//! 后续里程碑：SQLite 存书架/进度、下载队列、源插件沙箱。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Manager};
+
+const USER_AGENT: &str = concat!(
+    "MangaReader/",
+    env!("CARGO_PKG_VERSION"),
+    " (open-source manga reader)"
+);
+
+fn client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("failed to build HTTP client")
+    })
+}
+
+fn apply_headers(
+    mut req: reqwest::RequestBuilder,
+    headers: &HashMap<String, String>,
+) -> Result<reqwest::RequestBuilder, String> {
+    for (name, value) in headers {
+        let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|e| format!("非法请求头名 {name}: {e}"))?;
+        let header_value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|e| format!("非法请求头值 {name}: {e}"))?;
+        req = req.header(header_name, header_value);
+    }
+    Ok(req)
+}
+
+#[derive(Serialize)]
+pub struct HttpResponse {
+    status: u16,
+    body: String,
+}
+
+/// GET 请求，返回状态码与文本 body（JSON 接口用）。
+#[tauri::command]
+async fn http_get(
+    url: String,
+    headers: HashMap<String, String>,
+) -> Result<HttpResponse, String> {
+    let req = apply_headers(client().get(&url), &headers)?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("请求失败 {url}: {e}"))?;
+    let status = resp.status().as_u16();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取响应失败 {url}: {e}"))?;
+    Ok(HttpResponse {
+        status,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
+/// 从 URL 路径里猜图片扩展名，只保留白名单，避免奇怪后缀落盘。
+fn image_extension(url: &str) -> &'static str {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "jpg",
+        "png" => "png",
+        "webp" => "webp",
+        "gif" => "gif",
+        "avif" => "avif",
+        _ => "img",
+    }
+}
+
+fn cache_file_path(app: &AppHandle, url: &str) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("拿不到缓存目录: {e}"))?
+        .join("images");
+    let mut hasher = Sha256::new();
+    hasher.update(url.as_bytes());
+    let name = format!("{:x}.{}", hasher.finalize(), image_extension(url));
+    Ok(dir.join(name))
+}
+
+/// 把图片缓存到本地，返回本地文件绝对路径（前端 convertFileSrc 显示）。
+/// 已缓存则直接返回，不重复下载。
+#[tauri::command]
+async fn cache_image(
+    app: AppHandle,
+    url: String,
+    headers: HashMap<String, String>,
+) -> Result<String, String> {
+    let path = cache_file_path(&app, &url)?;
+    if path.exists() {
+        return Ok(path.to_string_lossy().into_owned());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败: {e}"))?;
+    }
+
+    let req = apply_headers(client().get(&url), &headers)?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("下载图片失败 {url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载图片失败 {url}: HTTP {}", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取图片失败 {url}: {e}"))?;
+
+    // 先写临时文件再改名，避免中断留下半截文件被当成缓存命中
+    let tmp = path.with_extension("part");
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("写缓存失败: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("缓存落盘失败: {e}"))?;
+
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![http_get, cache_image])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
