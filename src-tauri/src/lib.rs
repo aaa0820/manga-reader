@@ -210,7 +210,7 @@ async fn http_request(
     let headers = parse_headers(&headers);
     let m = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
         .map_err(|e| format!("非法请求方法 {method}: {e}"))?;
-    let mut req = apply_headers(client().request(m, &url), &headers)?;
+    let mut req = apply_headers(client().request(m.clone(), &url), &headers)?;
     if let Some(b) = body {
         req = req.body(b);
     }
