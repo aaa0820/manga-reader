@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { getProgress, settings, store, toggleShelf, updateSettings } from "../store";
-import { resolveImageUrl } from "../platform";
+import { extractCoverRgb } from "../coverColor";
 import { getSource } from "../sources";
 import type { Chapter, ShelfItem } from "../types";
 import MangaCard from "../components/MangaCard.vue";
@@ -102,47 +102,19 @@ const cfCurrent = computed(() => filteredShelf.value[cfIndex.value]);
 /* 当前封面主色 -> 整页背景晕染；取色失败回退风格色（--primary-rgb） */
 const cfRgb = ref<string>("");
 const cfRgbPrev = ref<string>("");
-const colorCache = new Map<string, string>();
 let colorToken = 0;
+let cfPrevTimer: number | undefined;
 async function extractCoverColor(item: ShelfItem | undefined) {
   const mine = ++colorToken;
-  if (!item?.coverUrl) { cfRgbPrev.value = cfRgb.value; cfRgb.value = ""; return; }
-  const cached = colorCache.get(item.coverUrl);
-  if (cached !== undefined) {
-    cfRgbPrev.value = cfRgb.value; cfRgb.value = cached; return;
-  }
-  try {
-    const url = await resolveImageUrl(item.coverUrl);
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error("cover load failed"));
-      img.src = url;
-    });
-    const canvas = document.createElement("canvas");
-    canvas.width = 24; canvas.height = 32;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) throw new Error("no 2d context");
-    ctx.drawImage(img, 0, 0, 24, 32);
-    const data = ctx.getImageData(0, 0, 24, 32).data; // 跨域污染时抛错 -> 回退
-    let r = 0, g = 0, b = 0, w = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const [pr, pg, pb, pa] = [data[i], data[i + 1], data[i + 2], data[i + 3]];
-      if (pa < 200) continue;
-      const max = Math.max(pr, pg, pb), min = Math.min(pr, pg, pb);
-      const sat = max === 0 ? 0 : (max - min) / max;
-      const weight = 0.25 + sat * 2; // 偏向鲜艳像素，避免被白底/黑字拉灰
-      r += pr * weight; g += pg * weight; b += pb * weight; w += weight;
-    }
-    if (!w) throw new Error("no pixels");
-    const rgb = `${Math.round(r / w)}, ${Math.round(g / w)}, ${Math.round(b / w)}`;
-    colorCache.set(item.coverUrl, rgb);
-    if (mine === colorToken) { cfRgbPrev.value = cfRgb.value; cfRgb.value = rgb; }
-  } catch {
-    colorCache.set(item.coverUrl, "");
-    if (mine === colorToken) { cfRgbPrev.value = cfRgb.value; cfRgb.value = ""; }
-  }
+  const rgb = await extractCoverRgb(item?.coverUrl);
+  if (mine !== colorToken) return;
+  cfRgbPrev.value = cfRgb.value;
+  cfRgb.value = rgb;
+  // 交叉淡入结束后清掉旧层，避免两层全屏背景常驻合成
+  window.clearTimeout(cfPrevTimer);
+  cfPrevTimer = window.setTimeout(() => {
+    if (mine === colorToken) cfRgbPrev.value = "";
+  }, 650);
 }
 watch(cfCurrent, (item) => void extractCoverColor(item), { immediate: true });
 function cfBgStyle(rgb: string) {
@@ -150,8 +122,11 @@ function cfBgStyle(rgb: string) {
   return {
     "--cf-rgb": c,
     background:
-      `radial-gradient(120% 55% at 50% 0%, rgba(${c}, 0.5), rgba(${c}, 0) 70%),` +
-      `linear-gradient(180deg, rgba(${c}, 0.38) 0%, rgba(${c}, 0.14) 42%, rgba(var(--bg-rgb), 0) 78%)`,
+      // 光晕并入同一层渐变栈，不再用两个超大伪元素层单独动画
+      `radial-gradient(70vmax 70vmax at 12% -18%, rgba(${c}, 0.34), rgba(${c}, 0) 65%),` +
+      `radial-gradient(55vmax 55vmax at 92% 22%, rgba(${c}, 0.24), rgba(${c}, 0) 65%),` +
+      `radial-gradient(120% 55% at 50% 0%, rgba(${c}, 0.62), rgba(${c}, 0) 70%),` +
+      `linear-gradient(180deg, rgba(${c}, 0.5) 0%, rgba(${c}, 0.2) 42%, rgba(var(--bg-rgb), 0) 78%)`,
   };
 }
 
@@ -192,18 +167,18 @@ const cfDots = computed(() => {
   return Array.from({ length: 7 }, (_, i) => start + i);
 });
 
-/** 只渲染居中 ±3 本；数量多时首尾循环，少时不重复同一本 */
+/** 只渲染居中 ±2 本（性能：少两张大图合成层）；数量多时首尾循环，少时不重复同一本 */
 const cfEntries = computed(() => {
   const list = filteredShelf.value;
   const n = list.length;
   if (!n) return [];
   const entries: { item: ShelfItem; offset: number; index: number }[] = [];
-  if (n <= 7) {
+  if (n <= 5) {
     list.forEach((item, index) =>
       entries.push({ item, index, offset: index - cfIndex.value }),
     );
   } else {
-    for (let offset = -3; offset <= 3; offset++) {
+    for (let offset = -2; offset <= 2; offset++) {
       const index = (cfIndex.value + offset + n) % n;
       entries.push({ item: list[index], index, offset });
     }
@@ -224,33 +199,48 @@ function cfStyle(offset: number) {
       `translate(-50%, -50%) translateX(${offset * 58}%) ` +
       `translateZ(${-abs * 130}px) rotateY(${offset * -32}deg) scale(${1 - abs * 0.07})`,
     zIndex: 10 - abs,
-    opacity: abs >= 3 ? 0.45 : 1 - abs * 0.16,
+    opacity: 1 - abs * 0.22,
   };
 }
 
-/* 横滑切换：拖动跟手位移，松手过阈值翻一本，拖动后抑制 click */
-const dragX = ref(0);
+/* 横滑切换：拖动跟手位移，松手过阈值翻一本，拖动后抑制 click。
+   位移直接写 DOM transform 并 rAF 节流，不经响应式，避免每帧整页重渲染 */
 const cfDragging = ref(false);
+const cfInnerEl = ref<HTMLElement | null>(null);
 let dragStartX: number | null = null;
+let dragX = 0;
 let dragMoved = false;
+let dragRaf = 0;
+function applyDragTransform() {
+  dragRaf = 0;
+  if (cfInnerEl.value) {
+    cfInnerEl.value.style.transform = `translateX(${dragX * 0.35}px)`;
+  }
+}
 function onCfPointerDown(e: PointerEvent) {
   dragStartX = e.clientX;
   dragMoved = false;
-  dragX.value = 0;
+  dragX = 0;
   cfDragging.value = true;
 }
 function onCfPointerMove(e: PointerEvent) {
   if (dragStartX === null) return;
-  dragX.value = e.clientX - dragStartX;
-  if (Math.abs(dragX.value) > 8) dragMoved = true;
+  dragX = e.clientX - dragStartX;
+  if (Math.abs(dragX) > 8) dragMoved = true;
+  if (!dragRaf) dragRaf = requestAnimationFrame(applyDragTransform);
 }
 function onCfPointerUp() {
   if (dragStartX === null) return;
-  if (dragX.value <= -48) cfGo(1);
-  else if (dragX.value >= 48) cfGo(-1);
+  if (dragX <= -48) cfGo(1);
+  else if (dragX >= 48) cfGo(-1);
   dragStartX = null;
-  dragX.value = 0;
+  dragX = 0;
+  if (dragRaf) cancelAnimationFrame(dragRaf);
+  dragRaf = 0;
   cfDragging.value = false;
+  // 先摘 dragging 类再回位，让 inner 的 transition 接管平滑回弹
+  cfInnerEl.value?.classList.remove("dragging");
+  if (cfInnerEl.value) cfInnerEl.value.style.transform = "translateX(0px)";
 }
 function onCfCardClick(index: number, offset: number) {
   if (dragMoved) return;
@@ -322,7 +312,7 @@ onDeactivated(() => (pageActive.value = false));
 </script>
 
 <template>
-  <div class="page" :class="{ 'shelf-page-cf': settings.shelfLayout === 'coverflow' && store.shelf.length, 'shelf-anim-paused': cfAnimPaused }">
+  <div class="page shelf-page" :class="{ 'shelf-page-cf': settings.shelfLayout === 'coverflow' && store.shelf.length, 'shelf-anim-paused': cfAnimPaused }">
     <!-- 3D 布局：当前封面主色晕染整页，切换书籍交叉淡入 -->
     <template v-if="settings.shelfLayout === 'coverflow' && store.shelf.length">
       <div v-if="cfRgbPrev" class="shelf-cf-bg" :style="cfBgStyle(cfRgbPrev)"></div>
@@ -347,6 +337,7 @@ onDeactivated(() => (pageActive.value = false));
           </button>
           <div v-if="openMenu === 'top'" class="shelf-menu">
             <button @click="pickLayout('grid')">网格布局</button>
+            <button @click="pickLayout('coverflow')">3D 立体</button>
             <button @click="pickLayout('flow')">双排流动</button>
             <div class="shelf-menu-sep"></div>
             <button @click="pickSort('added')">按最近添加</button>
@@ -441,9 +432,9 @@ onDeactivated(() => (pageActive.value = false));
           @keydown.right="cfGo(1)"
         >
           <div
+            ref="cfInnerEl"
             class="shelf-cf-inner"
             :class="{ dragging: cfDragging }"
-            :style="{ transform: `translateX(${dragX * 0.35}px)` }"
           >
             <button
               v-for="e in cfEntries"

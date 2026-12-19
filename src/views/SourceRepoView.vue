@@ -1,0 +1,254 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import Icon from "../components/Icon.vue";
+import { bumpSources, isPinnedSource, togglePinnedSource } from "../sources";
+import {
+  addSourceFromUrl, fetchRepoIndex, loadStoredSources, removeStoredSource,
+  repoEntryUrl, type RepoEntry, type StoredSource,
+} from "../sources/venera";
+import {
+  OFFICIAL_SOURCE_REPO_URL, getSavedSourceRepos, rememberSourceRepo,
+  removeSourceRepo, setCurrentSourceRepo, type SavedSourceRepo,
+} from "../sourceRepos";
+
+/**
+ * 插件仓库（参考图）：源库地址卡片 + 搜索扩展名称 + 条目列表，
+ * 右边安装（风格色胶囊）/ 更新 / 卸载（灰胶囊）。
+ * 复用 sourceRepos 持久化：多源库保存切换、条目缓存先显示再刷新。
+ */
+const emit = defineEmits<{ back: [] }>();
+
+const savedRepos = ref<SavedSourceRepo[]>([...getSavedSourceRepos().repos]);
+const currentUrl = ref(getSavedSourceRepos().currentUrl);
+const entries = ref<RepoEntry[]>([]);
+const loading = ref(false);
+const keyword = ref("");
+const msg = ref("");
+const addOpen = ref(false);
+const newRepoUrl = ref("");
+/** 正在安装/更新的条目标识（key 或 name） */
+const installing = ref<string | null>(null);
+const storedList = ref<StoredSource[]>([...loadStoredSources()]);
+let loadToken = 0;
+
+function repoLabel(url: string): string {
+  if (url === OFFICIAL_SOURCE_REPO_URL) return "官方源库";
+  try {
+    const u = new URL(url);
+    return u.hostname + (u.pathname.length > 1 ? u.pathname.replace(/\/index\.json$/, "") : "");
+  } catch {
+    return url;
+  }
+}
+
+/** 加载当前源库：有缓存先显示，后台刷新；刷新失败保留缓存只提示 */
+async function loadRepo(url: string) {
+  if (!url) { entries.value = []; return; }
+  const cached = savedRepos.value.find((r) => r.url === url)?.entries;
+  entries.value = cached?.length ? cached : [];
+  msg.value = cached?.length ? "" : "正在加载源库…";
+  const token = ++loadToken;
+  loading.value = true;
+  try {
+    const r = await fetchRepoIndex(url);
+    if (token !== loadToken) return;
+    entries.value = r.entries;
+    savedRepos.value = [...rememberSourceRepo(url, r.entries)];
+    msg.value = "";
+  } catch (e) {
+    if (token !== loadToken) return;
+    const detail = e instanceof Error ? e.message : String(e);
+    msg.value = cached?.length
+      ? `刷新失败，已显示上次缓存的 ${cached.length} 个源：${detail}`
+      : `加载源库失败：${detail}`;
+  } finally {
+    if (token === loadToken) loading.value = false;
+  }
+}
+
+function switchRepo(url: string) {
+  if (url === currentUrl.value) return;
+  setCurrentSourceRepo(url);
+  currentUrl.value = url;
+  keyword.value = "";
+  void loadRepo(url);
+}
+
+function deleteCurrentRepo() {
+  const url = currentUrl.value;
+  if (!url) return;
+  const state = removeSourceRepo(url);
+  savedRepos.value = [...state.repos];
+  currentUrl.value = state.currentUrl;
+  keyword.value = "";
+  msg.value = `已删除源库「${repoLabel(url)}」`;
+  if (state.currentUrl) void loadRepo(state.currentUrl);
+  else { loadToken++; loading.value = false; entries.value = []; addOpen.value = true; }
+}
+
+async function addRepo() {
+  const url = newRepoUrl.value.trim();
+  if (!url) { msg.value = "先粘贴源配置库 index.json 的 URL"; return; }
+  savedRepos.value = [...rememberSourceRepo(url)]; // 先保存，加载失败也不用重输
+  currentUrl.value = url;
+  newRepoUrl.value = "";
+  addOpen.value = false;
+  keyword.value = "";
+  await loadRepo(url);
+}
+
+/** 条目对应的已安装源：key 优先，其次源文件 URL，最后同名兜底 */
+function installedOf(e: RepoEntry): StoredSource | undefined {
+  const url = currentUrl.value ? repoEntryUrl(currentUrl.value, e) : "";
+  return storedList.value.find((s) =>
+    (e.key && s.key === e.key) || (url && s.url === url) || s.name === e.name);
+}
+
+/** 版本比较：a > b 返回正数（按数字段比，非数字段忽略） */
+function compareVersion(a: string, b: string): number {
+  const pa = a.split(/[^\d]+/).filter(Boolean).map(Number);
+  const pb = b.split(/[^\d]+/).filter(Boolean).map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+type EntryState = "install" | "update" | "uninstall";
+function stateOf(e: RepoEntry): EntryState {
+  const inst = installedOf(e);
+  if (!inst) return "install";
+  if (e.version && inst.version && compareVersion(e.version, inst.version) > 0) return "update";
+  return "uninstall";
+}
+
+const visibleEntries = computed(() => {
+  const k = keyword.value.trim().toLowerCase();
+  if (!k) return entries.value;
+  return entries.value.filter((e) =>
+    e.name.toLowerCase().includes(k) || (e.description ?? "").toLowerCase().includes(k));
+});
+
+function refreshStored() {
+  storedList.value = [...loadStoredSources()];
+  bumpSources();
+}
+
+async function install(e: RepoEntry) {
+  const id = e.key ?? e.name;
+  if (installing.value) return;
+  installing.value = id;
+  msg.value = "";
+  try {
+    const added = await addSourceFromUrl(repoEntryUrl(currentUrl.value, e), e.description);
+    msg.value = `已安装「${added.name}」v${added.version}`;
+    refreshStored();
+  } catch (err) {
+    msg.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    installing.value = null;
+  }
+}
+
+function uninstall(e: RepoEntry) {
+  const inst = installedOf(e);
+  if (!inst) return;
+  removeStoredSource(inst.key);
+  if (isPinnedSource(`venera:${inst.key}`)) togglePinnedSource(`venera:${inst.key}`);
+  msg.value = `已卸载「${inst.name}」`;
+  refreshStored();
+}
+
+onMounted(() => {
+  if (currentUrl.value) void loadRepo(currentUrl.value);
+  else addOpen.value = true;
+});
+</script>
+
+<template>
+  <div class="page repo-page">
+    <div class="repo-head">
+      <button class="round-btn repo-round-btn" aria-label="返回源管理" @click="emit('back')">
+        <Icon name="back" :size="22" />
+      </button>
+      <h1>插件仓库</h1>
+      <span class="repo-head-spacer" />
+      <button
+        class="round-btn repo-round-btn" aria-label="刷新源库"
+        :disabled="loading || !currentUrl" @click="loadRepo(currentUrl)"
+      >
+        <Icon name="refresh" :size="21" :class="{ 'repo-spin': loading }" />
+      </button>
+      <button
+        class="round-btn repo-round-btn" :class="{ open: addOpen }"
+        aria-label="添加源库" @click="addOpen = !addOpen"
+      >
+        <Icon name="plus" :size="22" />
+      </button>
+    </div>
+
+    <div v-if="addOpen" class="repo-add">
+      <input v-model="newRepoUrl" type="url" placeholder="粘贴源配置库 index.json 的 URL" />
+      <button class="btn-tonal repo-add-btn" @click="addRepo">添加源库</button>
+    </div>
+
+    <div class="repo-card">
+      <template v-if="currentUrl">
+        <div class="repo-url-row">
+          <p class="repo-url">{{ currentUrl }}</p>
+          <button
+            class="repo-icon-btn" aria-label="刷新这个源库"
+            :disabled="loading" @click="loadRepo(currentUrl)"
+          >
+            <Icon name="refresh" :size="19" :class="{ 'repo-spin': loading }" />
+          </button>
+          <button class="repo-icon-btn" aria-label="删除这个源库" @click="deleteCurrentRepo">
+            <Icon name="trash" :size="19" />
+          </button>
+        </div>
+        <div v-if="savedRepos.length > 1" class="src-repo-chips repo-switch" aria-label="切换源库">
+          <span
+            v-for="r in savedRepos" :key="r.url"
+            class="src-repo-chip" :class="{ active: r.url === currentUrl }"
+          >
+            <button class="src-repo-chip-main" :title="r.url" @click="switchRepo(r.url)">{{ repoLabel(r.url) }}</button>
+          </span>
+        </div>
+      </template>
+      <p v-else class="repo-empty">还没有源库，点右上角 + 添加（官方源库地址可从备份恢复）</p>
+
+      <input
+        v-model="keyword" class="repo-search" type="search"
+        placeholder="搜索扩展名称" :disabled="!entries.length"
+      />
+
+      <p v-if="msg" class="manager-msg repo-msg">{{ msg }}</p>
+
+      <div v-if="visibleEntries.length" class="repo-list">
+        <div v-for="e in visibleEntries" :key="e.key ?? e.name" class="repo-item">
+          <div class="repo-item-main">
+            <span class="repo-item-name">{{ e.name }}</span>
+            <small :class="{ 'repo-item-installed': stateOf(e) !== 'install' }">
+              v{{ e.version ?? "?" }}<template v-if="stateOf(e) === 'uninstall'"> · 已安装</template><template v-else-if="stateOf(e) === 'update'"> · 有更新（已装 v{{ installedOf(e)?.version }}）</template><template v-else-if="e.description"> · {{ e.description }}</template>
+            </small>
+          </div>
+          <button
+            v-if="stateOf(e) === 'uninstall'"
+            class="repo-btn repo-btn-gray" @click="uninstall(e)"
+          >卸载</button>
+          <button
+            v-else
+            class="repo-btn repo-btn-primary"
+            :disabled="installing !== null"
+            @click="install(e)"
+          >{{ installing === (e.key ?? e.name) ? "安装中" : stateOf(e) === "update" ? "更新" : "安装" }}</button>
+        </div>
+      </div>
+      <p v-else-if="currentUrl && !loading" class="repo-empty">
+        {{ entries.length ? "没有匹配的扩展" : "这个源库暂时没有条目" }}
+      </p>
+      <p class="manager-note repo-note">只安装可信来源的源：源代码会在本机运行并联网请求漫画站点。软件本身不带漫画内容。</p>
+    </div>
+  </div>
+</template>

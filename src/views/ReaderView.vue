@@ -5,7 +5,8 @@ import { getSource } from "../sources";
 import { getProgress, isOnShelf, setProgress, settings, toggleShelf, updateSettings } from "../store";
 import ReaderSettings from "../components/ReaderSettings.vue";
 import { registerBackHandler } from "../back";
-import { getDownload } from "../downloads";
+import { downloadChapter, downloadKey, downloading, getDownload, isDownloaded, removeDownload } from "../downloads";
+import { extractCoverRgb } from "../coverColor";
 import type { Chapter, PageImage } from "../types";
 import Icon from "../components/Icon.vue";
 
@@ -63,6 +64,26 @@ function scrollTocToCurrent() {
     }
   });
 }
+/* 动态取色统一：封面主色写入阅读器根节点 --reader-rgb，
+   顶栏/底栏/目录弹层共用同一套变量；失败为空回退风格色（CSS 默认值）。
+   进阅读器即取色（coverColor 按 URL 缓存），换话不重取、不闪；
+   换漫画（coverUrl 变）时保留旧色直到新色回来，避免闪回风格色。 */
+const coverRgb = ref("");
+let coverColorToken = 0;
+function loadCoverColor() {
+  const mine = ++coverColorToken;
+  const cover = props.coverUrl;
+  void extractCoverRgb(cover).then((rgb) => {
+    if (mine === coverColorToken && cover === props.coverUrl) coverRgb.value = rgb;
+  });
+}
+watch(() => props.coverUrl, loadCoverColor);
+const readerStyle = computed(() =>
+  coverRgb.value ? { "--reader-rgb": coverRgb.value } : {},
+);
+const tocPanelStyle = computed(() => ({
+  ...(tocDragY.value ? { transform: `translateY(${tocDragY.value}px)`, transition: "none" } : {}),
+}));
 function openToc() {
   tocReadIds.value = readSet();
   showToc.value = true;
@@ -99,6 +120,58 @@ function tocSub(c: Chapter): string {
 function jumpToChapter(c: Chapter) {
   showToc.value = false;
   if (c.id !== props.chapter.id) emit("changeChapter", c);
+}
+/** 目录行副文案：优先发布日期（照参考图 2026/8/1），无日期回退卷/页数等 */
+function tocDate(c: Chapter): string {
+  if (c.date) {
+    const d = new Date(c.date);
+    if (!Number.isNaN(d.getTime())) {
+      return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+    }
+    return c.date;
+  }
+  return tocSub(c);
+}
+/* 目录行下载：复用整话离线下载；已下载再点删除记录（与详情页一致） */
+async function onTocDownload(c: Chapter) {
+  if (downloading[downloadKey(props.sourceId, props.mangaId, c.id)]) return;
+  if (isDownloaded(props.sourceId, props.mangaId, c.id)) {
+    removeDownload(downloadKey(props.sourceId, props.mangaId, c.id));
+    showToast("已删除这一话的下载记录");
+    return;
+  }
+  try {
+    const rec = await downloadChapter({
+      sourceId: props.sourceId,
+      mangaId: props.mangaId,
+      mangaTitle: props.mangaTitle,
+      coverUrl: props.coverUrl,
+      chapter: c,
+      chapterTitle: chapterLabel(c),
+    });
+    showToast(`已下载 ${rec.pages.length} 页，可离线阅读`);
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : String(e));
+  }
+}
+/* 目录弹层下滑关闭：拖把手/标题区，跟手下移，过阈值关闭 */
+const tocDragY = ref(0);
+let tocDragStartY = 0;
+let tocDragging = false;
+function onTocDragStart(e: TouchEvent) {
+  tocDragging = true;
+  tocDragStartY = e.touches[0].clientY;
+  tocDragY.value = 0;
+}
+function onTocDragMove(e: TouchEvent) {
+  if (!tocDragging) return;
+  tocDragY.value = Math.max(0, e.touches[0].clientY - tocDragStartY);
+}
+function onTocDragEnd() {
+  if (!tocDragging) return;
+  tocDragging = false;
+  if (tocDragY.value > 80) showToc.value = false;
+  tocDragY.value = 0;
 }
 
 const pageUrls = ref<string[]>([]);
@@ -553,12 +626,84 @@ watch(() => settings.trimBorders, (on) => {
   else pageUrls.value = [...originalUrls.value];
 });
 
+/* ---------- 左右滑动翻页（单页模式，跟手） ----------
+   拖动位移直写 DOM transform + rAF 节流，不走响应式，避免每帧整页重渲染；
+   工具栏毛玻璃在拖动期间临时关闭（.reader-swiping），免得压在移动大图上每帧重模糊。 */
+const pageContentEl = ref<HTMLElement | null>(null);
+const swipeDragging = ref(false);
+let swipe: { x: number; y: number; t: number; dx: number; active: boolean; raf: number } | null = null;
+function swipeApply(dx: number) {
+  const el = pageContentEl.value;
+  if (el) el.style.transform = dx ? `translate3d(${dx}px,0,0)` : "";
+}
+function swipeReset(animate: boolean) {
+  const el = pageContentEl.value;
+  if (!el) return;
+  if (animate) {
+    el.style.transition = "transform 0.18s cubic-bezier(0.22,1,0.36,1)";
+    swipeApply(0);
+    window.setTimeout(() => { el.style.transition = ""; }, 190);
+  } else {
+    el.style.transition = "";
+    swipeApply(0);
+  }
+}
+function onSwipeDown(e: PointerEvent) {
+  if (mode.value !== "page" || zoomScale.value > 1 || showSettings.value || showToc.value) return;
+  swipe = { x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, active: false, raf: 0 };
+}
+function onSwipeMove(e: PointerEvent) {
+  if (!swipe) return;
+  const dx = e.clientX - swipe.x;
+  const dy = e.clientY - swipe.y;
+  if (!swipe.active) {
+    if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    swipe.active = true;
+    swipeDragging.value = true;
+    window.clearTimeout(longPressTimer);
+    const el = pageContentEl.value;
+    if (el) el.style.transition = "none";
+  }
+  // 首/末页方向加阻尼，拖不动的感觉而不是硬拽
+  const rtl = settings.pageDirection === "rtl";
+  const towardNext = rtl ? dx > 0 : dx < 0;
+  const atEdge = towardNext
+    ? pageIndex.value >= pageUrls.value.length - 1 && !splitActive.value
+    : pageIndex.value <= 0 && !splitActive.value;
+  swipe.dx = atEdge ? dx * 0.35 : dx;
+  if (!swipe.raf) {
+    swipe.raf = requestAnimationFrame(() => {
+      if (swipe) { swipe.raf = 0; swipeApply(swipe.dx); }
+    });
+  }
+}
+function onSwipeUp() {
+  if (!swipe) return;
+  const { dx, active, t } = swipe;
+  if (swipe.raf) cancelAnimationFrame(swipe.raf);
+  swipe = null;
+  if (!active) return;
+  swipeDragging.value = false;
+  suppressClickUntil = Date.now() + 350;
+  const dt = Math.max(performance.now() - t, 1);
+  const velocity = Math.abs(dx) / dt; // px/ms
+  const rtl = settings.pageDirection === "rtl";
+  const delta = (rtl ? dx > 0 : dx < 0) ? 1 : -1;
+  if (Math.abs(dx) > window.innerWidth * 0.16 || (Math.abs(dx) > 48 && velocity > 0.45)) {
+    swipeReset(false);
+    turnPage(delta);
+  } else {
+    swipeReset(true);
+  }
+}
+
 /* ---------- 长按保存 / 复制链接 ---------- */
 let longPressTimer: number | undefined;
 let pressStart: { x: number; y: number } | null = null;
 let suppressClickUntil = 0;
 function onPointerDown(e: PointerEvent) {
   pauseAutoScroll();
+  onSwipeDown(e);
   pressStart = { x: e.clientX, y: e.clientY };
   if (zoomScale.value > 1) {
     panStart = { x: e.clientX, y: e.clientY, tx: zoomX.value, ty: zoomY.value, moved: false };
@@ -575,6 +720,7 @@ function onPointerDown(e: PointerEvent) {
   }, 600);
 }
 function onPointerMove(e: PointerEvent) {
+  onSwipeMove(e);
   if (pressStart && Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) > 12) {
     window.clearTimeout(longPressTimer);
   }
@@ -588,6 +734,7 @@ function onPointerMove(e: PointerEvent) {
 }
 let panStart: { x: number; y: number; tx: number; ty: number; moved: boolean } | null = null;
 function onPointerUp() {
+  onSwipeUp();
   window.clearTimeout(longPressTimer);
   pressStart = null;
   if (panStart?.moved) suppressClickUntil = Date.now() + 400;
@@ -779,8 +926,16 @@ function onReaderClick(e: MouseEvent) {
   if (showSettings.value || showToc.value || longPressIndex.value !== null) return;
   if (Date.now() < suppressClickUntil) return;
   if (mode.value === "page" && settings.doubleTapZoom && !settings.disableZoom) {
+    // 翻页区点按立即翻页，不等双击判定（旧实现每下都延迟 280ms，是翻页发卡的主因）；
+    // 只有中间区（工具栏/缩放）才等双击。连点侧边就是连翻，符合预期。
+    if (settings.tapZoneLayout !== "off" && tapAction(e) !== 0) {
+      window.clearTimeout(pendingTapTimer);
+      lastTapAt = 0;
+      doTap(e);
+      return;
+    }
     const now = Date.now();
-    if (now - lastTapAt < 320) {
+    if (now - lastTapAt < 300) {
       window.clearTimeout(pendingTapTimer);
       lastTapAt = 0;
       toggleZoom(e);
@@ -788,7 +943,7 @@ function onReaderClick(e: MouseEvent) {
     }
     lastTapAt = now;
     window.clearTimeout(pendingTapTimer);
-    pendingTapTimer = window.setTimeout(() => doTap(e), 280);
+    pendingTapTimer = window.setTimeout(() => doTap(e), 260);
     return;
   }
   doTap(e);
@@ -852,18 +1007,31 @@ watch([pageIndex, pageUrls], ([idx]) => {
   progressTimer = window.setTimeout(flushProgress, 400);
 });
 
-/** 预加载：提前解码当前页之后的 N 页（Tauri 下图片已全量缓存到本地）。 */
-const preloaded = new Set<string>();
+/** 预加载预解码：前后相邻页都备好，解码后的 Image 保留引用——
+    旧实现只存 URL 集合，Image 对象被回收后解码位图也可能被丢，翻页还要重解码大图。 */
+const preloaded = new Map<string, HTMLImageElement>();
 function preload() {
-  const n = settings.preloadPages;
-  for (let i = pageIndex.value + 1; i <= pageIndex.value + n && i < pageUrls.value.length; i++) {
+  const ahead = Math.max(settings.preloadPages, 2);
+  const step = effectiveDouble.value ? 2 : 1;
+  const want: number[] = [];
+  for (let i = pageIndex.value + step; i <= pageIndex.value + ahead + step && i < pageUrls.value.length; i++) want.push(i);
+  for (let i = pageIndex.value - 1; i >= Math.max(pageIndex.value - 2, 0); i--) want.push(i);
+  const keep = new Set<string>();
+  for (const i of want) {
     const url = pageUrls.value[i];
-    if (!url || url === PAGE_PLACEHOLDER || preloaded.has(url)) continue;
-    preloaded.add(url);
+    if (!url || url === PAGE_PLACEHOLDER) continue;
+    keep.add(url);
+    if (preloaded.has(url)) continue;
     const img = new Image();
-    img.onload = () => recordDims(i, img);
+    img.decoding = "async";
+    img.onload = () => { recordDims(i, img); img.decode?.().catch(() => {}); };
     img.src = url;
-    img.decode?.().catch(() => {});
+    preloaded.set(url, img);
+  }
+  // 只留相邻窗口内的解码位图，远了释放，免得整话大图常驻内存
+  const cur = pageUrls.value[pageIndex.value];
+  for (const url of [...preloaded.keys()]) {
+    if (!keep.has(url) && url !== cur) preloaded.delete(url);
   }
 }
 watch([pageIndex, pageUrls, () => settings.preloadPages], preload);
@@ -909,6 +1077,7 @@ watch(mode, (m) => {
 watch(() => props.chapter.id, load);
 
 onMounted(() => {
+  loadCoverColor();
   load();
   if (settings.immersiveMode) {
     barsVisible.value = false;
@@ -944,7 +1113,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="reader" :class="[`reader-bg-${settings.readerBg}`, { 'reader-immersive': settings.immersiveMode }]">
+  <div class="reader" :class="[`reader-bg-${settings.readerBg}`, { 'reader-immersive': settings.immersiveMode }]" :style="readerStyle">
     <div class="reader-bar top" :class="{ 'hidden-top': !barsVisible }">
       <button class="reader-round-btn" aria-label="返回" @click="emit('back')">
         <Icon name="back" :size="22" />
@@ -1004,7 +1173,7 @@ onBeforeUnmount(() => {
       <div
         v-else
         class="reader-page"
-        :class="[`reader-zoom-${settings.zoomMode}`, { 'reader-zoomed': zoomScale > 1 }]"
+        :class="[`reader-zoom-${settings.zoomMode}`, { 'reader-zoomed': zoomScale > 1, 'reader-swiping': swipeDragging }]"
         @click="onReaderClick"
         @pointerdown="onPointerDown"
         @pointermove="onPointerMove"
@@ -1020,6 +1189,7 @@ onBeforeUnmount(() => {
           }"
         >
           <div
+            ref="pageContentEl"
             :key="`${pageIndex}-${splitHalf}`"
             class="reader-page-content"
             :class="settings.pageTurnAnimation
@@ -1031,10 +1201,10 @@ onBeforeUnmount(() => {
               class="reader-spread"
               :class="{ rtl: spreadReversed }"
             >
-              <img :src="pageUrls[pageIndex]" :data-index="pageIndex" alt="" draggable="false"
+              <img :src="pageUrls[pageIndex]" :data-index="pageIndex" alt="" draggable="false" decoding="async"
                 :style="{ filter: imageFilter }"
                 @load="recordDims(pageIndex, $event.target as HTMLImageElement)" />
-              <img v-if="pageUrls[pageIndex + 1]" :src="pageUrls[pageIndex + 1]" :data-index="pageIndex + 1" alt="" draggable="false"
+              <img v-if="pageUrls[pageIndex + 1]" :src="pageUrls[pageIndex + 1]" :data-index="pageIndex + 1" alt="" draggable="false" decoding="async"
                 :style="{ filter: imageFilter }"
                 @load="recordDims(pageIndex + 1, $event.target as HTMLImageElement)" />
             </div>
@@ -1050,7 +1220,7 @@ onBeforeUnmount(() => {
                 :style="{ ...rotateImgStyle, filter: imageFilter }"
                 @load="recordDims(pageIndex, $event.target as HTMLImageElement)" />
             </div>
-            <img v-else :src="pageUrls[pageIndex]" :data-index="pageIndex" alt="" draggable="false"
+            <img v-else :src="pageUrls[pageIndex]" :data-index="pageIndex" alt="" draggable="false" decoding="async" fetchpriority="high"
               :style="{ filter: imageFilter }"
               @load="recordDims(pageIndex, $event.target as HTMLImageElement)" />
           </div>
@@ -1081,7 +1251,7 @@ onBeforeUnmount(() => {
               :max="Math.max(pageUrls.length, 1)"
               :value="pageIndex + 1"
               :style="{
-                background: `linear-gradient(to right, rgba(var(--primary-rgb), 0.55) ${sliderPercent}%, transparent ${sliderPercent}%), radial-gradient(circle, rgba(255,255,255,0.5) 1.6px, transparent 1.7px)`,
+                background: `linear-gradient(to right, rgba(var(--reader-rgb), 0.55) ${sliderPercent}%, transparent ${sliderPercent}%), radial-gradient(circle, rgba(var(--reader-rgb), 0.45) 1.6px, transparent 1.7px)`,
                 backgroundSize: '100% 100%, 11px 100%',
                 backgroundRepeat: 'no-repeat, repeat-x',
                 backgroundPosition: '0 50%, 0 50%',
@@ -1185,36 +1355,60 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="showToc" class="reader-toc-mask" @click="showToc = false">
-      <div class="reader-toc-panel" @click.stop>
-        <div class="reader-toc-head">
-          <span class="reader-toc-title">目录</span>
-          <span class="reader-toc-count">共 {{ chapters.length }} 话</span>
-          <span style="flex: 1"></span>
-          <button v-if="chapters.length > 1" class="reader-toc-sort" @click="toggleTocOrder">
-            <Icon name="sort" :size="17" />{{ tocReversed ? "倒序" : "正序" }}
-          </button>
-          <button class="reader-round-btn small" aria-label="关闭目录" @click="showToc = false">
-            <Icon name="x" :size="18" />
-          </button>
+      <div
+        class="reader-toc-panel"
+        :style="tocPanelStyle"
+        @click.stop
+      >
+        <div
+          class="reader-toc-grip-zone"
+          @touchstart.passive="onTocDragStart"
+          @touchmove.passive="onTocDragMove"
+          @touchend="onTocDragEnd"
+          @touchcancel="onTocDragEnd"
+        >
+          <div class="reader-toc-grip" aria-hidden="true"></div>
+          <div class="reader-toc-head">
+            <span class="reader-toc-title">目录</span>
+            <span class="reader-toc-count">共 {{ chapters.length }} 话</span>
+            <span style="flex: 1"></span>
+            <button v-if="chapters.length > 1" class="reader-toc-sort" @click="toggleTocOrder">
+              <Icon name="sort" :size="16" />{{ tocReversed ? "倒序" : "正序" }}
+            </button>
+            <button class="reader-toc-close" aria-label="关闭目录" @click="showToc = false">
+              <Icon name="x" :size="17" />
+            </button>
+          </div>
         </div>
         <div ref="tocListEl" class="reader-toc-list">
-          <button
+          <div
             v-for="c in tocChapters"
             :key="c.id"
             class="reader-toc-item"
             :class="{ current: c.id === chapter.id, read: tocIsRead(c) }"
             :data-toc-current="c.id === chapter.id ? '1' : undefined"
+            role="button"
+            tabindex="0"
             @click="jumpToChapter(c)"
+            @keydown.enter="jumpToChapter(c)"
           >
+            <span class="reader-toc-dot" :class="{ hidden: tocIsRead(c) }" aria-hidden="true"></span>
             <span class="reader-toc-main">
               <span class="reader-toc-name">{{ chapterLabel(c) }}</span>
-              <small v-if="tocSub(c)">{{ tocSub(c) }}</small>
+              <small v-if="tocDate(c)">{{ tocDate(c) }}</small>
             </span>
             <span v-if="c.id === chapter.id" class="reader-toc-badge">正在读</span>
-            <span v-else-if="tocIsRead(c)" class="reader-toc-read">
-              <Icon name="check" :size="15" />已读
-            </span>
-          </button>
+            <button
+              class="reader-toc-download"
+              :class="{ done: isDownloaded(sourceId, mangaId, c.id), busy: !!downloading[downloadKey(sourceId, mangaId, c.id)] }"
+              :aria-label="isDownloaded(sourceId, mangaId, c.id) ? '已下载，点按删除' : '下载这一话'"
+              :title="downloading[downloadKey(sourceId, mangaId, c.id)] || (isDownloaded(sourceId, mangaId, c.id) ? '已下载' : '下载这一话')"
+              @click.stop="onTocDownload(c)"
+            >
+              <span v-if="downloading[downloadKey(sourceId, mangaId, c.id)]" class="reader-toc-spinner" aria-hidden="true"></span>
+              <Icon v-else :name="isDownloaded(sourceId, mangaId, c.id) ? 'check' : 'download'" :size="20" />
+            </button>
+          </div>
           <p v-if="chapters.length === 0" class="reader-toc-empty">暂无章节</p>
         </div>
       </div>

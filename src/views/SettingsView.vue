@@ -52,21 +52,14 @@ const emit = defineEmits<{
   goHistory: [];
 }>();
 
-type Sub =
-  | "appearance" | "home" | "reader" | "shelf" | "history"
-  | "updates" | "downloads" | "backup" | "storage" | "about";
+type Sub = "appearanceHome" | "reader" | "shelfHistory" | "backupStorage" | "about";
 const sub = ref<Sub | null>(null);
 
 const TITLES: Record<Sub, { title: string; sub: string }> = {
-  appearance: { title: "主题与外观", sub: "深浅色与风格色" },
-  home: { title: "首页", sub: "首页展示源与轮播" },
+  appearanceHome: { title: "外观与首页", sub: "深浅色、风格色、首页源与轮播" },
   reader: { title: "阅读设置", sub: "翻页方式、显示与加载" },
-  shelf: { title: "书架", sub: "收藏数量与排序" },
-  history: { title: "历史记录", sub: "阅读进度记录" },
-  updates: { title: "检查更新", sub: "书架漫画有没有新章节" },
-  downloads: { title: "下载管理", sub: "已下载章节，可离线阅读" },
-  backup: { title: "备份与恢复", sub: "导出 / 导入本地数据" },
-  storage: { title: "存储与缓存", sub: "图片缓存与本地数据占用" },
+  shelfHistory: { title: "书架与历史", sub: "书架、历史、更新检查与下载" },
+  backupStorage: { title: "备份与存储", sub: "备份恢复、图片缓存与本地数据" },
   about: { title: "关于", sub: "版本与软件说明" },
 };
 
@@ -88,7 +81,7 @@ onBeforeUnmount(() => unregisterBack?.());
 function openSub(c: Sub) {
   sub.value = c;
   window.scrollTo(0, 0);
-  if (c === "storage") void refreshStorage();
+  if (c === "backupStorage") void refreshStorage();
 }
 function backToList() {
   sub.value = null;
@@ -475,20 +468,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     title: "个性化",
     rows: [
       {
-        icon: "palette", color: "#7a4fe0", title: "主题与外观",
-        value: `${accentName.value} · ${settings.theme === "light" ? "浅色" : "深色"}`,
-        action: () => openSub("appearance"),
+        icon: "palette", color: "#7a4fe0", title: "外观与首页",
+        value: `${accentName.value} · ${settings.theme === "light" ? "浅色" : "深色"} · ${homeSourceName.value}`,
+        action: () => openSub("appearanceHome"),
       },
-      {
-        icon: "grid", color: "#e84393", title: "首页",
-        value: `${homeSourceName.value} · 轮播${settings.homeCarousel ? "开" : "关"}`,
-        action: () => openSub("home"),
-      },
-    ],
-  },
-  {
-    title: "阅读",
-    rows: [
       {
         icon: "scroll", color: "#0f8a6d", title: "阅读设置",
         value: readerSummary.value,
@@ -500,24 +483,9 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     title: "书架与历史",
     rows: [
       {
-        icon: "book", color: "#f2994a", title: "书架",
-        value: `${shelfCount.value} 部 · ${shelfSortLabel.value}`,
-        action: () => openSub("shelf"),
-      },
-      {
-        icon: "history", color: "#2f7bff", title: "历史记录",
-        value: `${historyCount.value} 条`,
-        action: () => openSub("history"),
-      },
-      {
-        icon: "bell", color: "#eb5757", title: "检查更新",
-        value: checking.value ? "检查中…" : lastCheckedLabel.value,
-        action: () => openSub("updates"),
-      },
-      {
-        icon: "download", color: "#9b51e0", title: "下载管理",
-        value: downloadSummary.value,
-        action: () => openSub("downloads"),
+        icon: "book", color: "#f2994a", title: "书架与历史",
+        value: `${shelfCount.value} 部 · 历史 ${historyCount.value} 条 · ${checking.value ? "检查中…" : downloadSummary.value}`,
+        action: () => openSub("shelfHistory"),
       },
     ],
   },
@@ -530,14 +498,9 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         action: () => emit("goSources"),
       },
       {
-        icon: "cloud", color: "#2f80ed", title: "备份与恢复",
-        value: "本地 JSON",
-        action: () => openSub("backup"),
-      },
-      {
-        icon: "database", color: "#27ae60", title: "存储与缓存",
+        icon: "cloud", color: "#2f80ed", title: "备份与存储",
         value: storageSummary.value,
-        action: () => openSub("storage"),
+        action: () => openSub("backupStorage"),
       },
       {
         icon: "info", color: "#828282", title: "关于",
@@ -567,11 +530,11 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             @click="row.action()"
           >
             <span class="set-menu-icon" :style="{ background: row.color }">
-              <Icon :name="row.icon" :size="22" />
+              <Icon :name="row.icon" :size="19" />
             </span>
             <span class="set-menu-title">{{ row.title }}</span>
             <span v-if="row.value" class="set-menu-value">{{ row.value }}</span>
-            <Icon name="chevronRight" :size="18" class="set-menu-chev" />
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
         </section>
       </template>
@@ -581,7 +544,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     <template v-else>
       <div class="set-sub-head">
         <button class="round-btn set-sub-back" aria-label="返回设置" @click="backToList">
-          <Icon name="back" :size="22" />
+          <Icon name="back" :size="19" />
         </button>
         <div class="set-sub-head-main">
           <h1>{{ TITLES[sub].title }}</h1>
@@ -589,12 +552,12 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </div>
       </div>
 
-      <!-- 主题与外观 -->
-      <template v-if="sub === 'appearance'">
+      <!-- 外观与首页 -->
+      <template v-if="sub === 'appearanceHome'">
         <div class="set-group-title">主题</div>
         <section class="set-card">
           <div class="set-row set-row-stack">
-            <span class="set-icon"><Icon :name="settings.theme === 'light' ? 'sun' : 'moon'" :size="21" /></span>
+            <span class="set-icon"><Icon :name="settings.theme === 'light' ? 'sun' : 'moon'" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">主题</span>
               <small>{{ settings.theme === "light" ? "浅色 · 清爽明亮" : "深色 · 夜间护眼" }}</small>
@@ -606,7 +569,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
           <div class="set-row set-row-col">
             <div class="set-row-head">
-              <span class="set-icon"><Icon name="palette" :size="21" /></span>
+              <span class="set-icon"><Icon name="palette" :size="18" /></span>
               <span class="set-main">
                 <span class="set-title">风格色</span>
                 <small>当前 {{ accentName }} · 全局主色，与快捷入口共用</small>
@@ -634,10 +597,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </div>
           </div>
         </section>
-      </template>
-
-      <!-- 首页 -->
-      <template v-else-if="sub === 'home'">
         <div class="set-group-title">首页展示源</div>
         <section class="set-menu-card">
           <button
@@ -646,17 +605,17 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             class="set-menu-row"
             @click="setHomeSource(s.id)"
           >
-            <span class="set-menu-icon" style="background: #e84393"><Icon name="grid" :size="22" /></span>
+            <span class="set-menu-icon" style="background: #e84393"><Icon name="grid" :size="19" /></span>
             <span class="set-menu-title">{{ s.name }}</span>
             <span v-if="effectiveHomeSourceId === s.id" class="set-menu-value set-menu-value-accent">当前</span>
-            <Icon v-if="effectiveHomeSourceId === s.id" name="check" :size="18" class="set-menu-check" />
+            <Icon v-if="effectiveHomeSourceId === s.id" name="check" :size="16" class="set-menu-check" />
           </button>
           <p v-if="!exploreSources.length" class="set-note">还没有带发现页的源，去源管理添加。</p>
         </section>
         <div class="set-group-title">轮播</div>
         <section class="set-card">
           <div class="set-row">
-            <span class="set-icon"><Icon name="image" :size="21" /></span>
+            <span class="set-icon"><Icon name="image" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">顶部大图轮播</span>
               <small>关掉后首页直接从分区网格开始</small>
@@ -680,11 +639,12 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
       </template>
 
-      <!-- 书架 -->
-      <template v-else-if="sub === 'shelf'">
+      <!-- 书架与历史 -->
+      <template v-else-if="sub === 'shelfHistory'">
+        <div class="set-group-title">书架设置</div>
         <section class="set-card">
           <div class="set-row set-row-stack">
-            <span class="set-icon"><Icon name="sort" :size="21" /></span>
+            <span class="set-icon"><Icon name="sort" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">书架排序</span>
               <small>共 {{ shelfCount }} 部收藏</small>
@@ -702,7 +662,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         <div class="set-group-title">显示</div>
         <section class="set-card">
           <div class="set-row set-row-stack">
-            <span class="set-icon"><Icon name="layers" :size="21" /></span>
+            <span class="set-icon"><Icon name="layers" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">书架布局</span>
               <small>网格 / 3D 立体居中 / 双排反向流动</small>
@@ -717,7 +677,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </div>
           </div>
           <div class="set-row set-row-stack">
-            <span class="set-icon"><Icon name="grid" :size="21" /></span>
+            <span class="set-icon"><Icon name="grid" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">网格列数</span>
               <small>仅网格布局，自动跟随屏幕宽度</small>
@@ -731,7 +691,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </div>
           </div>
           <div class="set-row">
-            <span class="set-icon"><Icon name="clock" :size="21" /></span>
+            <span class="set-icon"><Icon name="clock" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">显示阅读进度</span>
               <small>封面上显示读到哪一话</small>
@@ -747,7 +707,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         <div class="set-group-title">分类</div>
         <section class="set-card">
           <div v-for="c in store.categories" :key="c.id" class="set-row">
-            <span class="set-icon"><Icon name="layers" :size="21" /></span>
+            <span class="set-icon"><Icon name="layers" :size="18" /></span>
             <span class="set-main">
               <input
                 v-if="renamingId === c.id" v-model="renameText"
@@ -764,7 +724,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </template>
           </div>
           <div class="set-row">
-            <span class="set-icon"><Icon name="grid" :size="21" /></span>
+            <span class="set-icon"><Icon name="grid" :size="18" /></span>
             <span class="set-main">
               <input
                 v-model="newCategoryName" class="set-inline-input"
@@ -779,33 +739,24 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
 
         <section class="set-menu-card set-menu-card-gap">
           <button class="set-menu-row" @click="emit('goShelf')">
-            <span class="set-menu-icon" style="background: #f2994a"><Icon name="book" :size="22" /></span>
+            <span class="set-menu-icon" style="background: #f2994a"><Icon name="book" :size="19" /></span>
             <span class="set-menu-title">打开书架</span>
             <span class="set-menu-value">{{ shelfCount }} 部</span>
-            <Icon name="chevronRight" :size="18" class="set-menu-chev" />
-          </button>
-          <button class="set-menu-row" @click="openSub('updates')">
-            <span class="set-menu-icon" style="background: #eb5757"><Icon name="bell" :size="22" /></span>
-            <span class="set-menu-title">检查新章节</span>
-            <span class="set-menu-value">{{ lastCheckedLabel }}</span>
-            <Icon name="chevronRight" :size="18" class="set-menu-chev" />
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
         </section>
-      </template>
-
-      <!-- 历史记录 -->
-      <template v-else-if="sub === 'history'">
+        <div class="set-group-title">历史记录</div>
         <section class="set-menu-card">
           <button class="set-menu-row" @click="emit('goHistory')">
-            <span class="set-menu-icon" style="background: #2f7bff"><Icon name="history" :size="22" /></span>
+            <span class="set-menu-icon" style="background: #2f7bff"><Icon name="history" :size="19" /></span>
             <span class="set-menu-title">打开历史记录</span>
             <span class="set-menu-value">{{ historyCount }} 条</span>
-            <Icon name="chevronRight" :size="18" class="set-menu-chev" />
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
         </section>
         <section class="set-card set-menu-card-gap">
           <div class="set-row">
-            <span class="set-icon"><Icon name="trash" :size="21" /></span>
+            <span class="set-icon"><Icon name="trash" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">清空历史记录</span>
               <small>删除全部阅读进度，书架不受影响</small>
@@ -815,13 +766,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </button>
           </div>
         </section>
-      </template>
-
-      <!-- 检查更新 -->
-      <template v-else-if="sub === 'updates'">
+        <div class="set-group-title">检查更新</div>
         <section class="set-card">
           <div class="set-row">
-            <span class="set-icon"><Icon name="bell" :size="21" /></span>
+            <span class="set-icon"><Icon name="bell" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">书架更新检查</span>
               <small>{{ checking ? checkProgress : `${lastCheckedLabel} · 共 ${shelfCount} 部` }}</small>
@@ -846,7 +794,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               class="set-menu-icon"
               :style="{ background: r.error ? '#828282' : r.newCount ? '#eb5757' : '#27ae60' }"
             >
-              <Icon :name="r.error ? 'alert' : r.newCount ? 'bell' : 'check'" :size="22" />
+              <Icon :name="r.error ? 'alert' : r.newCount ? 'bell' : 'check'" :size="19" />
             </span>
             <span class="set-menu-title set-menu-title-ellipsis">{{ r.title }}</span>
             <span class="set-menu-value" :class="{ 'set-menu-value-accent': !!r.newCount }">
@@ -857,19 +805,16 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
                 : `共 ${r.total} 话 · 无更新`
               }}
             </span>
-            <Icon name="chevronRight" :size="18" class="set-menu-chev" />
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
         </section>
         <p v-else-if="!shelfCount" class="set-note set-note-standalone">
           书架是空的，先在详情页点爱心收藏几部再来检查。
         </p>
-      </template>
-
-      <!-- 下载管理 -->
-      <template v-else-if="sub === 'downloads'">
+        <div class="set-group-title">下载管理</div>
         <section class="set-card">
           <div class="set-row">
-            <span class="set-icon"><Icon name="download" :size="21" /></span>
+            <span class="set-icon"><Icon name="download" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">已下载章节</span>
               <small>{{ downloadSummary }} · 在详情页章节右侧点下载图标</small>
@@ -883,12 +828,12 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
           <p class="set-note">
             下载的整话图片存在本地缓存里，阅读器打开已下载章节优先读本地，没网也能看。
-            删除记录不会删图片文件，图片占用在「存储与缓存」里清理。
+            删除记录不会删图片文件，图片占用在「备份与存储」里清理。
           </p>
         </section>
         <section v-if="downloadList.length" class="set-menu-card set-menu-card-gap">
           <div v-for="r in downloadList" :key="r.key" class="set-menu-row set-menu-row-static">
-            <span class="set-menu-icon" style="background: #9b51e0"><Icon name="download" :size="22" /></span>
+            <span class="set-menu-icon" style="background: #9b51e0"><Icon name="download" :size="19" /></span>
             <span class="set-menu-title set-menu-title-ellipsis">
               {{ r.mangaTitle }}
               <small class="set-menu-sub">{{ r.chapterTitle }} · {{ r.pages.length }} 页</small>
@@ -899,20 +844,21 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
       </template>
 
-      <!-- 备份与恢复 -->
-      <template v-else-if="sub === 'backup'">
+      <!-- 备份与存储 -->
+      <template v-else-if="sub === 'backupStorage'">
+        <div class="set-group-title">备份与恢复</div>
         <section class="set-menu-card">
           <button class="set-menu-row" :disabled="exporting" @click="exportBackup">
-            <span class="set-menu-icon" style="background: #2f80ed"><Icon name="download" :size="22" /></span>
+            <span class="set-menu-icon" style="background: #2f80ed"><Icon name="download" :size="19" /></span>
             <span class="set-menu-title">导出备份</span>
             <span class="set-menu-value">书架 {{ shelfCount }} · 历史 {{ historyCount }} · 源 {{ storedSourceCount }}</span>
-            <Icon name="chevronRight" :size="18" class="set-menu-chev" />
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
           <button class="set-menu-row" @click="fileInput?.click()">
-            <span class="set-menu-icon" style="background: #27ae60"><Icon name="upload" :size="22" /></span>
+            <span class="set-menu-icon" style="background: #27ae60"><Icon name="upload" :size="19" /></span>
             <span class="set-menu-title">导入恢复</span>
             <span class="set-menu-value">选择 JSON 文件</span>
-            <Icon name="chevronRight" :size="18" class="set-menu-chev" />
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
         </section>
         <input
@@ -925,13 +871,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           备份里可能含源站登录状态等本地数据，只自己保管，不要外传。
           导入会先校验格式，确认后整体覆盖当前数据。下载记录会随备份恢复，但已下载的图片文件不在备份里，换设备后需重新下载。
         </p>
-      </template>
-
-      <!-- 存储与缓存 -->
-      <template v-else-if="sub === 'storage'">
+        <div class="set-group-title">存储与缓存</div>
         <section class="set-card">
           <div class="set-row">
-            <span class="set-icon"><Icon name="image" :size="21" /></span>
+            <span class="set-icon"><Icon name="image" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">图片缓存</span>
               <small>
@@ -946,7 +889,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-value">{{ cacheStats ? fmtBytes(cacheStats.bytes) : "—" }}</span>
           </div>
           <div class="set-row">
-            <span class="set-icon"><Icon name="database" :size="21" /></span>
+            <span class="set-icon"><Icon name="database" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">本地数据</span>
               <small>书架 {{ shelfCount }} 部 · 历史 {{ historyCount }} 条 · 源 {{ storedSourceCount }} 个（含源代码）</small>
@@ -956,7 +899,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
         <section class="set-card set-menu-card-gap">
           <div class="set-row">
-            <span class="set-icon"><Icon name="trash" :size="21" /></span>
+            <span class="set-icon"><Icon name="trash" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">清空图片缓存</span>
               <small>之后浏览会重新下载图片</small>
@@ -976,7 +919,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
       <template v-else>
         <section class="set-card">
           <div class="set-row">
-            <span class="set-icon set-icon-solid"><Icon name="book" :size="21" /></span>
+            <span class="set-icon set-icon-solid"><Icon name="book" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">漫读（暂定）</span>
               <small>开源跨平台漫画阅读器</small>
@@ -990,10 +933,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
         <section class="set-menu-card set-menu-card-gap">
           <button class="set-menu-row" @click="copyRepoUrl">
-            <span class="set-menu-icon" style="background: #333333"><Icon name="layers" :size="22" /></span>
+            <span class="set-menu-icon" style="background: #333333"><Icon name="layers" :size="19" /></span>
             <span class="set-menu-title">开源仓库</span>
             <span class="set-menu-value">aaa0820/manga-reader</span>
-            <Icon name="chevronRight" :size="18" class="set-menu-chev" />
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
         </section>
         <p class="set-note set-note-standalone">点「开源仓库」复制 GitHub 地址：{{ REPO_URL }}</p>
