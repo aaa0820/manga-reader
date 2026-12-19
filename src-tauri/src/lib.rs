@@ -10,7 +10,11 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::OnceLock;
+
+/// 缓存临时文件唯一后缀计数，避免并发写同一图片时临时文件互相覆盖。
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 use std::time::Duration;
 
 use serde::Serialize;
@@ -279,15 +283,101 @@ fn looks_like_image(b: &[u8]) -> bool {
 }
 
 /// 把图片缓存到本地，返回本地文件绝对路径（前端 convertFileSrc 显示）。
-/// 已缓存且是真图片则直接返回；缓存是坏文件（挑战页 HTML 等）则删掉重抓。
+/// max_width 给定时返回降采样变体（阅读页用）：原图仍完整落盘
+/// （离线下载/长按保存/取色都走原图），变体单独缓存为 .w{宽}.jpg。
+/// 源站原图常 2000~3000px 宽，WebView 里三页轨道同时挂大图，
+/// 解码位图和 GPU 纹理都按原尺寸算，左右划动跟手掉帧；
+/// 降到约屏宽×2 后纹理内存降到 1/4 以下，拖动只剩合成。
+/// 变体生成任何一步失败都回退原图路径，不挡阅读。
 #[tauri::command]
 async fn cache_image(
     app: AppHandle,
     url: String,
     headers: serde_json::Value,
+    max_width: Option<u32>,
+) -> Result<String, String> {
+    let original = cache_original_image(&app, &url, headers).await?;
+    let Some(max_w) = max_width.map(|w| w.clamp(320, 2048)) else {
+        return Ok(original);
+    };
+    match make_width_variant(&app, &url, &original, max_w).await {
+        Ok(path) => Ok(path),
+        Err(_) => Ok(original),
+    }
+}
+
+/// 降采样变体文件路径：与原图同目录，hash 相同、后缀带目标宽度。
+fn variant_file_path(app: &AppHandle, url: &str, max_w: u32) -> Result<PathBuf, String> {
+    let dir = image_cache_dir(app)?;
+    let mut hasher = Sha256::new();
+    hasher.update(url.as_bytes());
+    Ok(dir.join(format!("{:x}.w{max_w}.jpg", hasher.finalize())))
+}
+
+/// 生成（或命中）降采样变体。解码/缩放/编码是 CPU 活，挪 blocking 线程，
+/// 不占 async 运行时；原图宽度已不超目标时直接返回原图，不重复存一份。
+async fn make_width_variant(
+    app: &AppHandle,
+    url: &str,
+    original: &str,
+    max_w: u32,
+) -> Result<String, String> {
+    let variant = variant_file_path(app, url, max_w)?;
+    if variant.exists() {
+        return Ok(variant.to_string_lossy().into_owned());
+    }
+    let original = original.to_string();
+    tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&original).map_err(|e| format!("读原图失败: {e}"))?;
+        // GIF/AVIF 等 image crate 未开解码的格式在这里报错，上层回退原图
+        let img = image::load_from_memory(&bytes).map_err(|e| format!("解码失败: {e}"))?;
+        let (w, h) = (img.width(), img.height());
+        if w <= max_w {
+            return Ok(original);
+        }
+        let new_h = ((h as u64 * max_w as u64) / w as u64).max(1) as u32;
+        // Triangle 质量/速度均衡；thumbnail 是盒式采样，线稿易出锯齿
+        let resized = img.resize_exact(max_w, new_h, image::imageops::FilterType::Triangle);
+        // JPEG 无 alpha：透明图先按白底合成，避免透明区变黑
+        let rgb = if resized.color().has_alpha() {
+            let rgba = resized.to_rgba8();
+            let mut out = image::RgbImage::new(rgba.width(), rgba.height());
+            for (dst, src) in out.pixels_mut().zip(rgba.pixels()) {
+                let a = src[3] as u32;
+                for c in 0..3 {
+                    dst[c] = ((src[c] as u32 * a + 255 * (255 - a)) / 255) as u8;
+                }
+            }
+            out
+        } else {
+            resized.to_rgb8()
+        };
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88)
+            .encode_image(&rgb)
+            .map_err(|e| format!("编码失败: {e}"))?;
+        if let Some(parent) = variant.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败: {e}"))?;
+        }
+        // 临时文件带目标宽度后缀，与原图 .part 不撞名；改名落盘防半截命中
+        let tmp = variant.with_extension(format!("part-{}-{}", std::process::id(), TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::write(&tmp, buf.into_inner()).map_err(|e| format!("写变体失败: {e}"))?;
+        std::fs::rename(&tmp, &variant).map_err(|e| format!("变体落盘失败: {e}"))?;
+        Ok(variant.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("生成降采样变体失败: {e}"))?
+}
+
+/// 原图缓存：已缓存且是真图片则直接返回；
+/// 缓存是坏文件（挑战页 HTML 等）则删掉重抓。
+async fn cache_original_image(
+    app: &AppHandle,
+    url: &str,
+    headers: serde_json::Value,
 ) -> Result<String, String> {
     let headers = parse_headers(&headers);
-    let path = cache_file_path(&app, &url)?;
+    let path = cache_file_path(app, url)?;
     if path.exists() {
         // 只读文件头 16 字节验魔数；旧实现整文件读入内存，
         // 每张封面/页命中缓存都要读一遍完整图片，是明显的卡顿源。
@@ -308,8 +398,8 @@ async fn cache_image(
         std::fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败: {e}"))?;
     }
 
-    let req = apply_headers(client().get(&url), &headers)?;
-    let resp = send_with_retry(req, &url, true).await?;
+    let req = apply_headers(client().get(url), &headers)?;
+    let resp = send_with_retry(req, url, true).await?;
     if !resp.status().is_success() {
         return Err(format!("下载图片失败 {url}: HTTP {}", resp.status()));
     }
@@ -324,7 +414,7 @@ async fn cache_image(
     }
 
     // 先写临时文件再改名，避免中断留下半截文件被当成缓存命中
-    let tmp = path.with_extension("part");
+    let tmp = path.with_extension(format!("part-{}-{}", std::process::id(), TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::write(&tmp, &bytes).map_err(|e| format!("写缓存失败: {e}"))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("缓存落盘失败: {e}"))?;
 
@@ -418,7 +508,7 @@ fn export_backup_file_inner(
     let safe_name = filename
         .rsplit(['/', '\\'])
         .next()
-        .filter(|n| !n.is_empty())
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
         .unwrap_or("manga-reader-backup.json")
         .to_string();
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -453,7 +543,7 @@ async fn save_image_file(
     headers: serde_json::Value,
     filename: String,
 ) -> Result<String, String> {
-    let cached = cache_image(app.clone(), url, headers).await?;
+    let cached = cache_image(app.clone(), url, headers, None).await?;
     let cached_path = PathBuf::from(&cached);
     let ext = cached_path
         .extension()
@@ -505,10 +595,69 @@ async fn save_image_file(
     Err(last_err)
 }
 
+/// 标准 base64 编码（不引新 crate，手写 20 行够用）。
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn image_mime(b: &[u8]) -> &'static str {
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if b.starts_with(b"GIF8") {
+        "image/gif"
+    } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        "image/webp"
+    } else if b.len() >= 12 && &b[4..8] == b"ftyp" {
+        "image/avif"
+    } else {
+        "image/jpeg"
+    }
+}
+
+/// 把图片（先走 cache_image 落盘）读成 data URL 返回。
+/// 封面取色专用：asset 协议（http://asset.localhost）响应不带
+/// Access-Control-Allow-Origin，前端 img crossOrigin 加载直接失败、
+/// 不带 crossOrigin 又污染 canvas 读不了像素，fetch 还被 CSP
+/// connect-src 拦。data URL 是同源，canvas 可读。
+#[tauri::command]
+async fn image_data_url(
+    app: AppHandle,
+    url: String,
+    headers: serde_json::Value,
+) -> Result<String, String> {
+    let cached = cache_image(app, url, headers, None).await?;
+    tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&cached).map_err(|e| format!("读缓存图片失败: {e}"))?;
+        // 封面一般几百 KB；异常大图拒绝，避免 base64 撑爆 IPC
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err("图片过大，不做取色".to_string());
+        }
+        Ok(format!(
+            "data:{};base64,{}",
+            image_mime(&bytes),
+            base64_encode(&bytes)
+        ))
+    })
+    .await
+    .map_err(|e| format!("读缓存图片失败: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, export_backup_file, save_image_file])
+        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, export_backup_file, save_image_file, image_data_url])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
