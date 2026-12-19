@@ -78,7 +78,7 @@ const currentHomeSourceId = computed(() => {
   const all = listSources();
   const picked = all.find((s) => s.id === settings.homeSourceId);
   if (picked?.explore?.length) return picked.id;
-  return (all.find((s) => s.explore?.length) ?? all[0]).id;
+  return (all.find((s) => s.explore?.length) ?? all[0])?.id ?? "";
 });
 
 /** 底栏右侧圆形搜索按钮：带当前首页源打开搜索，返回回当前页 */
@@ -271,6 +271,26 @@ function openReader(
   window.scrollTo(0, 0);
 }
 
+/** 底栏四页 + 历史：动态组件 + Transition out-in，旧页先完全离场新页才进，
+ * 两页永不同帧共存（交叉淡入在安卓 WebView 会留合成残影互相透出）。 */
+const pageComponents = {
+  home: HomeView, shelf: ShelfView, history: HistoryView,
+  sources: SourcesView, settings: SettingsView,
+} as const;
+const isPageRoute = computed(() => route.value.name in pageComponents);
+const pageHandlers = {
+  open: (s: string, m: string) => openDetail(s, m, route.value.name as Page),
+  search: (s: string, k: string) => openSearch(s, k, route.value.name as Page),
+  goHistory: () => (route.value = { name: "history" }),
+  goSources: () => (route.value = { name: "sources" }),
+  goShelf: () => (route.value = { name: "shelf" }),
+  goRepo: () => (route.value = { name: "sourceRepo" }),
+  goSearch: () => openSearch(currentHomeSourceId.value, "", route.value.name as Page),
+  back: () => (route.value = { name: "home" }),
+  read: (s: string, m: string, t: string, c: string | undefined, ch: Chapter, chs: Chapter[]) =>
+    openReaderFromHistory(s, m, t, c, ch, chs, route.value.name === "shelf" ? "shelf" : "history"),
+};
+
 /** 历史页/书架 3D 直接续读（不经详情页），返回时回详情 */
 function openReaderFromHistory(
   sourceId: string,
@@ -310,38 +330,17 @@ function openReaderFromHistory(
 
   <div v-else class="app-shell">
     <main class="app-main" :class="{ 'no-nav': !showNav }">
-      <KeepAlive>
-        <HomeView
-          v-if="route.name === 'home'"
-          @open="(s, m) => openDetail(s, m, 'home')"
-          @search="(s, k) => openSearch(s, k, 'home')"
-          @go-history="route = { name: 'history' }"
-          @go-sources="route = { name: 'sources' }"
-        />
-        <ShelfView
-          v-else-if="route.name === 'shelf'"
-          @open="(s, m) => openDetail(s, m, 'shelf')"
-          @go-search="openSearch(currentHomeSourceId, '', 'shelf')"
-          @read="(s, m, t, c, ch, chs) => openReaderFromHistory(s, m, t, c, ch, chs, 'shelf')"
-        />
-        <HistoryView
-          v-else-if="route.name === 'history'"
-          @open="(s, m) => openDetail(s, m, 'history')"
-          @back="route = { name: 'home' }"
-          @go-search="openSearch(currentHomeSourceId, '', 'history')"
-          @read="openReaderFromHistory"
-        />
-        <SourcesView v-else-if="route.name === 'sources'" @go-repo="route = { name: 'sourceRepo' }" />
-        <SettingsView
-          v-else-if="route.name === 'settings'"
-          @open="(s, m) => openDetail(s, m, 'settings')"
-          @go-sources="route = { name: 'sources' }"
-          @go-shelf="route = { name: 'shelf' }"
-          @go-history="route = { name: 'history' }"
-        />
-      </KeepAlive>
+      <Transition v-if="isPageRoute" name="page" mode="out-in">
+        <KeepAlive>
+          <component
+            :is="pageComponents[route.name as Page]"
+            :key="route.name"
+            v-on="pageHandlers"
+          />
+        </KeepAlive>
+      </Transition>
       <SourceRepoView
-        v-if="route.name === 'sourceRepo'"
+        v-else-if="route.name === 'sourceRepo'"
         @back="route = { name: 'sources' }"
       />
       <SearchView
@@ -351,6 +350,7 @@ function openReaderFromHistory(
         :initial-keyword="route.keyword"
         @open="openFromSearch"
         @back="backFromSearch"
+        @go-repo="route = { name: 'sourceRepo' }"
       />
       <DetailView
         v-else-if="route.name === 'detail'"

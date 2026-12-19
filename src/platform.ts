@@ -126,6 +126,8 @@ export async function httpGetJson<T>(
  * 把图片 URL 换成可直接给 <img> 用的地址。
  * Tauri 下先让 Rust 把图片缓存到本地，再用 asset 协议显示；
  * 失败或浏览器环境则原样返回（data: URI 直接返回）。
+ * maxWidth 给定时 Rust 返回降采样变体（阅读页滑动流畅用），
+ * 原图仍完整落盘，离线/保存/取色不受影响。
  */
 /** 同一 URL 的并发请求合并，避免列表页多图重复下载 */
 const inflight = new Map<string, Promise<string>>();
@@ -155,17 +157,18 @@ function withImageUa(url: string, h: Record<string, string>): Record<string, str
 export function resolveImageUrl(
   url: string,
   headers: Record<string, unknown> = {},
+  maxWidth?: number,
 ): Promise<string> {
   if (!isTauri || url.startsWith("data:")) return Promise.resolve(url);
   const task = (async () => {
     const h = withImageUa(url, await normalizeHeaders(headers));
     // 去重键带请求头：同一 URL 不同防盗链头不能串结果
-    const key = `${url}|${JSON.stringify(h)}`;
+    const key = `${url}|${maxWidth ?? 0}|${JSON.stringify(h)}`;
     const existing = inflight.get(key);
     if (existing) return existing;
     const inner = (async () => {
       try {
-        const localPath = await invoke<string>("cache_image", { url, headers: h });
+        const localPath = await invoke<string>("cache_image", { url, headers: h, maxWidth: maxWidth ?? null });
         const { convertFileSrc } = await import("@tauri-apps/api/core");
         return convertFileSrc(localPath);
       } catch {
@@ -178,6 +181,33 @@ export function resolveImageUrl(
     return inner;
   })();
   return task;
+}
+
+/**
+ * 把图片读成 data URL（封面取色用）。
+ * Tauri 下由 Rust 读已缓存文件返回——asset 协议响应不带 CORS 头，
+ * 前端 img crossOrigin 加载会失败、不带又污染 canvas，fetch 还被
+ * CSP connect-src 拦，data URL 是唯一同源可读像素的通道。
+ * 浏览器预览走 fetch + FileReader（跨域无 CORS 时会抛，调用方回退）。
+ */
+export async function imageDataUrl(
+  url: string,
+  headers: Record<string, unknown> = {},
+): Promise<string> {
+  if (url.startsWith("data:")) return url;
+  if (isTauri) {
+    const h = withImageUa(url, await normalizeHeaders(headers));
+    return invoke<string>("image_data_url", { url, headers: h });
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`下载图片失败（HTTP ${res.status}）`);
+  const blob = await res.blob();
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("read blob failed"));
+    reader.readAsDataURL(blob);
+  });
 }
 
 /* ---------- 存储与缓存 / 备份导出（Rust 命令，浏览器预览降级） ---------- */

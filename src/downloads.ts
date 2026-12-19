@@ -34,11 +34,12 @@ function load(): Record<string, DownloadedChapter> {
 
 export const downloads = reactive<Record<string, DownloadedChapter>>(load());
 
-function persist() {
+function persist(): boolean {
   try {
     localStorage.setItem(KEY, JSON.stringify(downloads));
+    return true;
   } catch {
-    /* 存不下时记录丢失，图片缓存本身还在 */
+    return false;
   }
 }
 
@@ -98,7 +99,10 @@ export async function downloadChapter(args: {
       downloadedAt: Date.now(),
     };
     downloads[key] = record;
-    persist();
+    if (!persist()) {
+      delete downloads[key];
+      throw new Error("下载记录保存失败：本地存储空间不足，请清理缓存后重试");
+    }
     return record;
   } finally {
     delete downloading[key];

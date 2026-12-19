@@ -1,9 +1,17 @@
-import { resolveImageUrl } from "./platform";
+import { imageDataUrl, resolveImageUrl } from "./platform";
 
 /**
- * 封面主色提取（书架 3D 背景、阅读器目录弹层共用）。
+ * 封面主色提取（书架 3D 背景、阅读器上下栏/目录、详情页共用）。
  * 返回 "r, g, b" 字符串，可直接拼 rgba(...)；失败返回 ""，调用方回退风格色。
- * 按 coverUrl 缓存结果（含失败），并发请求去重，避免重复解码。
+ * 按 coverUrl 缓存成功结果，并发请求去重，避免重复解码；
+ * 失败不缓存（网络/缓存未就绪是暂时的，下次打开再试）。
+ *
+ * 取图必须走 data URL：Tauri 下 resolveImageUrl 给的是
+ * http://asset.localhost/...（安卓/Windows），页面源是
+ * http://tauri.localhost，asset 响应不带 Access-Control-Allow-Origin，
+ * img crossOrigin="anonymous" 直接加载失败；不带 crossOrigin 能显示
+ * 但 canvas 被污染、getImageData 抛错；fetch 又被 CSP connect-src 拦。
+ * 旧实现三条全踩，取色永远失败回退风格色（真机顶栏灰、设置蓝）。
  */
 const cache = new Map<string, string>();
 const inflight = new Map<string, Promise<string>>();
@@ -17,10 +25,9 @@ export function extractCoverRgb(coverUrl: string | undefined): Promise<string> {
   const task = (async () => {
     try {
       const rgb = await sampleCover(coverUrl);
-      cache.set(coverUrl, rgb);
+      if (rgb) cache.set(coverUrl, rgb);
       return rgb;
     } catch {
-      cache.set(coverUrl, "");
       return "";
     } finally {
       inflight.delete(coverUrl);
@@ -30,15 +37,25 @@ export function extractCoverRgb(coverUrl: string | undefined): Promise<string> {
   return task;
 }
 
-async function sampleCover(coverUrl: string): Promise<string> {
-  const url = await resolveImageUrl(coverUrl);
-  const img = new Image();
-  img.crossOrigin = "anonymous";
-  await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
+function loadImage(src: string, cors: boolean): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (cors) img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
     img.onerror = () => reject(new Error("cover load failed"));
-    img.src = url;
+    img.src = src;
   });
+}
+
+async function sampleCover(coverUrl: string): Promise<string> {
+  let img: HTMLImageElement;
+  try {
+    // 主通道：Rust 读缓存文件转 data URL，同源，canvas 不污染
+    img = await loadImage(await imageDataUrl(coverUrl), false);
+  } catch {
+    // 兜底：浏览器预览/旧包无此命令时试 CORS 直连（图床带 ACAO 才行）
+    img = await loadImage(await resolveImageUrl(coverUrl), true);
+  }
   const canvas = document.createElement("canvas");
   canvas.width = 24;
   canvas.height = 32;
@@ -47,16 +64,21 @@ async function sampleCover(coverUrl: string): Promise<string> {
   ctx.drawImage(img, 0, 0, 24, 32);
   const data = ctx.getImageData(0, 0, 24, 32).data; // 跨域污染时抛错 -> 回退
   let r = 0, g = 0, b = 0, w = 0;
+  let ar = 0, ag = 0, ab = 0, aw = 0; // 全像素平均，黑白封面兜底
   for (let i = 0; i < data.length; i += 4) {
     const [pr, pg, pb, pa] = [data[i], data[i + 1], data[i + 2], data[i + 3]];
     if (pa < 200) continue;
+    ar += pr; ag += pg; ab += pb; aw++;
     const max = Math.max(pr, pg, pb), min = Math.min(pr, pg, pb);
     const sat = max === 0 ? 0 : (max - min) / max;
     if (sat < 0.16) continue; // 白底/灰黑像素不参与，避免主色被拉灰
     const weight = sat * sat * 6 + sat; // 饱和度平方加权，蓝天这类鲜艳色占主导
     r += pr * weight; g += pg * weight; b += pb * weight; w += weight;
   }
-  if (!w) throw new Error("no pixels");
+  if (!w) {
+    if (!aw) throw new Error("no pixels");
+    r = ar; g = ag; b = ab; w = aw;
+  }
   // 提饱和 + 亮度拉到中明区，晕染更鲜亮不发灰
   let [hr, hg, hb] = [r / w / 255, g / w / 255, b / w / 255];
   const mx = Math.max(hr, hg, hb), mn = Math.min(hr, hg, hb);

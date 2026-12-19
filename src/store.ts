@@ -257,7 +257,53 @@ const legacyReaderMode = (() => {
   }
 })();
 
-const loadedSettings = load<Partial<AppSettings>>(SETTINGS_KEY, {});
+const loadedSettings = sanitizeSettings(load<Partial<AppSettings>>(SETTINGS_KEY, {}));
+
+/** 设置值净化：手改 localStorage/导入旧备份带进非法枚举或 NaN 时回退默认，
+ *  避免 readerMode 等字段变成未知值后界面空白。只保留已知字段的合法值。 */
+export function sanitizeSettings(raw: Partial<AppSettings>): Partial<AppSettings> {
+  const out: Record<string, unknown> = {};
+  const src = (raw ?? {}) as Record<string, unknown>;
+  const enums: Record<string, string[]> = {
+    theme: ["light", "dark"],
+    shelfSort: ["added", "recent", "title"],
+    shelfLayout: ["grid", "coverflow", "flow"],
+    readerBg: ["black", "white", "gray"],
+    pageFit: ["width", "height"],
+    readerMode: ["scroll", "page"],
+    pageDirection: ["ltr", "rtl"],
+    tapZoneLayout: ["default", "l", "kindle", "sides", "leftright", "off"],
+    invertTapAxis: ["none", "horizontal", "vertical", "both"],
+    zoomMode: ["screen", "width", "height", "original"],
+    pageLayout: ["single", "double", "auto"],
+  };
+  const nums: Record<string, [number, number]> = {
+    shelfColumns: [0, 8], readerImageWidth: [30, 100], pageGap: [0, 64],
+    preloadPages: [0, 20], autoScrollSpeed: [5, 500],
+    readerBrightness: [30, 200], readerContrast: [30, 200],
+  };
+  const bools = [
+    "homeCarousel", "shelfShowProgress", "doublePage", "tapToTurn",
+    "keepScreenOn", "volumeKeyTurn", "showPageNumber", "immersiveMode",
+    "invertTapZones", "longPressSave", "autoScroll", "trimBorders",
+    "autoNextChapter", "skipReadChapters", "showProgressBar", "doubleTapZoom",
+    "pageTurnAnimation", "reverseDoublePage", "disableZoom",
+    "splitWidePages", "rotateWidePages", "readerGrayscale", "readerEyeCare",
+    "readerInvert",
+  ];
+  for (const [k, allowed] of Object.entries(enums)) {
+    if (typeof src[k] === "string" && allowed.includes(src[k] as string)) out[k] = src[k];
+  }
+  for (const [k, [min, max]] of Object.entries(nums)) {
+    if (typeof src[k] === "number" && Number.isFinite(src[k])) {
+      out[k] = Math.min(max, Math.max(min, src[k] as number));
+    }
+  }
+  for (const k of bools) if (typeof src[k] === "boolean") out[k] = src[k];
+  if (typeof src.accent === "string") out.accent = src.accent;
+  if (typeof src.homeSourceId === "string") out.homeSourceId = src.homeSourceId;
+  return out as Partial<AppSettings>;
+}
 
 export const settings = reactive<AppSettings>({
   theme: "light",
@@ -425,7 +471,7 @@ export function replaceLocalData(data: {
     store.categories = data.categories;
     save(CATEGORIES_KEY, store.categories);
   }
-  Object.assign(settings, data.settings);
+  Object.assign(settings, sanitizeSettings(data.settings));
   save(SHELF_KEY, store.shelf);
   save(PROGRESS_KEY, store.progress);
   save(SETTINGS_KEY, settings);

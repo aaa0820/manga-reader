@@ -4,7 +4,7 @@
  * 注意备份里含源的 cookies 等本地数据，只应自己保管，不要外传。
  */
 import { replaceLocalData, settings, store, type AppSettings } from "./store";
-import { bumpSources } from "./sources";
+import { bumpSources, pinnedSourceIds, replacePinnedSources } from "./sources";
 import {
   loadStoredSources,
   replaceStoredSources,
@@ -32,6 +32,7 @@ export interface BackupFile {
   sourceRepos?: string[];
   currentSourceRepo?: string;
   lastSourceUrl?: string;
+  pinnedSources?: string[];
 }
 
 export function buildBackup(): BackupFile {
@@ -54,6 +55,7 @@ export function buildBackup(): BackupFile {
     categories: store.categories,
     downloads: { ...downloads },
     updateSnapshot,
+    pinnedSources: [...pinnedSourceIds()],
     ...exportSourceRepoBackup(),
   };
 }
@@ -106,6 +108,10 @@ export function parseBackup(text: string): BackupFile {
     ) {
       throw new Error("备份格式不正确：阅读进度字段缺失。");
     }
+    // 历史页依赖的展示字段缺省补齐，避免排序/时间显示 NaN
+    p.chapterTitle = isStr(p.chapterTitle) ? p.chapterTitle : "";
+    p.updatedAt = isNum(p.updatedAt) ? p.updatedAt : 0;
+    p.pageIndex = Math.max(0, Math.floor(p.pageIndex));
   }
   if (!isObj(raw.settings)) throw new Error("备份格式不正确：settings 不是对象。");
   if (!Array.isArray(raw.sources)) throw new Error("备份格式不正确：sources 不是数组。");
@@ -131,8 +137,22 @@ export function parseBackup(text: string): BackupFile {
       c.createdAt = isNum(c.createdAt) ? c.createdAt : Date.now();
     }
   }
-  if (raw.downloads !== undefined && !isObj(raw.downloads)) {
-    throw new Error("备份格式不正确：downloads 不是对象。");
+  if (raw.downloads !== undefined) {
+    if (!isObj(raw.downloads)) {
+      throw new Error("备份格式不正确：downloads 不是对象。");
+    }
+    // 逐条校验下载记录，坏记录直接丢弃（设置页读 pages.length 会崩）
+    for (const [k, rec] of Object.entries(raw.downloads)) {
+      const ok = isObj(rec) && isStr(rec.sourceId) && isStr(rec.mangaId) &&
+        isStr(rec.chapterId) && Array.isArray(rec.pages) &&
+        rec.pages.every((pg) => isObj(pg) && isStr(pg.url));
+      if (!ok) delete raw.downloads[k];
+      else {
+        rec.mangaTitle = isStr(rec.mangaTitle) ? rec.mangaTitle : "";
+        rec.chapterTitle = isStr(rec.chapterTitle) ? rec.chapterTitle : "";
+        rec.downloadedAt = isNum(rec.downloadedAt) ? rec.downloadedAt : 0;
+      }
+    }
   }
   if (raw.sourceRepos !== undefined) {
     if (!Array.isArray(raw.sourceRepos) || raw.sourceRepos.some((u) => !isStr(u))) {
@@ -145,6 +165,12 @@ export function parseBackup(text: string): BackupFile {
   if (raw.lastSourceUrl !== undefined && !isStr(raw.lastSourceUrl)) {
     throw new Error("备份格式不正确：lastSourceUrl 不是字符串。");
   }
+  if (raw.pinnedSources !== undefined) {
+    if (!Array.isArray(raw.pinnedSources)) {
+      throw new Error("备份格式不正确：pinnedSources 不是数组。");
+    }
+    raw.pinnedSources = raw.pinnedSources.filter(isStr);
+  }
   return raw as unknown as BackupFile;
 }
 
@@ -154,10 +180,11 @@ export function applyBackup(backup: BackupFile) {
     shelf: backup.shelf,
     progress: backup.progress,
     settings: backup.settings,
-    categories: backup.categories ?? [],
+    categories: backup.categories, // 旧备份无分类时保留本机现有分类
   });
   replaceDownloads(backup.downloads ?? {});
   replaceStoredSources(backup.sources);
+  if (backup.pinnedSources) replacePinnedSources(backup.pinnedSources);
   // 旧备份没有源库地址时保留本机现有的，不清空
   if (backup.sourceRepos !== undefined) {
     applySourceRepoBackup({
