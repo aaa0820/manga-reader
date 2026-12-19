@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** 阅读设置面板：设置页与阅读器内共用，改动即时持久化并生效。 */
 import { settings, updateSettings } from "../store";
+import Icon from "./Icon.vue";
 
 const GAP_OPTIONS = [0, 4, 8, 16];
 const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
@@ -8,8 +9,12 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
 
 <template>
   <div class="reader-settings">
-    <div class="settings-row">
-      <span>默认阅读模式</span>
+    <div class="set-row">
+      <span class="set-icon"><Icon name="scroll" :size="20" /></span>
+      <span class="set-main">
+        <span class="set-title">默认阅读模式</span>
+        <small>打开章节时的翻页方式</small>
+      </span>
       <div class="segmented">
         <button :class="{ active: settings.readerMode === 'scroll' }"
           @click="updateSettings({ readerMode: 'scroll' })">上下滚动</button>
@@ -18,8 +23,12 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
       </div>
     </div>
 
-    <div class="settings-row">
-      <span>翻页方向</span>
+    <div class="set-row">
+      <span class="set-icon"><Icon name="swap" :size="20" /></span>
+      <span class="set-main">
+        <span class="set-title">翻页方向</span>
+        <small>右→左更接近日漫习惯</small>
+      </span>
       <div class="segmented">
         <button :class="{ active: settings.pageDirection === 'ltr' }"
           @click="updateSettings({ pageDirection: 'ltr' })">左→右</button>
@@ -28,8 +37,12 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
       </div>
     </div>
 
-    <div class="settings-row">
-      <span>点击区域翻页</span>
+    <div class="set-row">
+      <span class="set-icon"><Icon name="play" :size="20" /></span>
+      <span class="set-main">
+        <span class="set-title">点击区域翻页</span>
+        <small>点屏幕左右两侧翻页</small>
+      </span>
       <button class="switch" :class="{ on: settings.tapToTurn }" role="switch"
         :aria-checked="settings.tapToTurn" aria-label="点击区域翻页"
         @click="updateSettings({ tapToTurn: !settings.tapToTurn })">
@@ -37,8 +50,12 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
       </button>
     </div>
 
-    <div class="settings-row">
-      <span>页间间距</span>
+    <div class="set-row">
+      <span class="set-icon"><Icon name="layers" :size="20" /></span>
+      <span class="set-main">
+        <span class="set-title">页间间距</span>
+        <small>上下滚动时图片之间的空隙</small>
+      </span>
       <div class="segmented">
         <button v-for="g in GAP_OPTIONS" :key="g"
           :class="{ active: settings.pageGap === g }"
@@ -46,8 +63,12 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
       </div>
     </div>
 
-    <div class="settings-row">
-      <span>图片预加载</span>
+    <div class="set-row">
+      <span class="set-icon"><Icon name="refresh" :size="20" /></span>
+      <span class="set-main">
+        <span class="set-title">图片预加载</span>
+        <small>提前加载后面的页数</small>
+      </span>
       <div class="segmented">
         <button v-for="n in PRELOAD_OPTIONS" :key="n"
           :class="{ active: settings.preloadPages === n }"
@@ -55,8 +76,12 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
       </div>
     </div>
 
-    <div class="settings-row">
-      <span>保持屏幕常亮</span>
+    <div class="set-row">
+      <span class="set-icon"><Icon name="sun" :size="20" /></span>
+      <span class="set-main">
+        <span class="set-title">保持屏幕常亮</span>
+        <small>阅读时不自动息屏</small>
+      </span>
       <button class="switch" :class="{ on: settings.keepScreenOn }" role="switch"
         :aria-checked="settings.keepScreenOn" aria-label="保持屏幕常亮"
         @click="updateSettings({ keepScreenOn: !settings.keepScreenOn })">
@@ -64,8 +89,12 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
       </button>
     </div>
 
-    <div class="settings-row">
-      <span>音量键翻页</span>
+    <div class="set-row">
+      <span class="set-icon"><Icon name="chevronUp" :size="20" /></span>
+      <span class="set-main">
+        <span class="set-title">音量键翻页</span>
+        <small>音量 + / − 上下翻页</small>
+      </span>
       <button class="switch" :class="{ on: settings.volumeKeyTurn }" role="switch"
         :aria-checked="settings.volumeKeyTurn" aria-label="音量键翻页"
         @click="updateSettings({ volumeKeyTurn: !settings.volumeKeyTurn })">
