@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { resolveImageUrl } from "../platform";
 
 /**
@@ -8,30 +8,66 @@ import { resolveImageUrl } from "../platform";
  * 直连图床失败（防盗链/网络策略）；浏览器预览环境原样直连。
  * 缓存图加载失败时回退一次原 URL，再失败就隐藏图片，
  * 让外层占位图标露出来——绝不把 alt 标题文字渲染成裂图字。
+ *
+ * 懒解析：默认等图片接近视口（IntersectionObserver，提前 300px）
+ * 才走缓存通道下载。否则首页/书架一屏几十张封面会同时发起
+ * cache_image，屏外封面也全量下载，滚动和首屏都被拖慢。
+ * 轮播/详情大图传 loading="eager" 立即解析。
  */
-const props = defineProps<{
-  src?: string;
-  /** 仅作无障碍标签，永不渲染为 alt 文字（裂图时 alt 会铺满封面位） */
-  alt?: string;
-  headers?: Record<string, string>;
-}>();
+const props = withDefaults(
+  defineProps<{
+    src?: string;
+    /** 仅作无障碍标签，永不渲染为 alt 文字（裂图时 alt 会铺满封面位） */
+    alt?: string;
+    headers?: Record<string, string>;
+    loading?: "lazy" | "eager";
+  }>(),
+  { loading: "lazy" },
+);
 
 const displaySrc = ref<string | undefined>(undefined);
 const failed = ref(false);
+const imgEl = ref<HTMLImageElement | null>(null);
 let token = 0;
+let visible = props.loading === "eager";
+let observer: IntersectionObserver | null = null;
 
-watch(
-  () => props.src,
-  async (src) => {
-    const mine = ++token;
-    displaySrc.value = undefined;
-    failed.value = false;
-    if (!src) return;
-    const resolved = await resolveImageUrl(src, props.headers);
-    if (mine === token) displaySrc.value = resolved;
-  },
-  { immediate: true },
-);
+async function resolve(src: string | undefined) {
+  const mine = ++token;
+  displaySrc.value = undefined;
+  failed.value = false;
+  if (!src || !visible) return;
+  const resolved = await resolveImageUrl(src, props.headers);
+  if (mine === token) displaySrc.value = resolved;
+}
+
+watch(() => props.src, (src) => void resolve(src), { immediate: true });
+
+onMounted(() => {
+  if (visible || !imgEl.value || typeof IntersectionObserver === "undefined") {
+    if (!visible) {
+      visible = true;
+      void resolve(props.src);
+    }
+    return;
+  }
+  observer = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        visible = true;
+        observer?.disconnect();
+        observer = null;
+        void resolve(props.src);
+      }
+    },
+    { rootMargin: "300px 0px" },
+  );
+  observer.observe(imgEl.value);
+});
+onBeforeUnmount(() => {
+  token++;
+  observer?.disconnect();
+});
 
 function onError() {
   if (props.src && displaySrc.value !== props.src) {
@@ -44,10 +80,14 @@ function onError() {
 
 <template>
   <img
-    v-if="displaySrc && !failed"
+    ref="imgEl"
     :src="displaySrc"
     alt=""
     :aria-label="alt || undefined"
+    :loading="loading"
+    decoding="async"
+    draggable="false"
+    :style="failed || !displaySrc ? { visibility: 'hidden' } : undefined"
     @error="onError"
   />
 </template>

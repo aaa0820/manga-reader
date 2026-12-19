@@ -1,8 +1,9 @@
 <script setup lang="ts">
 /** 内联 SVG 图标（描边风格，类似 Material Symbols），不用 emoji 当图标。 */
-const props = withDefaults(defineProps<{ name: string; size?: number }>(), {
-  size: 24,
-});
+const props = withDefaults(
+  defineProps<{ name: string; size?: number; filled?: boolean }>(),
+  { size: 24, filled: false },
+);
 
 const PATHS: Record<string, string[]> = {
   book: [
@@ -46,6 +47,46 @@ const PATHS: Record<string, string[]> = {
     "M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z",
   ],
   moon: ["M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"],
+  palette: [
+    "M12 21a9 9 0 1 1 9-9c0 2.5-2 3.5-4 3.5h-2.2a2.3 2.3 0 0 0-1.7 3.8c.4.5.2 1.7-.9 1.7z",
+    "M7.5 10.5h.01M12 7.5h.01M16.5 10.5h.01",
+  ],
+  cloud: ["M7 18a4.5 4.5 0 1 1 .6-8.95A5.5 5.5 0 0 1 18.3 11 3.8 3.8 0 0 1 17.5 18z"],
+  download: ["M12 3v12", "M7 11l5 5 5-5", "M4 21h16"],
+  upload: ["M12 15V3", "M7 7l5-5 5 5", "M4 21h16"],
+  database: [
+    "M12 8c4.4 0 8-1.3 8-3s-3.6-3-8-3-8 1.3-8 3 3.6 3 8 3z",
+    "M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5",
+    "M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3",
+  ],
+  bell: [
+    "M18 16v-5a6 6 0 1 0-12 0v5l-1.5 3h15z",
+    "M10 21a2.2 2.2 0 0 0 4 0",
+  ],
+  image: [
+    "M4 5h16v14H4z",
+    "M4 16l5-5 3 3 3-3 5 5",
+    "M9 9.5h.01",
+  ],
+  bookmark: ["M6 3h12v18l-6-4.5L6 21z"],
+  globe: [
+    "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
+    "M3 12h18",
+    "M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18",
+  ],
+  crop: [
+    "M6 2v14a2 2 0 0 0 2 2h14",
+    "M18 22V8a2 2 0 0 0-2-2H2",
+  ],
+  bookOpen: [
+    "M12 6c-2-1.6-4.8-2.2-8-2v14c3.2-.2 6 .4 8 2 2-1.6 4.8-2.2 8-2V4c-3.2-.2-6 .4-8 2z",
+    "M12 6v14",
+  ],
+  skipPrev: ["M6 5v14", "M19 5.5v13L9.5 12z"],
+  skipNext: ["M18 5v14", "M5 5.5v13L14.5 12z"],
+  toc: ["M9 6h11M9 12h11M9 18h11", "M4.5 6h.01M4.5 12h.01M4.5 18h.01"],
+  moreVertical: ["M12 5h.01M12 12h.01M12 19h.01"],
+  moreHorizontal: ["M5 12h.01M12 12h.01M19 12h.01"],
   sun: [
     "M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10z",
     "M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
@@ -58,7 +99,7 @@ const PATHS: Record<string, string[]> = {
     :width="props.size"
     :height="props.size"
     viewBox="0 0 24 24"
-    fill="none"
+    :fill="props.filled ? 'currentColor' : 'none'"
     stroke="currentColor"
     stroke-width="1.8"
     stroke-linecap="round"

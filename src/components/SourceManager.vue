@@ -10,7 +10,7 @@ import {
 } from "../sources/venera";
 
 /** 源管理：按 URL 添加单个 .js 源 / 加载源配置库逐个添加 / 启用停用删除 / 编辑源设置。 */
-const storedList = ref<StoredSource[]>(loadStoredSources());
+const storedList = ref<StoredSource[]>([...loadStoredSources()]);
 const addUrl = ref("");
 const repoUrl = ref("");
 const repoEntries = ref<RepoEntry[]>([]);
@@ -22,11 +22,11 @@ const expandedKey = ref<string | null>(null);
 const expandedSettings = ref<{ def: SourceSettingDef; value: unknown }[]>([]);
 
 function refresh() {
-  storedList.value = loadStoredSources();
+  storedList.value = [...loadStoredSources()];
   bumpSources();
 }
 async function addByUrl(url: string) {
-  if (!url.trim()) return;
+  if (!url.trim()) { msg.value = "先粘贴源 .js 文件的 URL"; return; }
   busy.value = true; msg.value = "";
   try {
     const added = await addSourceFromUrl(url.trim());
@@ -38,7 +38,7 @@ async function addByUrl(url: string) {
   } finally { busy.value = false; }
 }
 async function loadRepo() {
-  if (!repoUrl.value.trim()) return;
+  if (!repoUrl.value.trim()) { msg.value = "先粘贴源配置库 index.json 的 URL"; return; }
   busy.value = true; msg.value = "";
   try {
     const r = await fetchRepoIndex(repoUrl.value.trim());
