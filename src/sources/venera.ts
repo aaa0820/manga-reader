@@ -58,6 +58,49 @@ function persist(stored: StoredSource) {
 export function removeStoredSource(key: string) {
   saveStoredSources(loadStoredSources().filter((s) => s.key !== key));
   instances.delete(key);
+  instanceStored.delete(key);
+}
+
+/** 源设置项定义（Venera settings 结构） */
+export interface SourceSettingDef {
+  key: string;
+  title: string;
+  type: "select" | "input" | "switch" | "callback" | string;
+  options?: { value: string; text: string }[];
+  default?: unknown;
+  buttonText?: string;
+  validator?: string | null;
+  callback?: () => unknown;
+}
+
+/** 把源的 settings 定义快照下来（init 可能改写 this.settings，如拷贝漫画
+ *  refreshAppApi 把 settings.base_url 覆盖成字符串域名，快照保住默认值）。 */
+function snapshotSettingDefs(raw: AnyObj): Record<string, SourceSettingDef> {
+  const out: Record<string, SourceSettingDef> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (v != null && typeof v === "object") {
+      const d = v as AnyObj;
+      out[k] = {
+        key: k,
+        title: String(d.title ?? k),
+        type: String(d.type ?? "input"),
+        options: Array.isArray(d.options)
+          ? d.options.map((o: AnyObj) =>
+              o != null && typeof o === "object"
+                ? { value: String(o.value ?? ""), text: String(o.text ?? o.value ?? "") }
+                : { value: String(o), text: String(o) })
+          : undefined,
+        default: d.default ?? d.defaultValue,
+        buttonText: d.buttonText != null ? String(d.buttonText) : undefined,
+        validator: d.validator ?? null,
+        callback: typeof d.callback === "function" ? d.callback : undefined,
+      };
+    } else if (v != null) {
+      out[k] = { key: k, title: k, type: "input", default: v };
+    }
+  }
+  return out;
 }
 
 export function setStoredSourceEnabled(key: string, enabled: boolean) {
@@ -263,10 +306,22 @@ function instantiate(stored: StoredSource): AnyObj {
   if (!m) throw new Error("源文件里找不到 `class X extends ComicSource`，不是 Venera 格式的源");
   const base = class ComicSource {
     name = ""; key = ""; version = ""; minAppVersion = ""; url = "";
+    /** instantiate 在 init() 前写入的 settings 定义快照 */
+    _settingDefs: Record<string, SourceSettingDef> = {};
     loadSetting(k: string) {
-      if (k in stored.settings) return stored.settings[k];
-      const def = (this as AnyObj).settings?.[k]?.default;
-      return def ?? null;
+      // 1) 用户在设置里改过的值优先（null 视为没设过）
+      if (k in stored.settings && stored.settings[k] != null) return stored.settings[k];
+      // 2) 源当前 settings：条目可能是定义对象，也可能被源自己改写成
+      //    原始值（拷贝漫画 refreshAppApi 把 settings.base_url 设为域名
+      //    字符串），原始值就是源给的当前值，直接用
+      try {
+        const cur = (this as AnyObj).settings?.[k];
+        if (cur != null && typeof cur !== "object") return cur;
+        const def = cur?.default ?? cur?.defaultValue;
+        if (def != null) return def;
+      } catch { /* settings getter 异常时走快照 */ }
+      // 3) init 前的定义快照默认值
+      return this._settingDefs[k]?.default ?? null;
     }
     loadData(k: string) { return stored.data[k] ?? null; }
     saveData(k: string, v: unknown) { stored.data[k] = v; persist(stored); }
@@ -306,15 +361,68 @@ function instantiate(stored: StoredSource): AnyObj {
   const factory = new Function(...names, `"use strict";\n${stored.code}\nreturn ${m[1]};`);
   const Cls = factory(...names.map((n) => host[n]));
   const inst = new Cls();
+  // init 前快照 settings 定义：init 可能改写 this.settings（如拷贝漫画
+  // refreshAppApi 覆盖 settings.base_url），快照保住默认值与 UI 定义
+  try { inst._settingDefs = snapshotSettingDefs(inst.settings); } catch { inst._settingDefs = {}; }
   if (typeof inst.init === "function") inst.init();
   return inst;
 }
 
 const instances = new Map<string, AnyObj>();
+/** 已实例化源闭包里引用的 stored 对象，改设置时同步更新它 */
+const instanceStored = new Map<string, StoredSource>();
 function instance(stored: StoredSource): AnyObj {
   let inst = instances.get(stored.key);
-  if (!inst) { inst = instantiate(stored); instances.set(stored.key, inst); }
+  if (!inst) {
+    inst = instantiate(stored);
+    instances.set(stored.key, inst);
+    instanceStored.set(stored.key, stored);
+  }
   return inst;
+}
+
+/** 读源的设置定义 + 当前值（设置页编辑 UI 用），含 zh_CN 翻译 */
+export function getSourceSettings(stored: StoredSource):
+  { def: SourceSettingDef; value: unknown }[] {
+  const inst = instance(stored);
+  let current: Record<string, SourceSettingDef> = {};
+  try { current = snapshotSettingDefs(inst.settings); } catch { /* 用快照 */ }
+  const defs: Record<string, SourceSettingDef> = { ...(inst._settingDefs ?? {}) };
+  for (const [k, d] of Object.entries(current)) {
+    // 当前条目被源改写成原始值时 snapshot 会变成 input 型，保留原定义，
+    // 只把原始值作为默认值展示
+    defs[k] = defs[k] && d.type === "input" && defs[k].type !== "input"
+      ? { ...defs[k], default: d.default }
+      : { ...defs[k], ...d };
+  }
+  const tr: Record<string, string> = inst.translation?.zh_CN ?? {};
+  const t = (s?: string) => (s != null && tr[s]) || s;
+  return Object.values(defs).map((def) => ({
+    def: {
+      ...def,
+      title: t(def.title) ?? def.title,
+      buttonText: t(def.buttonText),
+      options: def.options?.map((o) => ({ value: o.value, text: t(o.text) ?? o.text })),
+    },
+    value: inst.loadSetting(def.key),
+  }));
+}
+
+/** 保存用户改的源设置值，loadSetting 优先读它 */
+export function setSourceSetting(sourceKey: string, settingKey: string, value: unknown) {
+  const list = loadStoredSources();
+  const s = list.find((x) => x.key === sourceKey);
+  if (!s) return;
+  s.settings = { ...s.settings, [settingKey]: value };
+  saveStoredSources(list);
+  const live = instanceStored.get(sourceKey);
+  if (live && live !== s) live.settings = { ...live.settings, [settingKey]: value };
+}
+
+/** 执行源设置里的 callback 型按钮（如刷新域名/清除设备信息） */
+export async function runSourceSettingCallback(stored: StoredSource, settingKey: string) {
+  const item = getSourceSettings(stored).find((x) => x.def.key === settingKey);
+  if (typeof item?.def.callback === "function") await item.def.callback();
 }
 
 /** 解析源代码拿元信息（添加源时校验用），不持久化 */
