@@ -119,6 +119,12 @@ async fn http_get(
         .await
         .map_err(|e| format!("请求失败 {url}: {e}"))?;
     let status = resp.status().as_u16();
+    // 响应头一并返回：前端靠 content-type 判断是不是拦截页 HTML
+    let resp_headers: HashMap<String, String> = resp
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_string())))
+        .collect();
     let bytes = resp
         .bytes()
         .await
@@ -126,7 +132,7 @@ async fn http_get(
     Ok(HttpResponse {
         status,
         body: String::from_utf8_lossy(&bytes).into_owned(),
-        headers: HashMap::new(),
+        headers: resp_headers,
     })
 }
 
