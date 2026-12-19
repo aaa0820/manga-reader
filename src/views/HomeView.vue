@@ -181,16 +181,16 @@ onMounted(loadFirst);
     <div class="home-topbar">
       <div class="home-top-capsule">
         <button class="home-source-btn" aria-label="切换漫画源" @click="showPicker = true">
-          <span class="home-source-icon"><Icon name="grid" :size="20" /></span>
+          <span class="home-source-icon"><Icon name="grid" :size="17" /></span>
           <span class="home-source-name">{{ current.name }}</span>
-          <Icon name="chevronDown" :size="16" class="home-source-chev" />
+          <Icon name="chevronDown" :size="14" class="home-source-chev" />
         </button>
         <span class="home-top-divider" aria-hidden="true"></span>
         <button class="home-top-icon-btn" aria-label="快捷入口" @click="showQuick = true">
-          <Icon name="sparkles" :size="22" />
+          <Icon name="sparkles" :size="19" />
         </button>
         <button class="home-top-icon-btn" aria-label="搜索" @click="emit('search', current.id, '')">
-          <Icon name="search" :size="24" />
+          <Icon name="search" :size="20" />
         </button>
       </div>
     </div>
