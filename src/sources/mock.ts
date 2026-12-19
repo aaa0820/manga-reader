@@ -60,6 +60,15 @@ export const mockSource: MangaSource = {
   name: "本地演示",
   description: "虚构作品与占位页，无网络也能跑通全流程",
 
+  explore: [
+    {
+      title: "推荐",
+      async load() {
+        return { items: CATALOG.map(toSummary), hasMore: false };
+      },
+    },
+  ],
+
   async search(keyword) {
     const kw = keyword.trim();
     return CATALOG.filter((m) => !kw || m.title.includes(kw) || m.author.includes(kw)).map(toSummary);

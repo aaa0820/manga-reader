@@ -66,27 +66,47 @@ function toSummary(manga: MangaEntity): MangaSummary {
 const RATING_PARAMS =
   "contentRating[]=safe&contentRating[]=suggestive";
 
+async function listManga(order: string, page: number, keyword = "") {
+  const limit = 24;
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String((page - 1) * limit),
+  });
+  if (keyword.trim()) params.set("title", keyword.trim());
+  const url =
+    `${API}/manga?${params}&${order}&${RATING_PARAMS}` +
+    `&includes[]=cover_art&includes[]=author&hasAvailableChapters=true`;
+  const data = await httpGetJson<{ data: MangaEntity[]; total: number }>(url);
+  return { items: data.data.map(toSummary), total: data.total, limit };
+}
+
 export const mangadexSource: MangaSource = {
   id: "mangadex",
   name: "MangaDex（演示）",
   description: "MangaDex 官方公开 API，免登录演示源",
 
+  explore: [
+    {
+      title: "热门",
+      async load(page) {
+        const r = await listManga("order[followedCount]=desc", page);
+        return { items: r.items, maxPage: Math.ceil(r.total / r.limit) };
+      },
+    },
+    {
+      title: "最近更新",
+      async load(page) {
+        const r = await listManga("order[latestUploadedChapter]=desc", page);
+        return { items: r.items, maxPage: Math.ceil(r.total / r.limit) };
+      },
+    },
+  ],
+
   async search(keyword, page = 1) {
-    const limit = 24;
-    const offset = (page - 1) * limit;
-    const params = new URLSearchParams({
-      limit: String(limit),
-      offset: String(offset),
-    });
-    if (keyword.trim()) params.set("title", keyword.trim());
     const order = keyword.trim()
       ? "order[relevance]=desc"
       : "order[followedCount]=desc";
-    const url =
-      `${API}/manga?${params}&${order}&${RATING_PARAMS}` +
-      `&includes[]=cover_art&includes[]=author&hasAvailableChapters=true`;
-    const data = await httpGetJson<{ data: MangaEntity[] }>(url);
-    return data.data.map(toSummary);
+    return (await listManga(order, page, keyword)).items;
   },
 
   async detail(mangaId) {
