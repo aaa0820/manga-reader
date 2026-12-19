@@ -4,6 +4,7 @@ import { listSources } from "../sources";
 import { settings, setHomeSource } from "../store";
 import type { MangaSummary } from "../types";
 import MangaCard from "../components/MangaCard.vue";
+import HomeCarousel from "../components/HomeCarousel.vue";
 import Icon from "../components/Icon.vue";
 import { registerBackHandler } from "../back";
 
@@ -47,6 +48,14 @@ watch(showPicker, (open) => {
 });
 onBeforeUnmount(() => unregisterPicker?.());
 let loadSeq = 0;
+
+/** 轮播取当前分区前几本：普通列表取 items，分组型取第一个分组 */
+const carouselItems = computed(() =>
+  items.value.length ? items.value : (parts.value[0]?.items ?? []),
+);
+const carouselKey = computed(
+  () => `${current.value.id}:${sectionIdx.value}:${categoryIdx.value}`,
+);
 
 async function loadFirst() {
   const sec = section.value;
@@ -177,6 +186,8 @@ onMounted(loadFirst);
       >{{ c }}</button>
     </div>
 
+    <div v-if="loading" class="carousel-skeleton" aria-hidden="true"></div>
+
     <div v-if="loading" class="manga-grid" aria-label="加载中">
       <div v-for="i in 9" :key="i" class="skeleton">
         <div class="cover" style="position: relative; aspect-ratio: 3 / 4.2; border-radius: 14px"></div>
@@ -199,6 +210,11 @@ onMounted(loadFirst);
     </div>
 
     <template v-else>
+      <HomeCarousel
+        :items="carouselItems"
+        :reset-key="carouselKey"
+        @open="(sid, mid) => emit('open', sid, mid)"
+      />
       <template v-if="parts.length">
         <section v-for="(part, pi) in parts" :key="pi" class="home-part">
           <h2 v-if="part.title" class="part-title">{{ part.title }}</h2>
