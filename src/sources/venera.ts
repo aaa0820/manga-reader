@@ -51,7 +51,20 @@ export function loadStoredSources(): StoredSource[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     const list = raw ? (JSON.parse(raw) as StoredSource[]) : [];
-    storedCache = Array.isArray(list) ? list : [];
+    // 规范化：手改/旧数据缺字段时补默认值，避免适配层因 undefined 崩掉
+    storedCache = (Array.isArray(list) ? list : [])
+      .filter((s) => s && typeof s.key === "string" && typeof s.code === "string")
+      .map((s) => ({
+        ...s,
+        name: typeof s.name === "string" && s.name ? s.name : s.key,
+        version: typeof s.version === "string" ? s.version : "",
+        url: typeof s.url === "string" ? s.url : "",
+        enabled: s.enabled !== false,
+        addedAt: typeof s.addedAt === "number" ? s.addedAt : 0,
+        settings: s.settings && typeof s.settings === "object" ? s.settings : {},
+        data: s.data && typeof s.data === "object" ? s.data : {},
+        cookies: s.cookies && typeof s.cookies === "object" ? s.cookies : {},
+      }));
   } catch {
     storedCache = [];
   }
@@ -60,7 +73,11 @@ export function loadStoredSources(): StoredSource[] {
 
 function saveStoredSources(list: StoredSource[]) {
   storedCache = list;
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    throw new Error("保存漫画源失败：本地存储空间不足，请删掉不用的源或清理缓存后重试");
+  }
 }
 
 function persist(stored: StoredSource) {
@@ -76,12 +93,16 @@ export function replaceStoredSources(list: StoredSource[]) {
   saveStoredSources(list);
   instances.clear();
   instanceStored.clear();
+  adaptedCache = null;
+  adaptedSignature = "";
 }
 
 export function removeStoredSource(key: string) {
   saveStoredSources(loadStoredSources().filter((s) => s.key !== key));
   instances.delete(key);
   instanceStored.delete(key);
+  adaptedCache = null;
+  adaptedSignature = "";
 }
 
 /** 源设置项定义（Venera settings 结构） */
@@ -178,7 +199,14 @@ const toBuffer = (b: Uint8Array): ArrayBuffer =>
 const Convert = {
   encodeUtf8: (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer,
   decodeUtf8: (b: ArrayBuffer) => new TextDecoder().decode(b),
-  encodeBase64: (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))),
+  encodeBase64: (b: ArrayBuffer) => {
+    const bytes = new Uint8Array(b);
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(s);
+  },
   decodeBase64: (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer as ArrayBuffer,
   md5: (b: ArrayBuffer) => toBuffer(hashBytes("md5", new Uint8Array(b))),
   sha1: (b: ArrayBuffer) => toBuffer(hashBytes("sha1", new Uint8Array(b))),
@@ -543,6 +571,7 @@ export function parseSourceMeta(code: string, url: string): StoredSource {
 }
 
 export async function addSourceFromUrl(url: string, description?: string): Promise<StoredSource> {
+  if (!/^https?:\/\//i.test(url.trim())) throw new Error("源地址需以 http:// 或 https:// 开头");
   const { status, body } = await httpGet(url);
   if (status < 200 || status >= 300) throw new Error(`下载源失败（HTTP ${status}）：${url}`);
   const stored = parseSourceMeta(body, url);
@@ -555,6 +584,9 @@ export async function addSourceFromUrl(url: string, description?: string): Promi
   }
   persist(stored);
   instances.delete(stored.key);
+  instanceStored.delete(stored.key);
+  adaptedCache = null;
+  adaptedSignature = "";
   return stored;
 }
 
@@ -568,10 +600,17 @@ export function repoEntryUrl(indexUrl: string, e: RepoEntry): string {
 }
 
 export async function fetchRepoIndex(indexUrl: string): Promise<{ entries: RepoEntry[]; resolve: (e: RepoEntry) => string }> {
+  if (!/^https?:\/\//i.test(indexUrl.trim())) throw new Error("源库地址需以 http:// 或 https:// 开头");
   const { status, body } = await httpGet(indexUrl);
   if (status < 200 || status >= 300) throw new Error(`下载源库索引失败（HTTP ${status}）`);
-  const entries = JSON.parse(body) as RepoEntry[];
-  if (!Array.isArray(entries)) throw new Error("源库索引不是 JSON 数组");
+  let parsed: unknown;
+  try { parsed = JSON.parse(body); } catch { throw new Error("源库索引不是有效的 JSON"); }
+  if (!Array.isArray(parsed)) throw new Error("源库索引不是 JSON 数组");
+  const entries = parsed.filter(
+    (e): e is RepoEntry =>
+      !!e && typeof e === "object" && typeof (e as RepoEntry).name === "string" &&
+      !!((e as RepoEntry).url || (e as RepoEntry).fileName || (e as RepoEntry).filename),
+  );
   return {
     entries,
     resolve: (e) => repoEntryUrl(indexUrl, e),
@@ -589,12 +628,40 @@ function toSummary(sourceId: string, c: AnyObj): MangaSummary {
   };
 }
 
-function defaultOptions(optionList: AnyObj[] | undefined): (string | null)[] {
-  return (optionList ?? []).map((o) => {
-    if (o?.default != null) return o.default;
-    const first = o?.options?.[0];
-    return typeof first === "string" ? first.split("-")[0] : null;
-  });
+/**
+ * categoryComics/search 的默认选项值。
+ * Venera 语义：optionList 每项可用 showWhen/notShowWhen 限定只对某些
+ * 分类生效，load(category, param, options, page) 收到的 options 只包含
+ * 对当前分类生效的项（按原顺序）。再漫画就是例子：前 4 项 showWhen=
+ * 全部分类名、第 5 项 showWhen=日/周/月/总排行，排行榜 load 里直接把
+ * options 拼进 rank_type（单元素数组 toString 为 "0"）。若把全部 5 项
+ * 都传过去，rank_type=1,0,0,0,0 服务端回 errno=1/data=null，源内
+ * data.map 直接抛 "Cannot read properties of null (reading 'map')"。
+ * 拷贝漫画排行同理（options[0]/[1] 是 showWhen=["排行"] 的两项）。
+ * 选项值以 * 开头表示默认选中（如 "*popular-热度倒序"），要剥掉 *。
+ * category 为空（普通搜索）时不过滤。
+ */
+function defaultOptions(
+  optionList: AnyObj[] | undefined,
+  category?: string,
+): (string | null)[] {
+  return (optionList ?? [])
+    .filter((o) => {
+      if (category == null) return true;
+      const show = o?.showWhen;
+      // 个别源把 notShowWhen 写成 notshowWhen（再漫画第 5 项），一并认
+      const not = o?.notShowWhen ?? o?.notshowWhen;
+      if (Array.isArray(show) && show.length && !show.includes(category)) return false;
+      if (Array.isArray(not) && not.includes(category)) return false;
+      return true;
+    })
+    .map((o) => {
+      if (o?.default != null) return o.default;
+      const opts = (Array.isArray(o?.options) ? o.options : [])
+        .filter((x: AnyObj) => typeof x === "string") as string[];
+      const pick = opts.find((x) => x.startsWith("*")) ?? opts[0];
+      return pick ? pick.replace(/^\*/, "").split("-")[0] : null;
+    });
 }
 
 /**
@@ -676,6 +743,13 @@ async function loadOr403Hint<T>(fn: () => Promise<T>): Promise<T> {
     return await fn();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
+    // 源内部对空数据 .map/.length 之类裸崩（服务端回 data:null 时常见：
+    // 参数不被接受、需登录、地区限制），英文报错对用户无意义，补一句人话
+    if (/Cannot read properties of (null|undefined)/.test(msg)) {
+      throw new Error(
+        `源返回了空数据（${msg}）。可能是该分类/排行需要登录、参数已被站点改版，` +
+        `或当前网络地区被限制；可换个分类、关 VPN/换地区，或更新源后重试`);
+    }
     if (/\b403\b/.test(msg) && !/地区|区域/.test(msg)) {
       throw new Error(
         `${msg}。403 多为站点按 IP 地区封锁或反爬：可关 VPN/换网络地区重试，` +
@@ -733,9 +807,9 @@ function buildExplore(stored: StoredSource, id: string): ExploreSection[] {
       async load(page, category = 0) {
         const c = flatCats[category] ?? flatCats[0];
         const r = c.itemType === "search"
-          ? await inst.search.load(c.name, defaultOptions(inst.search.optionList), page)
+          ? await inst.search.load(c.name, defaultOptions(inst.search.optionList, c.name), page)
           : await inst.categoryComics.load(c.name, c.param,
-              defaultOptions(inst.categoryComics?.optionList), page);
+              defaultOptions(inst.categoryComics?.optionList, c.name), page);
         return normalizeExploreResult(id, r, "category", page);
       },
     });
@@ -817,15 +891,19 @@ function orderChapters(entries: [string, string][]): [string, string][] {
 
 export function adaptSource(stored: StoredSource): MangaSource {
   const id = `venera:${stored.key}`;
-  let infoCache: { mangaId: string; promise: Promise<AnyObj> } | null = null;
+  // 短 TTL 缓存：详情+章节并发去重，但「刷新详情」过一会儿要能拿到新章节，
+  // 旧实现永久缓存，刷新按钮点了等于没点。
+  let infoCache: { mangaId: string; promise: Promise<AnyObj>; at: number } | null = null;
   const loadInfo = (mangaId: string): Promise<AnyObj> => {
-    if (infoCache?.mangaId === mangaId) return infoCache.promise;
+    if (infoCache?.mangaId === mangaId && Date.now() - infoCache.at < 20000) {
+      return infoCache.promise;
+    }
     const inst = instance(stored);
     if (typeof inst.comic?.loadInfo !== "function") {
       return Promise.reject(new Error(`源「${stored.name}」没有实现 comic.loadInfo`));
     }
     const promise = Promise.resolve(inst.comic.loadInfo(mangaId));
-    infoCache = { mangaId, promise };
+    infoCache = { mangaId, promise, at: Date.now() };
     promise.catch(() => { if (infoCache?.promise === promise) infoCache = null; });
     return promise;
   };
@@ -872,8 +950,13 @@ export function adaptSource(stored: StoredSource): MangaSource {
     async detail(mangaId) {
       const d = await loadInfo(mangaId);
       const tags: string[] = [];
-      if (d.tags instanceof Map) for (const v of d.tags.values()) tags.push(...(v as string[]));
-      else if (d.tags && typeof d.tags === "object") for (const v of Object.values(d.tags)) if (Array.isArray(v)) tags.push(...v);
+      const pushTags = (v: unknown) => {
+        if (Array.isArray(v)) tags.push(...v.map(String));
+        else if (typeof v === "string" && v) tags.push(v);
+      };
+      if (d.tags instanceof Map) for (const v of d.tags.values()) pushTags(v);
+      else if (Array.isArray(d.tags)) pushTags(d.tags);
+      else if (d.tags && typeof d.tags === "object") for (const v of Object.values(d.tags)) pushTags(v);
       const detail: MangaDetail = {
         id: mangaId, sourceId: id, title: String(d.title ?? ""),
         coverUrl: d.cover || undefined,
@@ -903,7 +986,9 @@ export function adaptSource(stored: StoredSource): MangaSource {
       const inst = instance(stored);
       if (typeof inst.comic?.loadEp !== "function") throw new Error(`源「${stored.name}」没有实现 comic.loadEp`);
       const r = await inst.comic.loadEp(mangaId ?? "", chapterId || null);
-      const images: string[] = r?.images ?? [];
+      const images: string[] = (Array.isArray(r?.images) ? r.images : [])
+        .map((x: AnyObj) => (typeof x === "string" ? x : x?.url))
+        .filter((x: unknown): x is string => typeof x === "string" && !!x);
       let headers: Record<string, string> | undefined;
       if (typeof inst.comic.onImageLoad === "function" && images.length) {
         try {
@@ -925,7 +1010,14 @@ export function customSources(): MangaSource[] {
   // 只在启用集合/名称/版本变化时重建；saveData/cookie 落盘不失效，
   // 否则源请求中途写 cookie 就会把 loadInfo 缓存冲掉。
   const enabled = loadStoredSources().filter((s) => s.enabled);
-  const signature = enabled.map((s) => `${s.key}@${s.version}:${s.name}`).join("|");
+  const codeTag = (code: string) => {
+    let h = 0;
+    for (let i = 0; i < code.length; i += 97) h = (h * 31 + code.charCodeAt(i)) | 0;
+    return `${code.length}:${h}`;
+  };
+  const signature = enabled
+    .map((s) => `${s.key}@${s.version}:${s.name}:${codeTag(s.code)}`)
+    .join("|");
   if (!adaptedCache || signature !== adaptedSignature) {
     adaptedSignature = signature;
     adaptedCache = enabled.map(adaptSource);
