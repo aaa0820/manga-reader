@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { getSource } from "../sources";
-import { getProgress, isOnShelf, patchProgress, toggleShelf } from "../store";
+import {
+  getProgress, isOnShelf, patchProgress, shelfItem, store,
+  toggleItemCategory, toggleShelf,
+} from "../store";
+import {
+  downloadChapter, downloadKey, downloading, isDownloaded, removeDownload,
+} from "../downloads";
 import type { Chapter, MangaDetail } from "../types";
 import CachedImage from "../components/CachedImage.vue";
 import Icon from "../components/Icon.vue";
@@ -31,11 +37,14 @@ const progressIdx = computed(() =>
     ? chapters.value.findIndex((c) => c.id === progress.value!.chapterId)
     : -1,
 );
+const chapterIndexById = computed(
+  () => new Map(chapters.value.map((c, i) => [c.id, i])),
+);
 function chapterState(c: Chapter): "read" | "current" | "unread" {
   if (progressIdx.value < 0) return "unread";
-  const idx = chapters.value.findIndex((x) => x.id === c.id);
+  const idx = chapterIndexById.value.get(c.id) ?? -1;
   if (idx === progressIdx.value) return "current";
-  return idx < progressIdx.value ? "read" : "unread";
+  return idx >= 0 && idx < progressIdx.value ? "read" : "unread";
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -114,6 +123,40 @@ function continueReading() {
     emit("read", target, chapters.value, detail.value.title, detail.value.coverUrl);
 }
 
+const itemCategories = computed(
+  () => shelfItem(props.sourceId, props.mangaId)?.categoryIds ?? [],
+);
+
+/* ---------- 章节离线下载 ---------- */
+const downloadToast = ref("");
+let downloadToastTimer: ReturnType<typeof setTimeout> | undefined;
+function showDownloadToast(msg: string) {
+  downloadToast.value = msg;
+  clearTimeout(downloadToastTimer);
+  downloadToastTimer = setTimeout(() => (downloadToast.value = ""), 2600);
+}
+async function onDownload(c: Chapter) {
+  if (!detail.value) return;
+  if (isDownloaded(props.sourceId, props.mangaId, c.id)) {
+    removeDownload(downloadKey(props.sourceId, props.mangaId, c.id));
+    showDownloadToast("已删除这一话的下载记录");
+    return;
+  }
+  try {
+    const rec = await downloadChapter({
+      sourceId: props.sourceId,
+      mangaId: props.mangaId,
+      mangaTitle: detail.value.title,
+      coverUrl: detail.value.coverUrl,
+      chapter: c,
+      chapterTitle: chapterLabel(c),
+    });
+    showDownloadToast(`已下载 ${rec.pages.length} 页，可离线阅读`);
+  } catch (e) {
+    showDownloadToast(e instanceof Error ? e.message : String(e));
+  }
+}
+
 onMounted(load);
 </script>
 
@@ -149,7 +192,7 @@ onMounted(load);
         <div class="detail-head">
           <div class="cover">
             <span class="cover-placeholder"><Icon name="book" :size="40" /></span>
-            <CachedImage v-if="detail.coverUrl" :src="detail.coverUrl" :alt="detail.title" />
+            <CachedImage v-if="detail.coverUrl" :src="detail.coverUrl" :alt="detail.title" loading="eager" />
           </div>
           <div class="detail-info">
             <h1>{{ detail.title }}</h1>
@@ -177,6 +220,15 @@ onMounted(load);
             <Icon name="heart" :size="21" />
             <span>{{ onShelf ? "已在书架" : "加入书架" }}</span>
           </button>
+        </div>
+
+        <div v-if="onShelf && store.categories.length" class="detail-categories">
+          <span class="detail-categories-label">分类</span>
+          <button
+            v-for="c in store.categories" :key="c.id"
+            class="chip" :class="{ active: itemCategories.includes(c.id) }"
+            @click="toggleItemCategory(props.sourceId, props.mangaId, c.id)"
+          >{{ c.name }}</button>
         </div>
 
         <div v-if="detail.description" class="desc-block">
@@ -227,6 +279,18 @@ onMounted(load);
                 {{ chapterSub(c) }}
               </span>
             </span>
+            <span
+              class="ch-download"
+              :class="{ done: isDownloaded(props.sourceId, props.mangaId, c.id) }"
+              role="button"
+              :aria-label="isDownloaded(props.sourceId, props.mangaId, c.id) ? '已下载，点按删除' : '下载这一话'"
+              @click.stop="onDownload(c)"
+            >
+              <span v-if="downloading[downloadKey(props.sourceId, props.mangaId, c.id)]" class="ch-download-progress">
+                {{ downloading[downloadKey(props.sourceId, props.mangaId, c.id)] }}
+              </span>
+              <Icon v-else :name="isDownloaded(props.sourceId, props.mangaId, c.id) ? 'check' : 'download'" :size="19" />
+            </span>
             <span v-if="chapterState(c) === 'current'" class="ch-dot" aria-label="读到这里"></span>
             <span v-else-if="chapterState(c) === 'read'" class="ch-state">
               <Icon name="check" :size="18" />
@@ -235,5 +299,6 @@ onMounted(load);
         </div>
       </div>
     </template>
+    <div v-if="downloadToast" class="app-toast">{{ downloadToast }}</div>
   </div>
 </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { deleteProgress, store } from "../store";
 import { getSource } from "../sources";
 import type { Chapter } from "../types";
@@ -170,6 +170,10 @@ function onDelete(item: Item) {
   nextTick(updateFlow);
 }
 watch(activeIdx, () => (confirmDelete.value = false));
+onBeforeUnmount(() => {
+  cancelAnimationFrame(raf);
+  clearTimeout(confirmTimer);
+});
 </script>
 
 <template>
@@ -190,7 +194,7 @@ watch(activeIdx, () => (confirmDelete.value = false));
       icon="history"
       title="还没有阅读记录"
       desc="读过的漫画会出现在这里，方便接着上次的进度继续看"
-      action-label="去首页看漫画"
+      action-label="去搜索漫画"
       @action="emit('goSearch')"
     />
 

@@ -22,16 +22,21 @@ const results = ref<MangaSummary[]>([]);
 const loading = ref(false);
 const error = ref("");
 
+let searchSeq = 0;
 async function runSearch() {
+  const seq = ++searchSeq;
   loading.value = true;
   error.value = "";
   try {
-    results.value = await getSource(sourceId.value).search(keyword.value);
+    const r = await getSource(sourceId.value).search(keyword.value);
+    if (seq !== searchSeq) return; // 已切源/重搜，旧结果不覆盖
+    results.value = r;
   } catch (e) {
+    if (seq !== searchSeq) return;
     results.value = [];
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
-    loading.value = false;
+    if (seq === searchSeq) loading.value = false;
   }
 }
 

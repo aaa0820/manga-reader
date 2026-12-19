@@ -76,6 +76,7 @@ const carouselKey = computed(
 /** 有足够封面可轮播（或正在加载分区）时用全幅大图布局，否则回退顶部栏+源名 */
 const heroMode = computed(
   () =>
+    settings.homeCarousel &&
     sections.value.length > 0 &&
     (loading.value ||
       carouselItems.value.filter((m) => m.coverUrl).slice(0, 5).length >= 2),
