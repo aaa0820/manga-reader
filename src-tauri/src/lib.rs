@@ -198,8 +198,26 @@ fn cache_file_path(app: &AppHandle, url: &str) -> Result<PathBuf, String> {
     Ok(dir.join(name))
 }
 
+/// 按文件头魔数判断是不是真图片。有些站点（如 MangaDex 对浏览器 UA）
+/// 会 302 跳到挑战页并返回 200 HTML，不校验就会把 HTML 当图片缓存，
+/// 之后永远命中坏文件、封面全裂。
+fn looks_like_image(b: &[u8]) -> bool {
+    const SIGS: &[&[u8]] = &[
+        &[0xFF, 0xD8, 0xFF],             // JPEG
+        &[0x89, b'P', b'N', b'G'],       // PNG
+        b"GIF8",                         // GIF
+        b"BM",                           // BMP
+    ];
+    if SIGS.iter().any(|sig| b.starts_with(sig)) {
+        return true;
+    }
+    // WebP: RIFF....WEBP；AVIF: ....ftypavif/avis
+    (b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP")
+        || (b.len() >= 12 && &b[4..8] == b"ftyp" && (&b[8..12] == b"avif" || &b[8..12] == b"avis"))
+}
+
 /// 把图片缓存到本地，返回本地文件绝对路径（前端 convertFileSrc 显示）。
-/// 已缓存则直接返回，不重复下载。
+/// 已缓存且是真图片则直接返回；缓存是坏文件（挑战页 HTML 等）则删掉重抓。
 #[tauri::command]
 async fn cache_image(
     app: AppHandle,
@@ -209,7 +227,13 @@ async fn cache_image(
     let headers = parse_headers(&headers);
     let path = cache_file_path(&app, &url)?;
     if path.exists() {
-        return Ok(path.to_string_lossy().into_owned());
+        let head_ok = std::fs::read(&path)
+            .map(|b| looks_like_image(&b))
+            .unwrap_or(false);
+        if head_ok {
+            return Ok(path.to_string_lossy().into_owned());
+        }
+        let _ = std::fs::remove_file(&path);
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败: {e}"))?;
@@ -227,6 +251,11 @@ async fn cache_image(
         .bytes()
         .await
         .map_err(|e| format!("读取图片失败 {url}: {e}"))?;
+    if !looks_like_image(&bytes) {
+        return Err(format!(
+            "下载图片失败 {url}: 返回的不是图片（可能是站点拦截页）"
+        ));
+    }
 
     // 先写临时文件再改名，避免中断留下半截文件被当成缓存命中
     let tmp = path.with_extension("part");
