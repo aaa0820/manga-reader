@@ -130,6 +130,28 @@ export async function httpGetJson<T>(
 /** 同一 URL 的并发请求合并，避免列表页多图重复下载 */
 const inflight = new Map<string, Promise<string>>();
 
+const APP_UA =
+  "MangaReader/0.1.0 (open-source manga reader; +https://github.com/aaa0820/manga-reader)";
+
+/**
+ * MangaDex 图片域名（uploads 封面、at-home 章节图）会把浏览器样式
+ * UA 当机器人拦截：302 跳挑战页。Rust 默认桌面 Chrome UA 和 WebView
+ * 直连都会中招，封面全裂。调用方没自设 UA 时，给这些域名补应用 UA。
+ * 在通道层做，书架/历史里存的旧封面 URL 也能救回来。
+ */
+function withImageUa(url: string, h: Record<string, string>): Record<string, string> {
+  if (Object.keys(h).some((k) => k.toLowerCase() === "user-agent")) return h;
+  try {
+    const host = new URL(url).hostname;
+    if (host === "mangadex.org" || host.endsWith(".mangadex.org") || host.endsWith(".mangadex.network")) {
+      return { ...h, "User-Agent": APP_UA };
+    }
+  } catch {
+    /* URL 不合法时原样交给 Rust 报错 */
+  }
+  return h;
+}
+
 export function resolveImageUrl(
   url: string,
   headers: Record<string, unknown> = {},
@@ -139,7 +161,7 @@ export function resolveImageUrl(
   if (existing) return existing;
   const task = (async () => {
     try {
-      const h = await normalizeHeaders(headers);
+      const h = withImageUa(url, await normalizeHeaders(headers));
       const localPath = await invoke<string>("cache_image", { url, headers: h });
       const { convertFileSrc } = await import("@tauri-apps/api/core");
       return convertFileSrc(localPath);
