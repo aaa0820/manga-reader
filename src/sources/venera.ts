@@ -27,6 +27,8 @@ export interface StoredSource {
   url: string;
   code: string;
   enabled: boolean;
+  /** 成人源标记：源声明（isAdult/nsfw 等）或用户在源管理手动标记 */
+  adult?: boolean;
   addedAt: number;
   settings: Record<string, unknown>;
   data: Record<string, unknown>;
@@ -153,6 +155,18 @@ export function setStoredSourceEnabled(key: string, enabled: boolean) {
   if (s) {
     s.enabled = enabled;
     saveStoredSources(list);
+  }
+}
+
+/** 手动标记/取消成人源（NSFW 安全模式据此模糊或隐藏该源内容） */
+export function setStoredSourceAdult(key: string, adult: boolean) {
+  const list = loadStoredSources();
+  const s = list.find((x) => x.key === key);
+  if (s) {
+    s.adult = adult; // false 也存：用户取消过标记，更新源时不自动加回
+    saveStoredSources(list);
+    adaptedCache = null;
+    adaptedSignature = "";
   }
 }
 
@@ -567,6 +581,11 @@ export function parseSourceMeta(code: string, url: string): StoredSource {
     stored.description = inst.description.trim();
   }
   if (inst.url) stored.url = String(inst.url);
+  // 源声明成人内容（不同源写法不一，认常见字段）
+  if (
+    inst.isAdult === true || inst.adult === true || inst.nsfw === true ||
+    /^(adult|nsfw|r-?18|18\+)$/i.test(String(inst.contentRating ?? ""))
+  ) stored.adult = true;
   return stored;
 }
 
@@ -580,6 +599,8 @@ export async function addSourceFromUrl(url: string, description?: string): Promi
   if (existing) { // 更新：保留设置/数据/cookie
     stored.settings = existing.settings; stored.data = existing.data;
     stored.cookies = existing.cookies; stored.enabled = existing.enabled;
+    // 成人标记以用户手动设置为准，更新源不覆盖（用户取消过就不自动加回）
+    if (existing.adult !== undefined) stored.adult = existing.adult;
     if (!stored.description) stored.description = existing.description;
   }
   persist(stored);
@@ -620,11 +641,16 @@ export async function fetchRepoIndex(indexUrl: string): Promise<{ entries: RepoE
 /* ---------- 适配到 MangaSource ---------- */
 
 function toSummary(sourceId: string, c: AnyObj): MangaSummary {
+  const tags = Array.isArray(c.tags)
+    ? c.tags.map(String).filter(Boolean)
+    : undefined;
   return {
     id: String(c.id), sourceId, title: String(c.title ?? ""),
     coverUrl: c.cover || undefined,
     author: c.subtitle ?? c.subTitle ?? undefined,
-    status: Array.isArray(c.tags) && c.tags.length ? c.tags.join(" · ") : undefined,
+    status: tags?.length ? tags.join(" · ") : undefined,
+    tags: tags?.length ? tags : undefined,
+    adult: c.adult === true || c.isAdult === true || c.nsfw === true || undefined,
   };
 }
 
@@ -911,6 +937,7 @@ export function adaptSource(stored: StoredSource): MangaSource {
   return {
     id,
     name: stored.name,
+    get adult() { return stored.adult; },
     get explore() {
       // 延迟实例化：仅在首页/源选择器需要时才执行源代码
       if (!exploreCache) {

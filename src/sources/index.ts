@@ -1,6 +1,7 @@
 import { ref } from "vue";
 import type { MangaSource } from "../types";
 import { customSources } from "./venera";
+import { LOCAL_SOURCE_ID, localSource } from "../local";
 
 /**
  * 漫画源注册表：软件本身不带任何源与漫画内容，
@@ -71,6 +72,9 @@ export function listSources(): MangaSource[] {
 }
 
 export function getSource(id: string): MangaSource {
+  // 本地漫画伪源：不进 listSources（首页/搜索/源管理不出现），
+  // 但详情/阅读器/历史/书架按 sourceId 取源时能拿到它
+  if (id === LOCAL_SOURCE_ID) return localSource;
   const source = listSources().find((s) => s.id === id);
   if (!source) throw new Error(`未知的漫画源：${id}（可能已被删除或停用）`);
   return source;
