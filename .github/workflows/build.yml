@@ -62,6 +62,9 @@ jobs:
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           CI: true
+          # 应用内更新检查靠这两个比新旧（见 src/appUpdate.ts）
+          VITE_APP_BUILD_ID: ${{ github.run_id }}
+          VITE_APP_COMMIT: ${{ github.sha }}
 
       - name: Locate APK
         run: find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk"
@@ -101,6 +104,9 @@ jobs:
 
       - name: Build Windows app
         run: npx tauri build
+        env:
+          VITE_APP_BUILD_ID: ${{ github.run_id }}
+          VITE_APP_COMMIT: ${{ github.sha }}
 
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
