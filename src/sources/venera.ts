@@ -21,6 +21,8 @@ export interface StoredSource {
   key: string;
   name: string;
   version: string;
+  /** 源简介（源本身声明或源库索引提供时才有；没有就不显示，不造假） */
+  description?: string;
   /** 源文件 URL（更新地址） */
   url: string;
   code: string;
@@ -533,18 +535,23 @@ export function parseSourceMeta(code: string, url: string): StoredSource {
   stored.key = String(inst.key);
   stored.name = String(inst.name);
   stored.version = String(inst.version ?? "");
+  if (typeof inst.description === "string" && inst.description.trim()) {
+    stored.description = inst.description.trim();
+  }
   if (inst.url) stored.url = String(inst.url);
   return stored;
 }
 
-export async function addSourceFromUrl(url: string): Promise<StoredSource> {
+export async function addSourceFromUrl(url: string, description?: string): Promise<StoredSource> {
   const { status, body } = await httpGet(url);
   if (status < 200 || status >= 300) throw new Error(`下载源失败（HTTP ${status}）：${url}`);
   const stored = parseSourceMeta(body, url);
+  if (!stored.description && description?.trim()) stored.description = description.trim();
   const existing = loadStoredSources().find((s) => s.key === stored.key);
   if (existing) { // 更新：保留设置/数据/cookie
     stored.settings = existing.settings; stored.data = existing.data;
     stored.cookies = existing.cookies; stored.enabled = existing.enabled;
+    if (!stored.description) stored.description = existing.description;
   }
   persist(stored);
   instances.delete(stored.key);
@@ -553,15 +560,21 @@ export async function addSourceFromUrl(url: string): Promise<StoredSource> {
 
 export interface RepoEntry { name: string; key?: string; version?: string; description?: string; fileName?: string; filename?: string; url?: string }
 
+/** 源库条目对应的源 .js 完整 URL（条目自带 url 优先，否则按索引地址拼接文件名）。 */
+export function repoEntryUrl(indexUrl: string, e: RepoEntry): string {
+  if (e.url) return e.url;
+  const base = indexUrl.slice(0, indexUrl.lastIndexOf("/") + 1);
+  return base + (e.fileName ?? e.filename ?? "");
+}
+
 export async function fetchRepoIndex(indexUrl: string): Promise<{ entries: RepoEntry[]; resolve: (e: RepoEntry) => string }> {
   const { status, body } = await httpGet(indexUrl);
   if (status < 200 || status >= 300) throw new Error(`下载源库索引失败（HTTP ${status}）`);
   const entries = JSON.parse(body) as RepoEntry[];
   if (!Array.isArray(entries)) throw new Error("源库索引不是 JSON 数组");
-  const base = indexUrl.slice(0, indexUrl.lastIndexOf("/") + 1);
   return {
     entries,
-    resolve: (e) => e.url ?? base + (e.fileName ?? e.filename ?? ""),
+    resolve: (e) => repoEntryUrl(indexUrl, e),
   };
 }
 

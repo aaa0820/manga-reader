@@ -163,6 +163,8 @@ export const mangadexSource: MangaSource = {
             translatedLanguage: string;
             pages: number;
             externalUrl: string | null;
+            publishAt?: string | null;
+            readableAt?: string | null;
           };
           relationships: Relationship[];
         }[];
@@ -180,6 +182,7 @@ export const mangadexSource: MangaSource = {
           language: c.attributes.translatedLanguage,
           pageCount: c.attributes.pages,
           group: group?.attributes?.name as string | undefined,
+          date: c.attributes.publishAt ?? c.attributes.readableAt ?? undefined,
         });
       }
       offset += data.data.length;
