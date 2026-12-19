@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { listSources } from "../sources";
-import { settings, setHomeSource } from "../store";
+import { ACCENTS, settings, setAccent, setHomeSource, setTheme } from "../store";
 import type { MangaSummary } from "../types";
 import MangaCard from "../components/MangaCard.vue";
 import HomeCarousel from "../components/HomeCarousel.vue";
@@ -12,6 +12,8 @@ const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
   search: [sourceId: string, keyword: string];
   goHistory: [];
+  goShelf: [];
+  goSettings: [];
 }>();
 
 const sources = computed(() => listSources());
@@ -37,15 +39,32 @@ const loading = ref(false);
 const loadingMore = ref(false);
 const error = ref("");
 const showPicker = ref(false);
-// 抽屉打开时，返回键先关抽屉
-let unregisterPicker: (() => void) | undefined;
-watch(showPicker, (open) => {
-  unregisterPicker?.();
-  unregisterPicker = open
-    ? registerBackHandler(() => { showPicker.value = false; return true; })
+const showQuick = ref(false);
+// 底部弹层/快捷面板打开时，返回键先关浮层（后开的先关）
+let unregisterOverlay: (() => void) | undefined;
+watch([showPicker, showQuick], ([picker, quick]) => {
+  unregisterOverlay?.();
+  unregisterOverlay = picker || quick
+    ? registerBackHandler(() => {
+        if (showQuick.value) showQuick.value = false;
+        else showPicker.value = false;
+        return true;
+      })
     : undefined;
 });
-onBeforeUnmount(() => unregisterPicker?.());
+onBeforeUnmount(() => unregisterOverlay?.());
+
+/** 快捷入口：分类跳到第一个带分类的分区，没有就回第一个分区 */
+function goCategories() {
+  showQuick.value = false;
+  const i = sections.value.findIndex((sec) => sec.categories?.length);
+  pickSection(i >= 0 ? i : 0);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+function quickAction(fn: () => void) {
+  showQuick.value = false;
+  fn();
+}
 let loadSeq = 0;
 
 /** 轮播取当前分区前几本：普通列表取 items，分组型取第一个分组 */
@@ -160,11 +179,20 @@ onMounted(loadFirst);
   <div class="page home-page" :class="{ 'home-hero': heroMode }">
     <!-- 顶部浮层：左源名胶囊（点开抽屉换源）+ 右圆形搜索按钮；全幅轮播时浮在大图上 -->
     <div class="home-topbar">
-      <button class="home-source-btn" aria-label="选择首页源" @click="showPicker = true">
-        <span class="home-source-icon"><Icon name="grid" :size="20" /></span>
-        <span class="home-source-name">{{ current.name }}</span>
-        <Icon name="chevronDown" :size="16" class="home-source-chev" />
-      </button>
+      <div class="home-topbar-left">
+        <button class="home-source-btn" aria-label="切换漫画源" @click="showPicker = true">
+          <span class="home-source-icon"><Icon name="grid" :size="20" /></span>
+          <span class="home-source-name">{{ current.name }}</span>
+          <Icon name="chevronDown" :size="16" class="home-source-chev" />
+        </button>
+        <button
+          class="round-btn home-quick-btn"
+          aria-label="快捷入口"
+          @click="showQuick = true"
+        >
+          <Icon name="sparkles" :size="22" />
+        </button>
+      </div>
       <button class="round-btn home-search-btn" aria-label="搜索" @click="emit('search', current.id, '')">
         <Icon name="search" :size="24" />
       </button>
@@ -258,26 +286,124 @@ onMounted(loadFirst);
       </div>
     </template>
 
-    <!-- 首页源选择抽屉 -->
-    <div v-if="showPicker" class="drawer-mask" @click.self="showPicker = false">
-      <aside class="drawer">
-        <h2>首页内容</h2>
-        <p class="drawer-sub">选择首页展示哪个源的推荐、榜单和分类</p>
+    <!-- 切换漫画源：底部弹层 -->
+    <div v-if="showPicker" class="sheet-mask" @click.self="showPicker = false">
+      <section class="source-sheet" role="dialog" aria-label="切换漫画源">
+        <div class="sheet-handle" aria-hidden="true"></div>
+        <div class="sheet-head">
+          <div class="sheet-head-main">
+            <h2>切换漫画源</h2>
+            <p>共 {{ sources.length }} 个</p>
+          </div>
+          <button
+            class="sheet-round-btn"
+            aria-label="漫画源管理"
+            @click="showPicker = false; emit('goSettings')"
+          >
+            <Icon name="settings" :size="20" />
+          </button>
+          <button class="sheet-round-btn" aria-label="关闭" @click="showPicker = false">
+            <Icon name="x" :size="20" />
+          </button>
+        </div>
+        <div class="source-sheet-list">
+          <button
+            v-for="s in sources"
+            :key="s.id"
+            class="source-sheet-item"
+            :class="{ active: s.id === current.id, dim: !s.explore?.length }"
+            @click="pickSource(s.id)"
+          >
+            <span class="source-sheet-icon"><Icon name="book" :size="22" /></span>
+            <span class="source-sheet-main">
+              <span class="source-sheet-name">{{ s.name }}</span>
+              <small v-if="s.explore?.length">{{ s.explore.map((e) => e.title).join(" · ") }}</small>
+              <small v-else>只能搜索 · 点按去搜索</small>
+            </span>
+            <Icon v-if="s.id === current.id" name="check" :size="22" class="source-sheet-check" />
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <!-- 快捷入口：毛玻璃大面板 -->
+    <div v-if="showQuick" class="quick-mask" @click.self="showQuick = false">
+      <section class="quick-panel" role="dialog" aria-label="快捷入口">
+        <div class="quick-head">
+          <span>快捷入口</span>
+          <button class="sheet-round-btn" aria-label="关闭" @click="showQuick = false">
+            <Icon name="x" :size="19" />
+          </button>
+        </div>
+
         <button
-          v-for="s in sources"
-          :key="s.id"
-          class="drawer-item"
-          :class="{ active: s.id === current.id, dim: !s.explore?.length }"
-          @click="pickSource(s.id)"
+          class="quick-source-card"
+          @click="showQuick = false; showPicker = true"
         >
-          <span class="drawer-item-main">
-            <span class="drawer-item-name">{{ s.name }}</span>
-            <small v-if="s.explore?.length">{{ s.explore.map((e) => e.title).join(" · ") }}</small>
-            <small v-else>这个源只能搜索</small>
+          <span class="home-source-icon"><Icon name="grid" :size="20" /></span>
+          <span class="quick-source-main">
+            <span class="quick-source-name">{{ current.name }}</span>
+            <small>
+              {{ sections.length ? `${sections.length} 个分区 · ` : "" }}轻点切换漫画源
+            </small>
           </span>
-          <Icon v-if="s.id === current.id" name="check" :size="20" />
+          <Icon name="chevronRight" :size="20" class="quick-source-chev" />
         </button>
-      </aside>
+
+        <div class="quick-grid">
+          <button class="quick-item" @click="showQuick = false; showPicker = true">
+            <span class="quick-circle"><Icon name="swap" :size="24" /></span>换源
+          </button>
+          <button class="quick-item" @click="goCategories">
+            <span class="quick-circle"><Icon name="grid" :size="24" /></span>全部分类
+          </button>
+          <button class="quick-item" @click="quickAction(() => emit('goHistory'))">
+            <span class="quick-circle"><Icon name="history" :size="24" /></span>历史
+          </button>
+          <button class="quick-item" @click="quickAction(() => emit('goShelf'))">
+            <span class="quick-circle"><Icon name="heart" :size="24" /></span>书架
+          </button>
+          <button class="quick-item" @click="quickAction(() => emit('search', current.id, ''))">
+            <span class="quick-circle"><Icon name="search" :size="24" /></span>搜索
+          </button>
+          <button class="quick-item" @click="quickAction(loadFirst)">
+            <span class="quick-circle"><Icon name="refresh" :size="24" /></span>刷新
+          </button>
+          <button
+            class="quick-item"
+            @click="setTheme(settings.theme === 'light' ? 'dark' : 'light')"
+          >
+            <span class="quick-circle">
+              <Icon :name="settings.theme === 'light' ? 'moon' : 'sun'" :size="24" />
+            </span>{{ settings.theme === "light" ? "深色" : "浅色" }}
+          </button>
+          <button class="quick-item" @click="quickAction(() => emit('goSettings'))">
+            <span class="quick-circle"><Icon name="settings" :size="24" /></span>设置
+          </button>
+        </div>
+
+        <div class="quick-style-label">风格</div>
+        <div class="quick-styles">
+          <button
+            v-for="a in ACCENTS"
+            :key="a.id"
+            class="quick-style"
+            :class="{ active: settings.accent === a.id }"
+            :aria-label="`风格 ${a.name}`"
+            @click="setAccent(a.id)"
+          >
+            <span
+              class="quick-style-dot"
+              :style="{
+                background: `linear-gradient(135deg, var(--surface) 50%, ${
+                  settings.theme === 'dark' ? a.dark.primary : a.light.primary
+                } 50%)`,
+              }"
+            ></span>
+            <span class="quick-style-name">{{ a.name }}</span>
+          </button>
+        </div>
+      </section>
     </div>
   </div>
 </template>

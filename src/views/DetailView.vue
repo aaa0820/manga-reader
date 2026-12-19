@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { getSource } from "../sources";
-import { getProgress, isOnShelf, toggleShelf } from "../store";
+import { getProgress, isOnShelf, patchProgress, toggleShelf } from "../store";
 import type { Chapter, MangaDetail } from "../types";
 import CachedImage from "../components/CachedImage.vue";
 import Icon from "../components/Icon.vue";
@@ -9,7 +9,7 @@ import Icon from "../components/Icon.vue";
 const props = defineProps<{ sourceId: string; mangaId: string }>();
 const emit = defineEmits<{
   back: [];
-  read: [chapter: Chapter, chapters: Chapter[], mangaTitle: string];
+  read: [chapter: Chapter, chapters: Chapter[], mangaTitle: string, coverUrl?: string];
 }>();
 
 const detail = ref<MangaDetail | null>(null);
@@ -78,6 +78,14 @@ async function load() {
     ]);
     detail.value = d;
     chapters.value = ch;
+    // 给旧进度记录补漫画名/封面/总话数，历史页才能完整展示（不改排序）
+    if (getProgress(props.sourceId, props.mangaId)) {
+      patchProgress(props.sourceId, props.mangaId, {
+        mangaTitle: d.title,
+        coverUrl: d.coverUrl,
+        chapterTotal: ch.length || undefined,
+      });
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -102,7 +110,8 @@ function continueReading() {
   const target = p
     ? chapters.value.find((c) => c.id === p.chapterId) ?? chapters.value[0]
     : chapters.value[0];
-  if (target && detail.value) emit("read", target, chapters.value, detail.value.title);
+  if (target && detail.value)
+    emit("read", target, chapters.value, detail.value.title, detail.value.coverUrl);
 }
 
 onMounted(load);
@@ -201,7 +210,7 @@ onMounted(load);
             :key="c.id"
             class="chapter-item"
             :class="chapterState(c)"
-            @click="emit('read', c, chapters, detail.title)"
+            @click="emit('read', c, chapters, detail.title, detail.coverUrl)"
           >
             <span class="ch-main">
               <span class="ch-title" style="display: block">{{ chapterLabel(c) }}</span>

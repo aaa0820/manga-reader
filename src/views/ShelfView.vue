@@ -2,7 +2,7 @@
 import { getProgress, store } from "../store";
 import { getSource } from "../sources";
 import MangaCard from "../components/MangaCard.vue";
-import Icon from "../components/Icon.vue";
+import EmptyState from "../components/EmptyState.vue";
 
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
@@ -25,19 +25,25 @@ function sourceName(id: string): string {
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <h1>书架</h1>
-      <span v-if="store.shelf.length" class="head-sub">{{ store.shelf.length }} 部</span>
+    <div class="page-head-lg">
+      <h1>我的书架</h1>
+      <p>
+        {{
+          store.shelf.length
+            ? `共 ${store.shelf.length} 部 · 在详情页点爱心，喜欢的漫画会出现在这里`
+            : "在详情页点爱心，喜欢的漫画会出现在这里"
+        }}
+      </p>
     </div>
 
-    <div v-if="store.shelf.length === 0" class="empty-state">
-      <div class="empty-icon"><Icon name="book" :size="36" /></div>
-      <div class="empty-title">书架还是空的</div>
-      <p>去首页找一部漫画，在详情页点「加入书架」，就会出现在这里。</p>
-      <button class="btn-primary" @click="emit('goSearch')">
-        <Icon name="compass" :size="19" />去发现漫画
-      </button>
-    </div>
+    <EmptyState
+      v-if="store.shelf.length === 0"
+      icon="heart"
+      title="还没有收藏"
+      desc="在详情页点按爱心，喜欢的漫画会收进这面海报墙"
+      action-label="去发现漫画"
+      @action="emit('goSearch')"
+    />
 
     <div v-else class="manga-grid">
       <MangaCard
