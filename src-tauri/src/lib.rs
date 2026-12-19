@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
@@ -204,17 +204,23 @@ async fn http_get(
 }
 
 /// 通用请求（源插件 Network.post/put/patch/delete 用），body 为文本。
+/// timeout_secs 可选：覆盖客户端默认 30 秒总超时（AI 翻译等慢接口用），
+/// 钳制在 5~300 秒，避免源插件传个天文数字把请求挂死。
 #[tauri::command]
 async fn http_request(
     method: String,
     url: String,
     headers: serde_json::Value,
     body: Option<String>,
+    timeout_secs: Option<u64>,
 ) -> Result<HttpResponse, String> {
     let headers = parse_headers(&headers);
     let m = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
         .map_err(|e| format!("非法请求方法 {method}: {e}"))?;
     let mut req = apply_headers(client().request(m.clone(), &url), &headers)?;
+    if let Some(secs) = timeout_secs {
+        req = req.timeout(Duration::from_secs(secs.clamp(5, 300)));
+    }
     if let Some(b) = body {
         req = req.body(b);
     }
@@ -327,13 +333,24 @@ async fn make_width_variant(
         return Ok(variant.to_string_lossy().into_owned());
     }
     let original = original.to_string();
-    tokio::task::spawn_blocking(move || {
-        let bytes = std::fs::read(&original).map_err(|e| format!("读原图失败: {e}"))?;
+    tokio::task::spawn_blocking(move || resize_image_file(&original, &variant, max_w))
+        .await
+        .map_err(|e| format!("生成降采样变体失败: {e}"))?
+}
+
+/// 同步版降采样：原图宽不超目标返回原图路径，否则生成 .jpg 变体返回其路径。
+/// 在线缓存变体与本地漫画页共用；调用方负责放 blocking 线程。
+fn resize_image_file(original: &str, variant: &PathBuf, max_w: u32) -> Result<String, String> {
+    if variant.exists() {
+        return Ok(variant.to_string_lossy().into_owned());
+    }
+    {
+        let bytes = std::fs::read(original).map_err(|e| format!("读原图失败: {e}"))?;
         // GIF/AVIF 等 image crate 未开解码的格式在这里报错，上层回退原图
         let img = image::load_from_memory(&bytes).map_err(|e| format!("解码失败: {e}"))?;
         let (w, h) = (img.width(), img.height());
         if w <= max_w {
-            return Ok(original);
+            return Ok(original.to_string());
         }
         let new_h = ((h as u64 * max_w as u64) / w as u64).max(1) as u32;
         // Triangle 质量/速度均衡；thumbnail 是盒式采样，线稿易出锯齿
@@ -362,11 +379,9 @@ async fn make_width_variant(
         // 临时文件带目标宽度后缀，与原图 .part 不撞名；改名落盘防半截命中
         let tmp = variant.with_extension(format!("part-{}-{}", std::process::id(), TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::write(&tmp, buf.into_inner()).map_err(|e| format!("写变体失败: {e}"))?;
-        std::fs::rename(&tmp, &variant).map_err(|e| format!("变体落盘失败: {e}"))?;
+        std::fs::rename(&tmp, variant).map_err(|e| format!("变体落盘失败: {e}"))?;
         Ok(variant.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| format!("生成降采样变体失败: {e}"))?
+    }
 }
 
 /// 原图缓存：已缓存且是真图片则直接返回；
@@ -654,10 +669,1339 @@ async fn image_data_url(
     .map_err(|e| format!("读缓存图片失败: {e}"))?
 }
 
+
+/* ---------- 本地漫画导入（CBZ/ZIP / 图片多选 / PDF 渲染页图） ---------- */
+//
+// 前端把文件分块 base64 传进来（大 CBZ 不能整包走 IPC），Rust 落到
+// app_data/local-books/.tmp/<session>/，finish 时解压/归类成一本书：
+//   local-books/<bookId>/manifest.json + pages/c000/p0001.jpg...
+// 前端只存书目摘要，章节/页表每次读 manifest.json。
+// 图片相对路径形如 "<bookId>/pages/c000/p0001.jpg"，前端拼 local:// 前缀，
+// 显示时经 local_image_path 换 asset 路径（asset scope 已放行 local-books）。
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct LocalChapter {
+    id: String,
+    title: String,
+    pages: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct LocalBookManifest {
+    id: String,
+    title: String,
+    /// 系列名（ComicInfo Series / EPUB calibre:series），合集收纳用；旧 manifest 无此字段
+    #[serde(default)]
+    series: Option<String>,
+    /// 卷号（ComicInfo Volume/Number / EPUB calibre:series_index），系列内排序用
+    #[serde(default)]
+    volume: Option<String>,
+    author: Option<String>,
+    description: Option<String>,
+    tags: Vec<String>,
+    cover: String,
+    format: String,
+    chapters: Vec<LocalChapter>,
+    page_count: usize,
+    bytes: u64,
+    added_at: u64,
+}
+
+fn local_root(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("拿不到应用数据目录: {e}"))?
+        .join("local-books"))
+}
+
+fn valid_local_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn new_local_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut hasher = Sha256::new();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(n.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    format!("b{:x}", hasher.finalize())[..17].to_string()
+}
+
+fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    fn val(c: u8) -> Result<u32, String> {
+        match c {
+            b'A'..=b'Z' => Ok((c - b'A') as u32),
+            b'a'..=b'z' => Ok((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Ok((c - b'0' + 52) as u32),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("base64 数据损坏".to_string()),
+        }
+    }
+    let bytes: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.len() % 4 != 0 {
+        return Err("base64 数据损坏".to_string());
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let pad = chunk.iter().filter(|&&c| c == b'=').count();
+        let mut n: u32 = 0;
+        for (i, &c) in chunk.iter().enumerate() {
+            let v = if c == b'=' { 0 } else { val(c)? };
+            n |= v << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// 相对路径安全拼接：只接受普通组件，拒绝 .. / 绝对路径 / 盘符。
+fn safe_join(root: &PathBuf, rel: &str) -> Result<PathBuf, String> {
+    let mut out = root.clone();
+    let mut any = false;
+    for comp in rel.split(['/', '\\']) {
+        if comp.is_empty() || comp == "." {
+            continue;
+        }
+        if comp == ".." || comp.contains(':') {
+            return Err("非法路径".to_string());
+        }
+        out.push(comp);
+        any = true;
+    }
+    if !any {
+        return Err("非法路径".to_string());
+    }
+    Ok(out)
+}
+
+fn session_dir(app: &AppHandle, session: &str) -> Result<PathBuf, String> {
+    if !valid_local_id(session) {
+        return Err("导入会话无效".to_string());
+    }
+    Ok(local_root(app)?.join(".tmp").join(session))
+}
+
+#[tauri::command]
+async fn local_import_begin(app: AppHandle) -> Result<String, String> {
+    let session = new_local_id();
+    let dir = session_dir(&app, &session)?;
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建导入目录失败: {e}"))
+    })
+    .await
+    .map_err(|e| format!("开始导入失败: {e}"))??;
+    Ok(session)
+}
+
+/// 分块追加一个文件（同一 filename 多次调用 = 顺序追加，前端串行传）。
+/// filename 可带子目录（图片文件夹的相对路径），章节分组靠它。
+#[tauri::command]
+async fn local_import_chunk(
+    app: AppHandle,
+    session: String,
+    filename: String,
+    data_base64: String,
+) -> Result<(), String> {
+    let dir = session_dir(&app, &session)?;
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let path = safe_join(&dir, &filename)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        let bytes = base64_decode(&data_base64)?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("写导入文件失败: {e}"))?;
+        f.write_all(&bytes).map_err(|e| format!("写导入文件失败: {e}"))
+    })
+    .await
+    .map_err(|e| format!("导入传输失败: {e}"))?
+}
+
+#[tauri::command]
+async fn local_import_cancel(app: AppHandle, session: String) -> Result<(), String> {
+    let dir = session_dir(&app, &session)?;
+    tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(&dir);
+    })
+    .await
+    .map_err(|e| format!("取消导入失败: {e}"))?;
+    Ok(())
+}
+
+fn is_image_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+}
+
+fn image_ext_of(name: &str) -> String {
+    name.rsplit('.')
+        .next()
+        .unwrap_or("jpg")
+        .to_ascii_lowercase()
+        .replace("jpeg", "jpg")
+}
+
+/// 自然排序比较：数字段按数值比（2 < 10），其余按小写字符串。
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let (mut ai, mut bi) = (a.as_bytes(), b.as_bytes());
+    loop {
+        if ai.is_empty() || bi.is_empty() {
+            return ai.len().cmp(&bi.len());
+        }
+        if ai[0].is_ascii_digit() && bi[0].is_ascii_digit() {
+            let take = |s: &[u8]| {
+                let mut i = 0;
+                while i < s.len() && s[i].is_ascii_digit() {
+                    i += 1;
+                }
+                i
+            };
+            let (an, bn) = (take(ai), take(bi));
+            let av: u64 = std::str::from_utf8(&ai[..an]).unwrap_or("0").parse().unwrap_or(0);
+            let bv: u64 = std::str::from_utf8(&bi[..bn]).unwrap_or("0").parse().unwrap_or(0);
+            match av.cmp(&bv) {
+                std::cmp::Ordering::Equal => {
+                    ai = &ai[an..];
+                    bi = &bi[bn..];
+                    continue;
+                }
+                other => return other,
+            }
+        }
+        match ai[0].cmp(&bi[0]) {
+            std::cmp::Ordering::Equal => {
+                ai = &ai[1..];
+                bi = &bi[1..];
+            }
+            other => return other,
+        }
+    }
+}
+
+/// ComicInfo.xml 里抠标签文本（不引 XML 库，够用）：<Series>..</Series> 等。
+fn comic_info_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = xml[start..].find(&close)? + start;
+    let text = xml[start..end]
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .trim()
+        .to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+/// 一张待落盘的页：来源（压缩包条目下标或临时文件路径）+ 原始相对路径（分组/排序用）
+enum PageSource {
+    ZipEntry(usize),
+    TempFile(PathBuf),
+}
+
+/// 本地书元数据（ComicInfo / EPUB OPF 共用），缺失字段回退文件名。
+#[derive(Default)]
+struct LocalMeta {
+    title: Option<String>,
+    series: Option<String>,
+    volume: Option<String>,
+    author: Option<String>,
+    description: Option<String>,
+    tags: Vec<String>,
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+/// 取 XML 标签的属性值（单/双引号都认），不引 XML 库的够用实现。
+fn xml_attr(tag: &str, name: &str) -> Option<String> {
+    let bytes = tag.as_bytes();
+    let mut i = 0;
+    // 跳过 '<' 与标签名
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+        i += 1;
+    }
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' {
+            break;
+        }
+        let start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let attr = &tag[start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let mut value = None;
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let quote = bytes[i];
+                i += 1;
+                let vstart = i;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+                value = Some(xml_unescape(&tag[vstart..i]));
+                i += 1;
+            }
+        }
+        if attr == name {
+            return value;
+        }
+    }
+    None
+}
+
+/// 收集所有本地名（去掉命名空间前缀）为 `local` 的开标签原文。
+fn xml_open_tags(xml: &str, local: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = xml.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        // 注释 / 处理指令 / 闭标签跳过
+        if xml[i..].starts_with("<!--") {
+            i = xml[i..].find("-->").map(|e| i + e + 3).unwrap_or(bytes.len());
+            continue;
+        }
+        if i + 1 < bytes.len() && (bytes[i + 1] == b'/' || bytes[i + 1] == b'?' || bytes[i + 1] == b'!') {
+            i += 1;
+            continue;
+        }
+        let name_start = i + 1;
+        let mut j = name_start;
+        while j < bytes.len()
+            && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b':' | b'-' | b'_' | b'.'))
+        {
+            j += 1;
+        }
+        let full_name = &xml[name_start..j];
+        let tag_local = full_name.rsplit(':').next().unwrap_or(full_name);
+        // 找标签结尾（引号内的 > 不算）
+        let mut k = j;
+        let mut quote: Option<u8> = None;
+        while k < bytes.len() {
+            match quote {
+                Some(q) if bytes[k] == q => quote = None,
+                Some(_) => {}
+                None if bytes[k] == b'"' || bytes[k] == b'\'' => quote = Some(bytes[k]),
+                None if bytes[k] == b'>' => break,
+                None => {}
+            }
+            k += 1;
+        }
+        if tag_local == local && k < bytes.len() {
+            out.push(xml[i..=k].to_string());
+        }
+        i = if k < bytes.len() { k + 1 } else { bytes.len() };
+    }
+    out
+}
+
+/// 取所有本地名为 `local` 的元素文本（去内嵌标签、解实体），如 dc:title。
+fn xml_tag_texts(xml: &str, local: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = xml.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' || (i + 1 < bytes.len() && bytes[i + 1] == b'/') {
+            i += 1;
+            continue;
+        }
+        let name_start = i + 1;
+        let mut j = name_start;
+        while j < bytes.len()
+            && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b':' | b'-' | b'_' | b'.'))
+        {
+            j += 1;
+        }
+        let full_name = &xml[name_start..j];
+        if full_name.rsplit(':').next().unwrap_or(full_name) != local {
+            i = j.max(i + 1);
+            continue;
+        }
+        let Some(gt) = xml[j..].find('>') else { break };
+        let open_end = j + gt;
+        if xml[..open_end].ends_with('/') {
+            i = open_end + 1;
+            continue; // 自闭合无文本
+        }
+        let close = format!("</{full_name}>");
+        let Some(close_at) = xml[open_end..].find(&close) else { break };
+        let inner = &xml[open_end + 1..open_end + close_at];
+        // 去掉内嵌标签
+        let mut text = String::new();
+        let mut in_tag = false;
+        for c in inner.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        let text = xml_unescape(text.trim());
+        if !text.is_empty() {
+            out.push(text);
+        }
+        i = open_end + close_at + close.len();
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && (bytes[i + 1] as char).is_ascii_hexdigit()
+            && (bytes[i + 2] as char).is_ascii_hexdigit()
+        {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("0");
+            out.push(u8::from_str_radix(hex, 16).unwrap_or(b'%'));
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 把 EPUB 内的相对 href 解析成压缩包内路径（处理 ../、百分号编码、锚点）。
+fn resolve_archive_path(base_dir: &str, href: &str) -> Option<String> {
+    let href = href.split(['#', '?']).next().unwrap_or("");
+    if href.is_empty() || href.contains("://") || href.starts_with("data:") {
+        return None;
+    }
+    let decoded = percent_decode(href).replace('\\', "/");
+    let joined = if let Some(rest) = decoded.strip_prefix('/') {
+        rest.to_string()
+    } else if base_dir.is_empty() {
+        decoded
+    } else {
+        format!("{base_dir}/{decoded}")
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for comp in joined.split('/') {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            c => parts.push(c),
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+fn dir_of(path: &str) -> &str {
+    path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+fn read_zip_text(
+    zip: &mut zip::ZipArchive<std::fs::File>,
+    idx: usize,
+    limit: u64,
+) -> Option<String> {
+    use std::io::Read;
+    let mut entry = zip.by_index(idx).ok()?;
+    let mut buf = Vec::new();
+    entry.by_ref().take(limit).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// 图片型 EPUB：按 OPF spine 页序取图（固定版式漫画每页一个 XHTML 包一张图），
+/// 元数据取 dc:title/creator/description/subject。纯文字 EPUB 明确报错。
+fn parse_epub(
+    zip: &mut zip::ZipArchive<std::fs::File>,
+    names: &HashMap<String, usize>,
+) -> Result<(Vec<(String, PageSource)>, LocalMeta), String> {
+    // DRM/加密：encryption.xml 若涉及图片/页面文件则不支持（字体混淆放行）
+    if let Some(&idx) = names.get("META-INF/encryption.xml") {
+        if let Some(text) = read_zip_text(zip, idx, 1024 * 1024) {
+            let lower = text.to_ascii_lowercase();
+            if [".jpg", ".jpeg", ".png", ".webp", ".gif", ".xhtml", ".html", ".opf"]
+                .iter()
+                .any(|e| lower.contains(e))
+            {
+                return Err("EPUB 带 DRM/加密保护，无法导入".to_string());
+            }
+        }
+    }
+    // container.xml -> OPF 路径，找不到退而找包内第一个 .opf
+    let opf_path = names
+        .get("META-INF/container.xml")
+        .and_then(|&idx| read_zip_text(zip, idx, 1024 * 1024))
+        .and_then(|xml| {
+            xml_open_tags(&xml, "rootfile")
+                .first()
+                .and_then(|tag| xml_attr(tag, "full-path"))
+        })
+        .and_then(|p| resolve_archive_path("", &p))
+        .filter(|p| names.contains_key(p))
+        .or_else(|| {
+            names
+                .keys()
+                .filter(|n| n.to_ascii_lowercase().ends_with(".opf"))
+                .min_by(|a, b| natural_cmp(a, b))
+                .cloned()
+        })
+        .ok_or_else(|| "不是有效的 EPUB（找不到 OPF 清单）".to_string())?;
+    let opf = read_zip_text(zip, names[&opf_path], 8 * 1024 * 1024)
+        .ok_or_else(|| "读 EPUB 清单失败".to_string())?;
+    let opf_dir = dir_of(&opf_path).to_string();
+
+    let calibre_meta = |name: &str| {
+        xml_open_tags(&opf, "meta").into_iter().find_map(|tag| {
+            if xml_attr(&tag, "name").as_deref() == Some(name) {
+                xml_attr(&tag, "content").filter(|v| !v.trim().is_empty())
+            } else {
+                None
+            }
+        })
+    };
+    let meta = LocalMeta {
+        title: xml_tag_texts(&opf, "title").into_iter().next(),
+        series: calibre_meta("calibre:series"),
+        volume: calibre_meta("calibre:series_index"),
+        author: {
+            let creators = xml_tag_texts(&opf, "creator");
+            if creators.is_empty() {
+                None
+            } else {
+                Some(creators.join(", "))
+            }
+        },
+        description: xml_tag_texts(&opf, "description").into_iter().next(),
+        tags: xml_tag_texts(&opf, "subject"),
+    };
+
+    // manifest: id -> (包内路径, media-type, properties)
+    let mut items: HashMap<String, (String, String, String)> = HashMap::new();
+    for tag in xml_open_tags(&opf, "item") {
+        let (Some(id), Some(href)) = (xml_attr(&tag, "id"), xml_attr(&tag, "href")) else {
+            continue;
+        };
+        if let Some(path) = resolve_archive_path(&opf_dir, &href) {
+            items.insert(
+                id,
+                (
+                    path,
+                    xml_attr(&tag, "media-type").unwrap_or_default(),
+                    xml_attr(&tag, "properties").unwrap_or_default(),
+                ),
+            );
+        }
+    }
+    // 封面：properties=cover-image，或 <meta name="cover" content="id"/>
+    let mut cover_path: Option<String> = items
+        .values()
+        .find(|(_, _, props)| props.split_whitespace().any(|p| p == "cover-image"))
+        .map(|(path, _, _)| path.clone());
+    if cover_path.is_none() {
+        for tag in xml_open_tags(&opf, "meta") {
+            if xml_attr(&tag, "name").as_deref() == Some("cover") {
+                if let Some(id) = xml_attr(&tag, "content") {
+                    cover_path = items.get(&id).map(|(path, _, _)| path.clone());
+                }
+            }
+        }
+    }
+
+    // spine 页序取图
+    let mut pages: Vec<(String, PageSource)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut total: u64 = 0;
+    for tag in xml_open_tags(&opf, "itemref") {
+        let Some(idref) = xml_attr(&tag, "idref") else {
+            continue;
+        };
+        let Some((path, media_type, _)) = items.get(&idref).cloned() else {
+            continue;
+        };
+        if media_type.starts_with("image/") || is_image_name(&path) {
+            push_epub_page(zip, names, &mut seen, &mut pages, &mut total, &path)?;
+        } else if media_type.contains("html") || path.to_ascii_lowercase().ends_with(".xhtml") {
+            let Some(&idx) = names.get(&path) else {
+                continue;
+            };
+            let Some(doc) = read_zip_text(zip, idx, 4 * 1024 * 1024) else {
+                continue;
+            };
+            let doc_dir = dir_of(&path).to_string();
+            for local in ["img", "image"] {
+                for tag in xml_open_tags(&doc, local) {
+                    let href = xml_attr(&tag, "src")
+                        .or_else(|| xml_attr(&tag, "xlink:href"))
+                        .or_else(|| xml_attr(&tag, "href"));
+                    if let Some(href) = href {
+                        if let Some(img_path) = resolve_archive_path(&doc_dir, &href) {
+                            push_epub_page(zip, names, &mut seen, &mut pages, &mut total, &img_path)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if pages.is_empty() {
+        // spine 没取到图：退而收包内全部图片自然排序（部分工具生成的图片 EPUB）
+        let mut imgs: Vec<&String> = names
+            .keys()
+            .filter(|n| is_image_name(n))
+            .filter(|n| !n.split('/').any(|c| c.starts_with('.') || c == "__MACOSX"))
+            .collect();
+        imgs.sort_by(|a, b| natural_cmp(a, b));
+        for path in imgs {
+            let path = path.clone();
+            push_epub_page(zip, names, &mut seen, &mut pages, &mut total, &path)?;
+        }
+    }
+    if pages.is_empty() {
+        return Err(
+            "EPUB 里没找到图片页（只支持图片型漫画 EPUB，纯文字 EPUB 不支持）".to_string(),
+        );
+    }
+    // 封面不在页序里时放第一页
+    if let Some(cover) = cover_path {
+        if is_image_name(&cover) && !seen.contains(&cover) {
+            if let Some(&idx) = names.get(&cover) {
+                pages.insert(0, (cover, PageSource::ZipEntry(idx)));
+            }
+        }
+    }
+    Ok((pages, meta))
+}
+
+
+fn push_epub_page(
+    zip: &mut zip::ZipArchive<std::fs::File>,
+    names: &HashMap<String, usize>,
+    seen: &mut std::collections::HashSet<String>,
+    pages: &mut Vec<(String, PageSource)>,
+    total: &mut u64,
+    path: &str,
+) -> Result<(), String> {
+    if !is_image_name(path) || seen.contains(path) {
+        return Ok(());
+    }
+    let Some(&idx) = names.get(path) else {
+        return Ok(());
+    };
+    let size = zip
+        .by_index(idx)
+        .map(|e| e.size())
+        .map_err(|e| format!("读 EPUB 失败: {e}"))?;
+    *total += size;
+    if size > 200 * 1024 * 1024 || *total > 4 * 1024 * 1024 * 1024u64 {
+        return Err("EPUB 解压后过大（上限 4GB）".to_string());
+    }
+    seen.insert(path.to_string());
+    pages.push((path.to_string(), PageSource::ZipEntry(idx)));
+    Ok(())
+}
+
+fn sevenz_friendly_error(e: &sevenz_rust2::Error) -> String {
+    use sevenz_rust2::Error as E;
+    match e {
+        E::PasswordRequired | E::MaybeBadPassword(_) => {
+            "7Z/CB7 有密码/加密保护，无法导入".to_string()
+        }
+        E::UnsupportedCompressionMethod(m) => {
+            format!("7Z/CB7 用了不支持的压缩方式（{m}），请用 7-Zip 以 LZMA2 重新打包")
+        }
+        E::BadSignature(_) => "不是有效的 7Z/CB7 文件".to_string(),
+        other => format!("解压 7Z/CB7 失败: {other:?}"),
+    }
+}
+
+/// 7Z/CB7：顺序解压图片条目到会话临时目录，再走 TempFile 落盘链路
+/// （固实包只能顺序解，正好一次过）。带密码/加密明确报错。
+fn extract_sevenz(
+    archive_path: &PathBuf,
+    extract_dir: &PathBuf,
+) -> Result<(Vec<(String, PageSource)>, Option<String>), String> {
+    let mut reader = sevenz_rust2::ArchiveReader::open(
+        archive_path,
+        sevenz_rust2::Password::empty(),
+    )
+    .map_err(|e| sevenz_friendly_error(&e))?;
+    if reader.archive().files.len() > 20000 {
+        return Err("压缩包内文件过多（>20000）".to_string());
+    }
+    let mut pages: Vec<(String, PageSource)> = Vec::new();
+    let mut comic_info: Option<String> = None;
+    let mut total: u64 = 0;
+    let extract_dir = extract_dir.clone();
+    reader
+        .for_each_entries(|entry, data| {
+            use std::io::Read;
+            if entry.is_directory {
+                return Ok(true);
+            }
+            let name = entry.name.replace('\\', "/");
+            // 路径穿越/盘符条目跳过，隐藏文件与 macOS 垃圾跳过
+            if name.split('/').any(|c| c == ".." || c.starts_with('.') || c == "__MACOSX")
+                || name.contains(':')
+            {
+                return Ok(true);
+            }
+            if name.to_ascii_lowercase().ends_with("comicinfo.xml") {
+                let mut text = String::new();
+                let _ = (&mut *data).take(1024 * 1024).read_to_string(&mut text);
+                comic_info = Some(text);
+                return Ok(true);
+            }
+            if !is_image_name(&name) {
+                return Ok(true);
+            }
+            total += entry.size;
+            if entry.size > 200 * 1024 * 1024 || total > 4 * 1024 * 1024 * 1024u64 {
+                return Err(std::io::Error::other("压缩包解压后过大（上限 4GB）").into());
+            }
+            let dst = safe_join(&extract_dir, &name)
+                .map_err(|e| std::io::Error::other(e))?;
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out = std::fs::File::create(&dst)?;
+            let written = std::io::copy(&mut (&mut *data).take(200 * 1024 * 1024 + 1), &mut out)?;
+            if written > 200 * 1024 * 1024 {
+                return Err(std::io::Error::other("单张图片过大（上限 200MB）").into());
+            }
+            pages.push((name, PageSource::TempFile(dst)));
+            Ok(true)
+        })
+        .map_err(|e| sevenz_friendly_error(&e))?;
+    Ok((pages, comic_info))
+}
+
+fn local_import_finish_inner(
+    app: &AppHandle,
+    session: &str,
+    title: &str,
+    format: &str,
+) -> Result<LocalBookManifest, String> {
+    let dir = session_dir(app, session)?;
+    if !dir.exists() {
+        return Err("导入会话已失效，请重新选择文件".to_string());
+    }
+    // 收集会话里的文件（相对路径用 / 分隔）
+    fn walk(root: &PathBuf, dir: &PathBuf, out: &mut Vec<(String, PathBuf)>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(root, &path, out);
+                } else if let Ok(rel) = path.strip_prefix(root) {
+                    out.push((
+                        rel.to_string_lossy().replace('\\', "/"),
+                        path.clone(),
+                    ));
+                }
+            }
+        }
+    }
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    walk(&dir, &dir, &mut files);
+
+    let book_id = new_local_id();
+    let book_dir = local_root(app)?.join(&book_id);
+    let result = (|| -> Result<LocalBookManifest, String> {
+        let mut pages: Vec<(String, PageSource)> = Vec::new();
+        let mut comic_info: Option<String> = None;
+        let mut archive: Option<zip::ZipArchive<std::fs::File>> = None;
+        let mut meta = LocalMeta::default();
+        // EPUB 按 spine 页序、整本一章，不做自然排序/子目录分章
+        let mut ordered_single_chapter = false;
+
+        let lower_name = if files.len() == 1 {
+            files[0].0.to_ascii_lowercase()
+        } else {
+            String::new()
+        };
+        let single_archive = [".cbz", ".zip", ".epub", ".7z", ".cb7"]
+            .iter()
+            .any(|e| lower_name.ends_with(e));
+        if single_archive && (lower_name.ends_with(".7z") || lower_name.ends_with(".cb7")) {
+            let (extracted, info) =
+                extract_sevenz(&files[0].1, &dir.join(".extracted"))?;
+            pages = extracted;
+            comic_info = info;
+        } else if single_archive {
+            let file = std::fs::File::open(&files[0].1)
+                .map_err(|e| format!("打开压缩包失败: {e}"))?;
+            let mut zip = zip::ZipArchive::new(file).map_err(|e| {
+                if lower_name.ends_with(".epub") {
+                    format!("不是有效的 EPUB 文件: {e}")
+                } else {
+                    format!("不是有效的 CBZ/ZIP 文件: {e}")
+                }
+            })?;
+            if zip.len() > 20000 {
+                return Err("压缩包内文件过多（>20000）".to_string());
+            }
+            if lower_name.ends_with(".epub") {
+                let mut names: HashMap<String, usize> = HashMap::new();
+                for i in 0..zip.len() {
+                    let entry = zip.by_index(i).map_err(|e| format!("读 EPUB 失败: {e}"))?;
+                    if let Some(name) = entry
+                        .enclosed_name()
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    {
+                        names.entry(name).or_insert(i);
+                    }
+                }
+                let (epub_pages, epub_meta) = parse_epub(&mut zip, &names)?;
+                pages = epub_pages;
+                meta = epub_meta;
+                ordered_single_chapter = true;
+            } else {
+                let mut total: u64 = 0;
+                for i in 0..zip.len() {
+                    let entry = zip.by_index(i).map_err(|e| format!("读压缩包失败: {e}"))?;
+                    let Some(name) = entry.enclosed_name().map(|p| p.to_string_lossy().replace('\\', "/")) else {
+                        continue; // 路径穿越条目跳过
+                    };
+                    if name.split('/').any(|c| c.starts_with('.') || c == "__MACOSX") {
+                        continue;
+                    }
+                    if name.to_ascii_lowercase().ends_with("comicinfo.xml") {
+                        drop(entry);
+                        comic_info = read_zip_text(&mut zip, i, 1024 * 1024);
+                        continue;
+                    }
+                    if !is_image_name(&name) {
+                        continue;
+                    }
+                    total += entry.size();
+                    if entry.size() > 200 * 1024 * 1024 || total > 4 * 1024 * 1024 * 1024u64 {
+                        return Err("压缩包解压后过大（上限 4GB）".to_string());
+                    }
+                    pages.push((name, PageSource::ZipEntry(i)));
+                }
+            }
+            archive = Some(zip);
+        } else {
+            for (rel, path) in &files {
+                if rel.split('/').any(|c| c.starts_with('.')) {
+                    continue;
+                }
+                if is_image_name(rel) {
+                    pages.push((rel.clone(), PageSource::TempFile(path.clone())));
+                }
+            }
+        }
+        if pages.is_empty() {
+            return Err(
+                "没找到可读的图片页（支持 CBZ/ZIP/EPUB/7Z/CB7 内的 jpg/png/webp/gif/avif，或直接多选图片）"
+                    .to_string(),
+            );
+        }
+        if !ordered_single_chapter {
+            pages.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+        }
+
+        // 按父目录分组 = 章节（子文件夹各一话，根目录一话）；
+        // EPUB 已按 spine 排好页序，整本归一章不分组
+        let mut groups: Vec<(String, Vec<(String, PageSource)>)> = Vec::new();
+        if ordered_single_chapter {
+            groups.push((String::new(), pages));
+        } else {
+            for page in pages {
+                let parent = page
+                    .0
+                    .rsplit_once('/')
+                    .map(|(p, _)| p.to_string())
+                    .unwrap_or_default();
+                match groups.iter_mut().find(|(g, _)| *g == parent) {
+                    Some((_, list)) => list.push(page),
+                    None => groups.push((parent, vec![page])),
+                }
+            }
+            groups.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+        }
+
+        std::fs::create_dir_all(book_dir.join("pages"))
+            .map_err(|e| format!("创建本地书目录失败: {e}"))?;
+        let mut chapters: Vec<LocalChapter> = Vec::new();
+        let mut bytes_total: u64 = 0;
+        let mut page_count = 0usize;
+        for (ci, (parent, list)) in groups.into_iter().enumerate() {
+            let ch_dir = book_dir.join("pages").join(format!("c{ci:03}"));
+            std::fs::create_dir_all(&ch_dir).map_err(|e| format!("创建章节目录失败: {e}"))?;
+            let mut rel_pages: Vec<String> = Vec::new();
+            for (pi, (name, source)) in list.into_iter().enumerate() {
+                let ext = image_ext_of(&name);
+                let file_name = format!("p{pi:04}.{ext}");
+                let dst = ch_dir.join(&file_name);
+                match source {
+                    PageSource::ZipEntry(idx) => {
+                        let zip = archive.as_mut().expect("archive");
+                        let mut entry =
+                            zip.by_index(idx).map_err(|e| format!("解压失败: {e}"))?;
+                        let mut out = std::fs::File::create(&dst)
+                            .map_err(|e| format!("写页面文件失败: {e}"))?;
+                        bytes_total += std::io::copy(&mut entry, &mut out)
+                            .map_err(|e| format!("解压失败: {e}"))?;
+                    }
+                    PageSource::TempFile(src) => {
+                        // 同盘 rename 免拷贝，跨盘回退 copy
+                        match std::fs::rename(&src, &dst) {
+                            Ok(()) => {
+                                bytes_total +=
+                                    std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+                            }
+                            Err(_) => {
+                                bytes_total += std::fs::copy(&src, &dst)
+                                    .map_err(|e| format!("保存页面文件失败: {e}"))?;
+                            }
+                        }
+                    }
+                }
+                rel_pages.push(format!("{book_id}/pages/c{ci:03}/{file_name}"));
+                page_count += 1;
+            }
+            let ch_title = if parent.is_empty() {
+                "全一册".to_string()
+            } else {
+                parent.rsplit('/').next().unwrap_or(&parent).to_string()
+            };
+            chapters.push(LocalChapter {
+                id: format!("c{ci}"),
+                title: ch_title,
+                pages: rel_pages,
+            });
+        }
+        if chapters.len() == 1 {
+            chapters[0].title = "全一册".to_string();
+        }
+        let cover = chapters[0].pages[0].clone();
+        let info = comic_info.as_deref().unwrap_or("");
+        let series_name = meta.series.or_else(|| comic_info_tag(info, "Series"));
+        let volume_no = meta
+            .volume
+            .or_else(|| comic_info_tag(info, "Volume"))
+            .or_else(|| comic_info_tag(info, "Number"));
+        let manifest = LocalBookManifest {
+            id: book_id.clone(),
+            title: meta
+                .title
+                .or_else(|| match (&series_name, &volume_no) {
+                    // 同系列各卷标题带上卷号区分，不再全是同一个系列名
+                    (Some(sn), Some(v)) => Some(format!("{sn} 第{v}卷")),
+                    (Some(sn), None) => Some(sn.clone()),
+                    _ => None,
+                })
+                .or_else(|| comic_info_tag(info, "Title"))
+                .unwrap_or_else(|| title.trim().to_string()),
+            series: series_name,
+            volume: volume_no,
+            author: meta
+                .author
+                .or_else(|| comic_info_tag(info, "Writer"))
+                .or_else(|| comic_info_tag(info, "Penciller")),
+            description: meta.description.or_else(|| comic_info_tag(info, "Summary")),
+            tags: if !meta.tags.is_empty() {
+                meta.tags
+            } else {
+                comic_info_tag(info, "Genre")
+                    .map(|g| {
+                        g.split([',', ';', '，'])
+                            .map(|t| t.trim().to_string())
+                            .filter(|t| !t.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            },
+            cover,
+            format: format.to_string(),
+            chapters,
+            page_count,
+            bytes: bytes_total,
+            added_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+        };
+        let json = serde_json::to_string(&manifest).map_err(|e| format!("生成书目失败: {e}"))?;
+        std::fs::write(book_dir.join("manifest.json"), json)
+            .map_err(|e| format!("保存书目失败: {e}"))?;
+        Ok(manifest)
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&book_dir);
+    }
+    result
+}
+
+#[tauri::command]
+async fn local_import_finish(
+    app: AppHandle,
+    session: String,
+    title: String,
+    format: String,
+) -> Result<LocalBookManifest, String> {
+    tokio::task::spawn_blocking(move || local_import_finish_inner(&app, &session, &title, &format))
+        .await
+        .map_err(|e| format!("导入失败: {e}"))?
+}
+
+#[tauri::command]
+async fn local_book_manifest(
+    app: AppHandle,
+    book_id: String,
+) -> Result<LocalBookManifest, String> {
+    if !valid_local_id(&book_id) {
+        return Err("本地书不存在".to_string());
+    }
+    let path = local_root(&app)?.join(&book_id).join("manifest.json");
+    tokio::task::spawn_blocking(move || {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|_| "本地书文件已丢失，请重新导入".to_string())?;
+        serde_json::from_str::<LocalBookManifest>(&text)
+            .map_err(|_| "本地书目损坏，请重新导入".to_string())
+    })
+    .await
+    .map_err(|e| format!("读本地书失败: {e}"))?
+}
+
+#[tauri::command]
+async fn local_delete_book(app: AppHandle, book_id: String) -> Result<(), String> {
+    if !valid_local_id(&book_id) {
+        return Err("本地书不存在".to_string());
+    }
+    let root = local_root(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(root.join(&book_id));
+        // 变体缓存按 rel 哈希命名，逐个删不划算；整目录留着会越积越多，
+        // 删书时顺手清掉全部变体（其余书下次打开自动重建，代价小）
+        let _ = std::fs::remove_dir_all(root.join(".variants"));
+    })
+    .await
+    .map_err(|e| format!("删除本地书失败: {e}"))?;
+    Ok(())
+}
+
+fn local_rel_path(app: &AppHandle, rel: &str) -> Result<PathBuf, String> {
+    let path = safe_join(&local_root(app)?, rel)?;
+    if !path.is_file() {
+        return Err("本地图片文件已丢失".to_string());
+    }
+    Ok(path)
+}
+
+/// local:// 相对路径 -> 本地绝对路径（前端 convertFileSrc 显示）。
+/// max_width 给定时返回降采样变体（与在线阅读页同一套滑动优化）。
+#[tauri::command]
+async fn local_image_path(
+    app: AppHandle,
+    rel: String,
+    max_width: Option<u32>,
+) -> Result<String, String> {
+    let original = local_rel_path(&app, &rel)?;
+    let Some(max_w) = max_width.map(|w| w.clamp(320, 2048)) else {
+        return Ok(original.to_string_lossy().into_owned());
+    };
+    let root = local_root(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let mut hasher = Sha256::new();
+        hasher.update(rel.as_bytes());
+        let variant = root
+            .join(".variants")
+            .join(format!("{:x}.w{max_w}.jpg", hasher.finalize()));
+        resize_image_file(&original.to_string_lossy(), &variant, max_w)
+            .unwrap_or_else(|_| original.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("读本地图片失败: {e}"))
+}
+
+/// 本地封面转 data URL（取色用，与 image_data_url 同理）。
+#[tauri::command]
+async fn local_image_data_url(app: AppHandle, rel: String) -> Result<String, String> {
+    let path = local_rel_path(&app, &rel)?;
+    tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).map_err(|e| format!("读本地图片失败: {e}"))?;
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err("图片过大，不做取色".to_string());
+        }
+        Ok(format!(
+            "data:{};base64,{}",
+            image_mime(&bytes),
+            base64_encode(&bytes)
+        ))
+    })
+    .await
+    .map_err(|e| format!("读本地图片失败: {e}"))?
+}
+
+/// 长按保存本地页：复制到下载目录（逻辑与 save_image_file 的落盘段一致）。
+#[tauri::command]
+async fn local_save_image(
+    app: AppHandle,
+    rel: String,
+    filename: String,
+) -> Result<String, String> {
+    let src = local_rel_path(&app, &rel)?;
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("jpg")
+        .to_string();
+    let base: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') || (c as u32) > 0x2e7f {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = base.trim().trim_matches('.');
+    let base = if base.is_empty() { "manga-page" } else { base }.to_string();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(d) = app.path().download_dir() {
+        candidates.push(d);
+    }
+    if let Ok(d) = app.path().app_data_dir() {
+        candidates.push(d.join("saved-images"));
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut last_err = String::from("拿不到可写目录");
+        for dir in candidates {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                last_err = format!("创建目录失败 {}: {e}", dir.display());
+                continue;
+            }
+            let mut path = dir.join(format!("{base}.{ext}"));
+            if path.exists() {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                path = dir.join(format!("{base}-{ts}.{ext}"));
+            }
+            match std::fs::copy(&src, &path) {
+                Ok(_) => return Ok(path.to_string_lossy().into_owned()),
+                Err(e) => last_err = format!("保存失败 {}: {e}", path.display()),
+            }
+        }
+        Err(last_err)
+    })
+    .await
+    .map_err(|e| format!("保存失败: {e}"))?
+}
+
+
+/// CBZ 导出的一页：图片 URL + 防盗链请求头（与下载记录一致）。
+#[derive(Deserialize)]
+struct ExportPage {
+    url: String,
+    #[serde(default)]
+    headers: serde_json::Value,
+}
+
+/// 按魔数给打包图片定扩展名（缓存文件名后缀可能不准，以内容为准）。
+fn image_ext_by_magic(b: &[u8]) -> &'static str {
+    if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "jpg"
+    } else if b.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "png"
+    } else if b.starts_with(b"GIF8") {
+        "gif"
+    } else if b.starts_with(b"BM") {
+        "bmp"
+    } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+        "webp"
+    } else if b.len() >= 12 && &b[4..8] == b"ftyp" {
+        "avif"
+    } else {
+        "jpg"
+    }
+}
+
+/// 已下载章节导出 CBZ：逐页确保原图在缓存（缺页补抓），
+/// 按页序 store 打包 + ComicInfo.xml，落下载目录
+/// （写不了回退应用数据目录 exports/），返回实际路径。
+#[tauri::command]
+async fn export_cbz(
+    app: AppHandle,
+    filename: String,
+    comic_info: Option<String>,
+    pages: Vec<ExportPage>,
+) -> Result<String, String> {
+    if pages.is_empty() {
+        return Err("这一话没有已下载的页面".to_string());
+    }
+    if pages.len() > 5000 {
+        return Err("页数过多，无法导出".to_string());
+    }
+    // 先逐页拿到缓存原图路径（串行，避免源站限流；已下载的直接命中）
+    let mut cached: Vec<PathBuf> = Vec::with_capacity(pages.len());
+    for (i, page) in pages.into_iter().enumerate() {
+        let path = cache_original_image(&app, &page.url, page.headers)
+            .await
+            .map_err(|e| format!("第 {} 页取图失败: {e}", i + 1))?;
+        cached.push(PathBuf::from(path));
+    }
+    // 文件名只取最后一段并清洗，防路径穿越；中文书名保留
+    let raw_name = filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("manga-chapter.cbz");
+    let safe_name: String = raw_name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') || (c as u32) > 0x2e7f {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_name = safe_name.trim().trim_matches('.').to_string();
+    let safe_name = if safe_name.is_empty() {
+        "manga-chapter.cbz".to_string()
+    } else if safe_name.to_ascii_lowercase().ends_with(".cbz") {
+        safe_name
+    } else {
+        format!("{safe_name}.cbz")
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(d) = app.path().download_dir() {
+        candidates.push(d);
+    }
+    if let Ok(d) = app.path().app_data_dir() {
+        candidates.push(d.join("exports"));
+    }
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut last_err = String::from("拿不到可写目录");
+        for dir in candidates {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                last_err = format!("创建目录失败 {}: {e}", dir.display());
+                continue;
+            }
+            let mut path = dir.join(&safe_name);
+            if path.exists() {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let stem = safe_name.trim_end_matches(".cbz");
+                path = dir.join(format!("{stem}-{ts}.cbz"));
+            }
+            // 先写临时文件再改名，失败不留半截 CBZ
+            let tmp = path.with_extension(format!(
+                "part-{}-{}",
+                std::process::id(),
+                TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let write_result = (|| -> Result<(), String> {
+                let file = std::fs::File::create(&tmp)
+                    .map_err(|e| format!("创建文件失败: {e}"))?;
+                let mut zip = zip::ZipWriter::new(file);
+                let options = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored);
+                if let Some(xml) = &comic_info {
+                    zip.start_file("ComicInfo.xml", options)
+                        .map_err(|e| format!("打包失败: {e}"))?;
+                    zip.write_all(xml.as_bytes())
+                        .map_err(|e| format!("打包失败: {e}"))?;
+                }
+                let width = cached.len().to_string().len().max(4);
+                for (i, src) in cached.iter().enumerate() {
+                    let bytes = std::fs::read(src)
+                        .map_err(|e| format!("读第 {} 页失败: {e}", i + 1))?;
+                    let name = format!(
+                        "{:0width$}.{}",
+                        i + 1,
+                        image_ext_by_magic(&bytes),
+                        width = width
+                    );
+                    zip.start_file(name, options)
+                        .map_err(|e| format!("打包失败: {e}"))?;
+                    zip.write_all(&bytes)
+                        .map_err(|e| format!("打包失败: {e}"))?;
+                }
+                zip.finish().map_err(|e| format!("打包失败: {e}"))?;
+                Ok(())
+            })();
+            match write_result.and_then(|()| {
+                std::fs::rename(&tmp, &path).map_err(|e| format!("落盘失败: {e}"))
+            }) {
+                Ok(()) => return Ok(path.to_string_lossy().into_owned()),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    last_err = format!("导出失败 {}: {e}", path.display());
+                }
+            }
+        }
+        Err(last_err)
+    })
+    .await
+    .map_err(|e| format!("导出 CBZ 失败: {e}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, export_backup_file, save_image_file, image_data_url])
+        .plugin(tauri_plugin_notification::init())
+        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, export_backup_file, save_image_file, image_data_url, local_import_begin, local_import_chunk, local_import_cancel, local_import_finish, local_book_manifest, local_delete_book, local_image_path, local_image_data_url, local_save_image, export_cbz])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
