@@ -18,7 +18,7 @@ type Tab = "mode" | "general" | "filter";
 const activeTab = ref<Tab>("mode");
 const showSection = (t: Tab) => !props.tabbed || activeTab.value === t;
 
-const GAP_OPTIONS = [0, 4, 8, 16];
+const GAP_OPTIONS = [0, 4, 8, 12, 16];
 const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
 const WIDTH_OPTIONS = [70, 85, 100];
 const SPEED_OPTIONS = [30, 60, 120, 200];

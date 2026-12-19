@@ -12,6 +12,8 @@ const props = defineProps<{
   items: MangaSummary[];
   /** 源/分区/分类变化时传入新值，轮播回到第一张 */
   resetKey: string;
+  /** 快捷面板/切源弹层打开时暂停自动轮播，避免半透明面板背后大图跳变 */
+  paused?: boolean;
 }>();
 const emit = defineEmits<{ open: [sourceId: string, mangaId: string] }>();
 
@@ -56,7 +58,7 @@ function stopAuto() {
 }
 function startAuto() {
   stopAuto();
-  if (reduceMotion || !active || slides.value.length < 2 || document.hidden) return;
+  if (reduceMotion || !active || props.paused || slides.value.length < 2 || document.hidden) return;
   timer = setInterval(() => {
     if (!dragging.value) index.value = (index.value + 1) % slides.value.length;
   }, 4000);
@@ -72,6 +74,13 @@ watch(
     index.value = 0;
     dragX.value = 0;
     startAuto();
+  },
+);
+watch(
+  () => props.paused,
+  (p) => {
+    if (p) stopAuto();
+    else startAuto();
   },
 );
 watch(

@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import {
-  builtinSources, bumpSources, isBuiltinEnabled, isPinnedSource, listSources,
-  setBuiltinEnabled, togglePinnedSource,
+  bumpSources, isPinnedSource, listSources, togglePinnedSource,
 } from "../sources";
 import {
   addSourceFromUrl, getSourceSettings, loadStoredSources,
@@ -13,24 +12,24 @@ import {
 } from "../sources/venera";
 import { getLastSourceUrl, setLastSourceUrl } from "../sourceRepos";
 import { settings } from "../store";
+import { registerBackHandler } from "../back";
 
 /**
  * 源管理（参考插件管理页）：标题 + 插件仓库入口 + 添加单个源、
- * 类型/状态两行筛选胶囊、源卡片（置顶徽标 / 首页源徽标 / 版本 / 简介 / 开关 / ⋮菜单）。
- * 内置源可启停与置顶、不可删除；插件源可编辑源设置与删除。
+ * 状态筛选胶囊、源卡片（置顶徽标 / 首页源徽标 / 版本 / 简介 / 开关 / ⋮菜单）。
+ * 只列用户添加的插件源，可启停、置顶、编辑源设置与删除。
  * 源库浏览/安装在独立的插件仓库页（SourceRepoView）。
  */
 const emit = defineEmits<{ goRepo: [] }>();
 interface SourceCard {
-  /** 全局源 id：内置为其 id，插件为 venera:<key> */
+  /** 全局源 id：venera:<key> */
   id: string;
-  kind: "builtin" | "plugin";
   name: string;
   version?: string;
   description?: string;
   enabled: boolean;
   pinned: boolean;
-  stored?: StoredSource;
+  stored: StoredSource;
 }
 
 const storedList = ref<StoredSource[]>([...loadStoredSources()]);
@@ -39,7 +38,6 @@ const addOpen = ref(false);
 const addUrl = ref(getLastSourceUrl());
 const busy = ref(false);
 const msg = ref("");
-const typeFilter = ref<"all" | "builtin" | "plugin">("all");
 const stateFilter = ref<"all" | "enabled" | "disabled">("all");
 /** 打开 ⋮ 菜单的卡片 id */
 const menuId = ref<string | null>(null);
@@ -54,19 +52,12 @@ function refresh() {
 
 const cards = computed<SourceCard[]>(() => {
   void storedList.value;
-  const all: SourceCard[] = [
-    ...builtinSources.map((s) => ({
-      id: s.id, kind: "builtin" as const, name: s.name,
-      description: s.description || undefined,
-      enabled: isBuiltinEnabled(s.id), pinned: isPinnedSource(s.id),
-    })),
-    ...storedList.value.map((s) => ({
-      id: `venera:${s.key}`, kind: "plugin" as const, name: s.name,
-      version: s.version || undefined, description: s.description || undefined,
-      enabled: s.enabled, pinned: isPinnedSource(`venera:${s.key}`), stored: s,
-    })),
-  ];
-  // 置顶排前，其余保持内置→插件原顺序（与 listSources 一致）
+  const all: SourceCard[] = storedList.value.map((s) => ({
+    id: `venera:${s.key}`, name: s.name,
+    version: s.version || undefined, description: s.description || undefined,
+    enabled: s.enabled, pinned: isPinnedSource(`venera:${s.key}`), stored: s,
+  }));
+  // 置顶排前，其余保持添加顺序（与 listSources 一致）
   return all
     .map((c, i) => ({ c, i }))
     .sort((a, b) => Number(b.c.pinned) - Number(a.c.pinned) || a.i - b.i)
@@ -81,22 +72,15 @@ const homeSourceId = computed(() => {
   return (all.find((s) => s.explore?.length) ?? all[0])?.id ?? "";
 });
 
-const typeCounts = computed(() => ({
-  all: cards.value.length,
-  builtin: cards.value.filter((c) => c.kind === "builtin").length,
-  plugin: cards.value.filter((c) => c.kind === "plugin").length,
-}));
-const byType = computed(() =>
-  typeFilter.value === "all" ? cards.value : cards.value.filter((c) => c.kind === typeFilter.value));
 const stateCounts = computed(() => ({
-  all: byType.value.length,
-  enabled: byType.value.filter((c) => c.enabled).length,
-  disabled: byType.value.filter((c) => !c.enabled).length,
+  all: cards.value.length,
+  enabled: cards.value.filter((c) => c.enabled).length,
+  disabled: cards.value.filter((c) => !c.enabled).length,
 }));
 const visibleCards = computed(() =>
   stateFilter.value === "all"
-    ? byType.value
-    : byType.value.filter((c) => c.enabled === (stateFilter.value === "enabled")));
+    ? cards.value
+    : cards.value.filter((c) => c.enabled === (stateFilter.value === "enabled")));
 
 async function addByUrl(url: string, description?: string, remember = false) {
   if (!url.trim()) { msg.value = "先粘贴源 .js 文件的 URL"; return; }
@@ -111,12 +95,8 @@ async function addByUrl(url: string, description?: string, remember = false) {
   } finally { busy.value = false; }
 }
 function toggleEnabled(card: SourceCard) {
-  if (card.enabled && cards.value.filter((c) => c.enabled).length <= 1) {
-    msg.value = "至少保留一个启用的源";
-    return;
-  }
-  if (card.kind === "builtin") setBuiltinEnabled(card.id, !card.enabled);
-  else if (card.stored) setStoredSourceEnabled(card.stored.key, !card.enabled);
+  // 允许全部停用：首页/搜索有无源空状态引导去插件仓库
+  setStoredSourceEnabled(card.stored.key, !card.enabled);
   refresh();
 }
 function togglePin(card: SourceCard) {
@@ -125,8 +105,14 @@ function togglePin(card: SourceCard) {
   menuId.value = null;
   refresh();
 }
+const confirmRemoveId = ref<string | null>(null);
 function remove(card: SourceCard) {
-  if (!card.stored) return;
+  if (confirmRemoveId.value !== card.id) {
+    confirmRemoveId.value = card.id;
+    msg.value = `再点一次「确认删除」将删除源「${card.name}」（书架/历史保留）`;
+    return;
+  }
+  confirmRemoveId.value = null;
   if (expandedKey.value === card.stored.key) expandedKey.value = null;
   removeStoredSource(card.stored.key);
   if (isPinnedSource(card.id)) togglePinnedSource(card.id);
@@ -137,7 +123,6 @@ function remove(card: SourceCard) {
 function toggleSettings(card: SourceCard) {
   menuId.value = null;
   const s = card.stored;
-  if (!s) return;
   if (expandedKey.value === s.key) { expandedKey.value = null; return; }
   try {
     expandedSettings.value = getSourceSettings(s);
@@ -179,7 +164,20 @@ function onDocClick(e: MouseEvent) {
 }
 onMounted(() => document.addEventListener("click", onDocClick));
 onActivated(() => refresh()); // KeepAlive 缓存：从插件仓库装完回来同步列表
-onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
+onDeactivated(() => { addOpen.value = false; menuId.value = null; confirmRemoveId.value = null; });
+let unregisterOverlay: (() => void) | undefined;
+watch([addOpen, menuId], ([add, menu]) => {
+  unregisterOverlay?.();
+  unregisterOverlay = add || menu
+    ? registerBackHandler(() => {
+        if (menuId.value) menuId.value = null;
+        else addOpen.value = false;
+        confirmRemoveId.value = null;
+        return true;
+      })
+    : undefined;
+});
+onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unregisterOverlay?.(); });
 </script>
 
 <template>
@@ -214,11 +212,6 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
     <p v-if="msg" class="manager-msg">{{ msg }}</p>
 
     <div class="src-filters">
-      <div class="src-filter" role="tablist" aria-label="按类型筛选">
-        <button :class="{ active: typeFilter === 'all' }" @click="typeFilter = 'all'">全部类型 {{ typeCounts.all }}</button>
-        <button :class="{ active: typeFilter === 'builtin' }" @click="typeFilter = 'builtin'">内置 {{ typeCounts.builtin }}</button>
-        <button :class="{ active: typeFilter === 'plugin' }" @click="typeFilter = 'plugin'">插件 {{ typeCounts.plugin }}</button>
-      </div>
       <div class="src-filter" role="tablist" aria-label="按状态筛选">
         <button :class="{ active: stateFilter === 'all' }" @click="stateFilter = 'all'">全部 {{ stateCounts.all }}</button>
         <button :class="{ active: stateFilter === 'enabled' }" @click="stateFilter = 'enabled'">已启用 {{ stateCounts.enabled }}</button>
@@ -242,32 +235,31 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
             <span class="src-menu-wrap">
               <button
                 class="src-menu-btn" aria-label="更多操作"
-                @click="menuId = menuId === card.id ? null : card.id"
+                @click="menuId = menuId === card.id ? null : card.id; confirmRemoveId = null"
               >
-                <Icon name="moreVertical" :size="20" />
+                <Icon name="moreVertical" :size="24" :stroke-width="3.4" />
               </button>
               <span v-if="menuId === card.id" class="src-menu">
-                <button v-if="card.kind === 'plugin'" @click="toggleSettings(card)">
+                <button @click="toggleSettings(card)">
                   <Icon name="settings" :size="16" />源设置
                 </button>
                 <button @click="togglePin(card)">
                   <Icon name="pin" :size="16" />{{ card.pinned ? "取消置顶" : "置顶" }}
                 </button>
-                <button v-if="card.kind === 'plugin'" class="danger" @click="remove(card)">
-                  <Icon name="trash" :size="16" />删除
+                <button class="danger" @click="remove(card)">
+                  <Icon name="trash" :size="16" />{{ confirmRemoveId === card.id ? "确认删除" : "删除" }}
                 </button>
               </span>
             </span>
           </div>
           <div class="src-card-meta">
             <span v-if="card.version">v{{ card.version }}</span>
-            <span v-else-if="card.kind === 'builtin'">内置源</span>
             <span v-if="!card.enabled" class="src-card-off">已停用</span>
           </div>
           <p v-if="card.description" class="src-card-desc">{{ card.description }}</p>
 
           <div
-            v-if="card.stored && expandedKey === card.stored.key && expandedSettings.length"
+            v-if="expandedKey === card.stored.key && expandedSettings.length"
             class="manager-settings src-card-settings"
           >
             <div v-for="{ def, value } in expandedSettings" :key="def.key" class="manager-setting-row">
@@ -305,8 +297,8 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocClick));
         </div>
       </template>
       <p v-if="!visibleCards.length" class="src-empty">
-        {{ typeFilter === "plugin" && !typeCounts.plugin
-          ? "还没有插件源，点右上角地球去插件仓库安装"
+        {{ !cards.length
+          ? "还没有漫画源，点右上角地球去插件仓库安装"
           : "没有符合筛选的源" }}
       </p>
     </div>

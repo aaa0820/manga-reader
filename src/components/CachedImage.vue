@@ -21,6 +21,9 @@ const props = withDefaults(
     alt?: string;
     headers?: Record<string, string>;
     loading?: "lazy" | "eager";
+    /** 降采样目标宽（Rust 生成变体）：大封面横滑/3D 等合成贵场景传，
+     *  避免原图大纹理参与每帧合成；不传则原图。 */
+    maxWidth?: number;
   }>(),
   { loading: "lazy" },
 );
@@ -37,11 +40,11 @@ async function resolve(src: string | undefined) {
   displaySrc.value = undefined;
   failed.value = false;
   if (!src || !visible) return;
-  const resolved = await resolveImageUrl(src, props.headers);
+  const resolved = await resolveImageUrl(src, props.headers, props.maxWidth);
   if (mine === token) displaySrc.value = resolved;
 }
 
-watch(() => props.src, (src) => void resolve(src), { immediate: true });
+watch([() => props.src, () => props.headers, () => props.maxWidth], () => void resolve(props.src), { immediate: true });
 
 onMounted(() => {
   if (visible || !imgEl.value || typeof IntersectionObserver === "undefined") {

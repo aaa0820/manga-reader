@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /** 内联 SVG 图标（描边风格，类似 Material Symbols），不用 emoji 当图标。 */
 const props = withDefaults(
-  defineProps<{ name: string; size?: number; filled?: boolean }>(),
-  { size: 24, filled: false },
+  defineProps<{ name: string; size?: number; filled?: boolean; strokeWidth?: number }>(),
+  { size: 24, filled: false, strokeWidth: 1.8 },
 );
 
 const PATHS: Record<string, string[]> = {
@@ -103,7 +103,7 @@ const PATHS: Record<string, string[]> = {
     viewBox="0 0 24 24"
     :fill="props.filled ? 'currentColor' : 'none'"
     stroke="currentColor"
-    stroke-width="1.8"
+    :stroke-width="props.strokeWidth"
     stroke-linecap="round"
     stroke-linejoin="round"
     aria-hidden="true"
