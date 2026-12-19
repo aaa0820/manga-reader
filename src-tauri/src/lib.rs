@@ -17,21 +17,70 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
-const USER_AGENT: &str = concat!(
-    "MangaReader/",
-    env!("CARGO_PKG_VERSION"),
-    " (open-source manga reader)"
-);
+/// 默认 UA 用浏览器样式：不少漫画站（如包子漫画）会按 UA 拦截
+/// 非浏览器客户端并返回 403，源自己设了 UA 时以源的为准（apply_headers 覆盖）。
+const USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
 
 fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
+        let mut default_headers = reqwest::header::HeaderMap::new();
+        default_headers.insert(
+            reqwest::header::ACCEPT_LANGUAGE,
+            reqwest::header::HeaderValue::from_static("zh-CN,zh;q=0.9,en;q=0.8"),
+        );
         reqwest::Client::builder()
             .user_agent(USER_AGENT)
+            .default_headers(default_headers)
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build HTTP client")
     })
+}
+
+/// 宽容解析前端传来的 headers：对象 / JSON 字符串 / null 都接受，
+/// 值是数字/布尔/数组/嵌套对象时转成字符串，避免源插件传了非字符串值
+/// 就在反序列化阶段报 "invalid type: map, expected a string"。
+fn parse_headers(value: &serde_json::Value) -> HashMap<String, String> {
+    fn value_to_string(v: &serde_json::Value) -> Option<String> {
+        match v {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(s) => {
+                let s = s.trim().to_string();
+                if s.is_empty() { None } else { Some(s) }
+            }
+            serde_json::Value::Bool(b) => Some(b.to_string()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            serde_json::Value::Array(items) => {
+                let parts: Vec<String> = items.iter().filter_map(value_to_string).collect();
+                if parts.is_empty() { None } else { Some(parts.join(", ")) }
+            }
+            serde_json::Value::Object(_) => Some(v.to_string()),
+        }
+    }
+    let obj = match value {
+        serde_json::Value::Object(map) => Some(map.clone()),
+        serde_json::Value::String(s) => serde_json::from_str::<serde_json::Value>(s)
+            .ok()
+            .and_then(|v| match v {
+                serde_json::Value::Object(map) => Some(map),
+                _ => None,
+            }),
+        _ => None,
+    };
+    let mut out = HashMap::new();
+    if let Some(map) = obj {
+        for (name, v) in map {
+            if name.trim().is_empty() {
+                continue;
+            }
+            if let Some(s) = value_to_string(&v) {
+                out.insert(name, s);
+            }
+        }
+    }
+    out
 }
 
 fn apply_headers(
@@ -59,8 +108,9 @@ pub struct HttpResponse {
 #[tauri::command]
 async fn http_get(
     url: String,
-    headers: HashMap<String, String>,
+    headers: serde_json::Value,
 ) -> Result<HttpResponse, String> {
+    let headers = parse_headers(&headers);
     let req = apply_headers(client().get(&url), &headers)?;
     let resp = req
         .send()
@@ -83,9 +133,10 @@ async fn http_get(
 async fn http_request(
     method: String,
     url: String,
-    headers: HashMap<String, String>,
+    headers: serde_json::Value,
     body: Option<String>,
 ) -> Result<HttpResponse, String> {
+    let headers = parse_headers(&headers);
     let m = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
         .map_err(|e| format!("非法请求方法 {method}: {e}"))?;
     let mut req = apply_headers(client().request(m, &url), &headers)?;
@@ -145,8 +196,9 @@ fn cache_file_path(app: &AppHandle, url: &str) -> Result<PathBuf, String> {
 async fn cache_image(
     app: AppHandle,
     url: String,
-    headers: HashMap<String, String>,
+    headers: serde_json::Value,
 ) -> Result<String, String> {
+    let headers = parse_headers(&headers);
     let path = cache_file_path(&app, &url)?;
     if path.exists() {
         return Ok(path.to_string_lossy().into_owned());
