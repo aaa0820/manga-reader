@@ -12,6 +12,8 @@ import ReaderView from "./views/ReaderView.vue";
 import Icon from "./components/Icon.vue";
 import { consumeBackByOverlay } from "./back";
 import { isAndroid, isTauri } from "./platform";
+import { settings } from "./store";
+import { listSources } from "./sources";
 
 /**
  * 简单状态机做页面切换，不引入路由库。
@@ -58,6 +60,20 @@ function openDetail(sourceId: string, mangaId: string, from: Page | "search") {
 function openSearch(sourceId: string, keyword: string, from: Page) {
   route.value = { name: "search", sourceId, keyword, from };
   window.scrollTo(0, 0);
+}
+
+/** 当前首页源（与 HomeView 同一规则）：设置里选的且有 explore，否则第一个有 explore 的源 */
+const currentHomeSourceId = computed(() => {
+  const all = listSources();
+  const picked = all.find((s) => s.id === settings.homeSourceId);
+  if (picked?.explore?.length) return picked.id;
+  return (all.find((s) => s.explore?.length) ?? all[0]).id;
+});
+
+/** 底栏右侧圆形搜索按钮：带当前首页源打开搜索，返回回当前页 */
+function openSearchFromNav() {
+  if (!showNav.value) return;
+  openSearch(currentHomeSourceId.value, "", route.value.name as Tab);
 }
 
 function backFromDetail(from: Page | "search") {
@@ -252,13 +268,13 @@ function openReaderFromHistory(
         <ShelfView
           v-else-if="route.name === 'shelf'"
           @open="(s, m) => openDetail(s, m, 'shelf')"
-          @go-search="route = { name: 'home' }"
+          @go-search="openSearch(currentHomeSourceId, '', 'shelf')"
         />
         <HistoryView
           v-else-if="route.name === 'history'"
           @open="(s, m) => openDetail(s, m, 'history')"
           @back="route = { name: 'home' }"
-          @go-search="route = { name: 'home' }"
+          @go-search="openSearch(currentHomeSourceId, '', 'history')"
           @read="openReaderFromHistory"
         />
         <SourcesView v-else-if="route.name === 'sources'" />
@@ -282,17 +298,23 @@ function openReaderFromHistory(
       />
     </main>
 
-    <nav v-if="showNav" class="bottom-nav">
-      <button
-        v-for="t in tabs"
-        :key="t.name"
-        class="nav-item"
-        :class="{ active: route.name === t.name }"
-        @click="route = { name: t.name }"
-      >
-        <span class="nav-pill"><Icon :name="t.icon" :size="23" /><span>{{ t.label }}</span></span>
+    <!-- 底栏胶囊 + 右侧分离的圆形搜索按钮（参考图），随底栏一起显隐 -->
+    <div v-if="showNav" class="bottom-dock">
+      <nav class="bottom-nav">
+        <button
+          v-for="t in tabs"
+          :key="t.name"
+          class="nav-item"
+          :class="{ active: route.name === t.name }"
+          @click="route = { name: t.name }"
+        >
+          <span class="nav-pill"><Icon :name="t.icon" :size="23" /><span>{{ t.label }}</span></span>
+        </button>
+      </nav>
+      <button class="nav-search-btn" aria-label="搜索" @click="openSearchFromNav">
+        <Icon name="search" :size="26" />
       </button>
-    </nav>
+    </div>
   </div>
 
   <div v-if="toast" class="app-toast">{{ toast }}</div>
