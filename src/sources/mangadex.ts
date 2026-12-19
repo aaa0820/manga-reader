@@ -8,6 +8,22 @@ import type { Chapter, MangaDetail, MangaSource, MangaSummary, PageImage } from 
  */
 
 const API = "https://api.mangadex.org";
+
+/**
+ * MangaDex 会把浏览器样式的 UA 当机器人拦截（返回挑战页 HTML，
+ * 前端 JSON.parse 直接报 "Unexpected token '<'"）。内置源必须带
+ * 明确的应用 UA；Rust 层默认的桌面 Chrome UA 不能用在这里。
+ * （浏览器预览环境 fetch 设不了 UA，会被忽略，用浏览器自身 UA。）
+ */
+const MD_HEADERS = {
+  Accept: "application/json",
+  "User-Agent":
+    "MangaReader/0.1.0 (open-source manga reader; +https://github.com/aaa0820/manga-reader)",
+};
+
+function mdGet<T>(url: string): Promise<T> {
+  return httpGetJson<T>(url, MD_HEADERS);
+}
 const UPLOADS = "https://uploads.mangadex.org";
 
 interface LocalizedText {
@@ -76,7 +92,7 @@ async function listManga(order: string, page: number, keyword = "") {
   const url =
     `${API}/manga?${params}&${order}&${RATING_PARAMS}` +
     `&includes[]=cover_art&includes[]=author&hasAvailableChapters=true`;
-  const data = await httpGetJson<{ data: MangaEntity[]; total: number }>(url);
+  const data = await mdGet<{ data: MangaEntity[]; total: number }>(url);
   return { items: data.data.map(toSummary), total: data.total, limit };
 }
 
@@ -111,7 +127,7 @@ export const mangadexSource: MangaSource = {
 
   async detail(mangaId) {
     const url = `${API}/manga/${mangaId}?includes[]=cover_art&includes[]=author`;
-    const data = await httpGetJson<{ data: MangaEntity }>(url);
+    const data = await mdGet<{ data: MangaEntity }>(url);
     const manga = data.data;
     const detail: MangaDetail = {
       ...toSummary(manga),
@@ -135,7 +151,7 @@ export const mangadexSource: MangaSource = {
         `&order[volume]=asc&order[chapter]=asc` +
         `&translatedLanguage[]=zh&translatedLanguage[]=zh-hk&translatedLanguage[]=en` +
         `&${RATING_PARAMS}&includes[]=scanlation_group`;
-      const data = await httpGetJson<{
+      const data = await mdGet<{
         data: {
           id: string;
           attributes: {
@@ -171,7 +187,7 @@ export const mangadexSource: MangaSource = {
   },
 
   async pages(chapterId) {
-    const data = await httpGetJson<{
+    const data = await mdGet<{
       baseUrl: string;
       chapter: { hash: string; data: string[]; dataSaver: string[] };
     }>(`${API}/at-home/server/${chapterId}`);
