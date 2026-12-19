@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"主窗口默认权限：仅 Tauri 核心命令，网络与文件访问都走 Rust 侧自有命令","identifier":"default","permissions":["core:default"],"windows":["main"]}
