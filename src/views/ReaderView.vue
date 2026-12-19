@@ -54,7 +54,7 @@ async function load() {
   error.value = "";
   pageUrls.value = [];
   try {
-    const pages = await getSource(props.sourceId).pages(props.chapter.id);
+    const pages = await getSource(props.sourceId).pages(props.chapter.id, props.mangaId);
     // Tauri 下逐页走 Rust 缓存；浏览器下原样直连
     pageUrls.value = await Promise.all(
       pages.map((p) => resolveImageUrl(p.url, p.headers)),
