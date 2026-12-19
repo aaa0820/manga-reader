@@ -219,7 +219,7 @@ function openReader(
   window.scrollTo(0, 0);
 }
 
-/** 历史页 coverflow 直接续读（不经详情页），返回时回详情 */
+/** 历史页/书架 3D 直接续读（不经详情页），返回时回详情 */
 function openReaderFromHistory(
   sourceId: string,
   mangaId: string,
@@ -227,6 +227,7 @@ function openReaderFromHistory(
   coverUrl: string | undefined,
   chapter: Chapter,
   chapters: Chapter[],
+  from: Page = "history",
 ) {
   route.value = {
     name: "reader",
@@ -236,7 +237,7 @@ function openReaderFromHistory(
     chapter,
     chapters,
     coverUrl,
-    from: "history",
+    from,
   };
   window.scrollTo(0, 0);
 }
@@ -269,6 +270,7 @@ function openReaderFromHistory(
           v-else-if="route.name === 'shelf'"
           @open="(s, m) => openDetail(s, m, 'shelf')"
           @go-search="openSearch(currentHomeSourceId, '', 'shelf')"
+          @read="(s, m, t, c, ch, chs) => openReaderFromHistory(s, m, t, c, ch, chs, 'shelf')"
         />
         <HistoryView
           v-else-if="route.name === 'history'"
@@ -278,7 +280,13 @@ function openReaderFromHistory(
           @read="openReaderFromHistory"
         />
         <SourcesView v-else-if="route.name === 'sources'" />
-        <SettingsView v-else-if="route.name === 'settings'" />
+        <SettingsView
+          v-else-if="route.name === 'settings'"
+          @open="(s, m) => openDetail(s, m, 'settings')"
+          @go-sources="route = { name: 'sources' }"
+          @go-shelf="route = { name: 'shelf' }"
+          @go-history="route = { name: 'history' }"
+        />
       </KeepAlive>
       <SearchView
         v-if="route.name === 'search'"

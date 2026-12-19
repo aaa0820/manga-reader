@@ -157,20 +157,83 @@ export function resolveImageUrl(
   headers: Record<string, unknown> = {},
 ): Promise<string> {
   if (!isTauri || url.startsWith("data:")) return Promise.resolve(url);
-  const existing = inflight.get(url);
-  if (existing) return existing;
   const task = (async () => {
-    try {
-      const h = withImageUa(url, await normalizeHeaders(headers));
-      const localPath = await invoke<string>("cache_image", { url, headers: h });
-      const { convertFileSrc } = await import("@tauri-apps/api/core");
-      return convertFileSrc(localPath);
-    } catch {
-      return url;
-    } finally {
-      inflight.delete(url);
-    }
+    const h = withImageUa(url, await normalizeHeaders(headers));
+    // 去重键带请求头：同一 URL 不同防盗链头不能串结果
+    const key = `${url}|${JSON.stringify(h)}`;
+    const existing = inflight.get(key);
+    if (existing) return existing;
+    const inner = (async () => {
+      try {
+        const localPath = await invoke<string>("cache_image", { url, headers: h });
+        const { convertFileSrc } = await import("@tauri-apps/api/core");
+        return convertFileSrc(localPath);
+      } catch {
+        return url;
+      } finally {
+        inflight.delete(key);
+      }
+    })();
+    inflight.set(key, inner);
+    return inner;
   })();
-  inflight.set(url, task);
   return task;
+}
+
+/* ---------- 存储与缓存 / 备份导出（Rust 命令，浏览器预览降级） ---------- */
+
+export interface CacheStats {
+  bytes: number;
+  files: number;
+}
+
+/** 图片缓存占用；浏览器预览没有本地缓存目录，返回 null。 */
+export async function imageCacheStats(): Promise<CacheStats | null> {
+  if (!isTauri) return null;
+  return invoke<CacheStats>("cache_stats", {});
+}
+
+/** 清空图片缓存，返回清掉的字节数；浏览器预览返回 null。 */
+export async function clearImageCache(): Promise<number | null> {
+  if (!isTauri) return null;
+  return invoke<number>("clear_image_cache", {});
+}
+
+/**
+ * 把备份 JSON 写到下载目录（失败回退应用数据目录），返回落盘路径。
+ * 浏览器预览返回 null，调用方改走 Blob 下载。
+ */
+export async function exportBackupFile(
+  filename: string,
+  content: string,
+): Promise<string | null> {
+  if (!isTauri) return null;
+  return invoke<string>("export_backup_file", { filename, content });
+}
+
+/**
+ * 长按保存当前页：Tauri 下 Rust 把已缓存图片复制到下载目录
+ * （写不了回退应用数据目录 saved-images/），返回落盘路径；
+ * 浏览器预览走 fetch + Blob 下载，返回文件名。
+ */
+export async function saveImageFile(
+  url: string,
+  headers: Record<string, unknown>,
+  filename: string,
+): Promise<string> {
+  if (isTauri) {
+    const h = withImageUa(url, await normalizeHeaders(headers));
+    return invoke<string>("save_image_file", { url, headers: h, filename });
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`下载图片失败（HTTP ${res.status}）`);
+  const blob = await res.blob();
+  const ext = (blob.type.split("/")[1] || "jpg").replace("jpeg", "jpg");
+  const name = filename.includes(".") ? filename : `${filename}.${ext}`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  return name;
 }

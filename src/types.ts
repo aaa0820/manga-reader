@@ -74,6 +74,10 @@ export interface MangaSource {
   id: string;
   name: string;
   description: string;
+  /** 源站主页链接（阅读器「原网页」用）；没有的源省略 */
+  webUrl?: string;
+  /** 某部漫画在源站的页面链接；省略时回退 webUrl */
+  mangaWebUrl?(mangaId: string): string | undefined;
   /** 搜索；keyword 为空时返回发现/热门列表 */
   search(keyword: string, page?: number): Promise<MangaSummary[]>;
   /** 漫画详情（不含章节列表） */
@@ -93,6 +97,15 @@ export interface ShelfItem {
   title: string;
   coverUrl?: string;
   addedAt: number;
+  /** 所属书架分类 id 列表（可多选，空/缺失 = 未分类） */
+  categoryIds?: string[];
+}
+
+/** 书架分类 */
+export interface ShelfCategory {
+  id: string;
+  name: string;
+  createdAt: number;
 }
 
 /** 阅读进度 */

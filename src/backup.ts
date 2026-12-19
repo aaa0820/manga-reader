@@ -1,0 +1,152 @@
+/**
+ * 备份与恢复：把书架 / 阅读历史 / 设置 / 已添加的源（含源代码与源设置）
+ * 打包成一个 JSON 文件导出；导入时先校验格式再整体替换。
+ * 注意备份里含源的 cookies 等本地数据，只应自己保管，不要外传。
+ */
+import { replaceLocalData, settings, store, type AppSettings } from "./store";
+import { bumpSources } from "./sources";
+import {
+  loadStoredSources,
+  replaceStoredSources,
+  type StoredSource,
+} from "./sources/venera";
+import type { ReadingProgress, ShelfCategory, ShelfItem } from "./types";
+import { downloads, replaceDownloads, type DownloadedChapter } from "./downloads";
+
+export const UPDATE_SNAPSHOT_KEY = "manga-reader:update-snapshot";
+
+export interface BackupFile {
+  app: "manga-reader";
+  type: "backup";
+  version: 1;
+  exportedAt: string;
+  shelf: ShelfItem[];
+  progress: Record<string, ReadingProgress>;
+  settings: AppSettings;
+  sources: StoredSource[];
+  categories?: ShelfCategory[];
+  downloads?: Record<string, DownloadedChapter>;
+  updateSnapshot?: unknown;
+}
+
+export function buildBackup(): BackupFile {
+  let updateSnapshot: unknown;
+  try {
+    const raw = localStorage.getItem(UPDATE_SNAPSHOT_KEY);
+    updateSnapshot = raw ? JSON.parse(raw) : undefined;
+  } catch {
+    updateSnapshot = undefined;
+  }
+  return {
+    app: "manga-reader",
+    type: "backup",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    shelf: store.shelf,
+    progress: store.progress,
+    settings: { ...settings },
+    sources: loadStoredSources(),
+    categories: store.categories,
+    downloads: { ...downloads },
+    updateSnapshot,
+  };
+}
+
+export function backupFileName(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `manga-reader-backup-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`;
+}
+
+function isObj(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+function isStr(v: unknown): v is string {
+  return typeof v === "string";
+}
+function isNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+/** 校验并解析备份文本；格式不对抛中文错误，不动现有数据。 */
+export function parseBackup(text: string): BackupFile {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("文件不是有效的 JSON，无法导入。");
+  }
+  if (!isObj(raw)) throw new Error("备份格式不正确：根节点不是对象。");
+  if (raw.app !== "manga-reader" || raw.type !== "backup") {
+    throw new Error("这不是漫读的备份文件（app/type 标记不匹配）。");
+  }
+  if (raw.version !== 1) {
+    throw new Error(`不支持的备份版本：${String(raw.version)}（当前只支持 v1）。`);
+  }
+  if (!Array.isArray(raw.shelf)) throw new Error("备份格式不正确：shelf 不是数组。");
+  for (const item of raw.shelf) {
+    if (
+      !isObj(item) || !isStr(item.sourceId) || !isStr(item.mangaId) ||
+      !isStr(item.title) || !isNum(item.addedAt)
+    ) {
+      throw new Error("备份格式不正确：书架条目字段缺失。");
+    }
+  }
+  if (!isObj(raw.progress)) throw new Error("备份格式不正确：progress 不是对象。");
+  for (const p of Object.values(raw.progress)) {
+    if (
+      !isObj(p) || !isStr(p.sourceId) || !isStr(p.mangaId) ||
+      !isStr(p.chapterId) || !isNum(p.pageIndex)
+    ) {
+      throw new Error("备份格式不正确：阅读进度字段缺失。");
+    }
+  }
+  if (!isObj(raw.settings)) throw new Error("备份格式不正确：settings 不是对象。");
+  if (!Array.isArray(raw.sources)) throw new Error("备份格式不正确：sources 不是数组。");
+  for (const s of raw.sources) {
+    if (!isObj(s) || !isStr(s.key) || !isStr(s.name) || !isStr(s.code)) {
+      throw new Error("备份格式不正确：漫画源字段缺失（key/name/code）。");
+    }
+    // 缺省字段补齐，避免旧备份/手改文件让源加载崩掉
+    s.version = isStr(s.version) ? s.version : "";
+    s.url = isStr(s.url) ? s.url : "";
+    s.enabled = typeof s.enabled === "boolean" ? s.enabled : true;
+    s.addedAt = isNum(s.addedAt) ? s.addedAt : Date.now();
+    s.settings = isObj(s.settings) ? s.settings : {};
+    s.data = isObj(s.data) ? s.data : {};
+    s.cookies = isObj(s.cookies) ? s.cookies : {};
+  }
+  if (raw.categories !== undefined) {
+    if (!Array.isArray(raw.categories)) throw new Error("备份格式不正确：categories 不是数组。");
+    for (const c of raw.categories) {
+      if (!isObj(c) || !isStr(c.id) || !isStr(c.name)) {
+        throw new Error("备份格式不正确：书架分类字段缺失。");
+      }
+      c.createdAt = isNum(c.createdAt) ? c.createdAt : Date.now();
+    }
+  }
+  if (raw.downloads !== undefined && !isObj(raw.downloads)) {
+    throw new Error("备份格式不正确：downloads 不是对象。");
+  }
+  return raw as unknown as BackupFile;
+}
+
+/** 应用已校验的备份：整体替换书架/历史/设置/源。 */
+export function applyBackup(backup: BackupFile) {
+  replaceLocalData({
+    shelf: backup.shelf,
+    progress: backup.progress,
+    settings: backup.settings,
+    categories: backup.categories ?? [],
+  });
+  replaceDownloads(backup.downloads ?? {});
+  replaceStoredSources(backup.sources);
+  try {
+    if (backup.updateSnapshot !== undefined) {
+      localStorage.setItem(UPDATE_SNAPSHOT_KEY, JSON.stringify(backup.updateSnapshot));
+    }
+  } catch {
+    /* 快照恢复失败不影响主体数据 */
+  }
+  bumpSources();
+}
