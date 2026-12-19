@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onActivated, onMounted, ref, watch } from "vue";
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { listSources } from "../sources";
 import { settings, setHomeSource } from "../store";
 import type { MangaSummary } from "../types";
 import MangaCard from "../components/MangaCard.vue";
 import Icon from "../components/Icon.vue";
+import { registerBackHandler } from "../back";
 
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
@@ -36,6 +37,15 @@ const loading = ref(false);
 const loadingMore = ref(false);
 const error = ref("");
 const showPicker = ref(false);
+// 抽屉打开时，返回键先关抽屉
+let unregisterPicker: (() => void) | undefined;
+watch(showPicker, (open) => {
+  unregisterPicker?.();
+  unregisterPicker = open
+    ? registerBackHandler(() => { showPicker.value = false; return true; })
+    : undefined;
+});
+onBeforeUnmount(() => unregisterPicker?.());
 let loadSeq = 0;
 
 async function loadFirst() {

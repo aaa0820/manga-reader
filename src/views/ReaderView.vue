@@ -2,7 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { resolveImageUrl } from "../platform";
 import { getSource } from "../sources";
-import { getProgress, setProgress } from "../store";
+import { getProgress, setProgress, settings, updateSettings } from "../store";
+import ReaderSettings from "../components/ReaderSettings.vue";
+import { registerBackHandler } from "../back";
 import type { Chapter } from "../types";
 import Icon from "../components/Icon.vue";
 
@@ -19,10 +21,17 @@ const emit = defineEmits<{
 }>();
 
 type Mode = "scroll" | "page";
-const MODE_KEY = "manga-reader:reader-mode";
-const mode = ref<Mode>(
-  (localStorage.getItem(MODE_KEY) as Mode | null) === "page" ? "page" : "scroll",
-);
+// 阅读模式来自阅读设置（默认模式），阅读器内切换也会写回设置
+const mode = computed<Mode>(() => settings.readerMode);
+const showSettings = ref(false);
+// 设置面板打开时，返回键先关面板
+let unregisterSettings: (() => void) | undefined;
+watch(showSettings, (open) => {
+  unregisterSettings?.();
+  unregisterSettings = open
+    ? registerBackHandler(() => { showSettings.value = false; return true; })
+    : undefined;
+});
 
 const pageUrls = ref<string[]>([]);
 const pageIndex = ref(0);
@@ -101,8 +110,7 @@ function setupObserver() {
 }
 
 function setMode(m: Mode) {
-  mode.value = m;
-  localStorage.setItem(MODE_KEY, m);
+  updateSettings({ readerMode: m });
   nextTick(() => {
     setupObserver();
     if (m === "scroll" && pageIndex.value > 0) {
@@ -133,12 +141,17 @@ function turnPage(delta: number) {
   window.scrollTo(0, 0);
 }
 
-/** 翻页模式：左/右三分之一翻页，中间切换工具栏。滚动模式：点按切换工具栏。 */
+/**
+ * 翻页模式：左/右三分之一翻页（方向按设置：右→左时点左侧下一页），
+ * 中间切换工具栏；点击翻页关闭时点按只切换工具栏。滚动模式同理。
+ */
 function onReaderClick(e: MouseEvent) {
-  if (mode.value === "page") {
+  if (showSettings.value) return;
+  if (mode.value === "page" && settings.tapToTurn) {
     const x = e.clientX / window.innerWidth;
-    if (x < 0.33) return turnPage(-1);
-    if (x > 0.67) return turnPage(1);
+    const rtl = settings.pageDirection === "rtl";
+    if (x < 0.33) return turnPage(rtl ? 1 : -1);
+    if (x > 0.67) return turnPage(rtl ? -1 : 1);
   }
   barsVisible.value = !barsVisible.value;
 }
@@ -154,9 +167,21 @@ function seekTo(value: number) {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  const rtl = settings.pageDirection === "rtl";
+  // 音量键翻页：前端能捕获到才生效（部分安卓 WebView 会先被系统拦截）
+  if (settings.volumeKeyTurn &&
+      ["AudioVolumeDown", "VolumeDown", "AudioVolumeUp", "VolumeUp"].includes(e.key)) {
+    e.preventDefault();
+    const delta = e.key.endsWith("Down") ? 1 : -1;
+    if (mode.value === "page") turnPage(delta);
+    else window.scrollBy({ top: delta * window.innerHeight * 0.85, behavior: "smooth" });
+    return;
+  }
   if (mode.value !== "page") return;
-  if (e.key === "ArrowRight" || e.key === " ") turnPage(1);
-  if (e.key === "ArrowLeft") turnPage(-1);
+  if (e.key === " " || e.key === "PageDown") turnPage(1);
+  else if (e.key === "PageUp") turnPage(-1);
+  else if (e.key === "ArrowRight") turnPage(rtl ? -1 : 1);
+  else if (e.key === "ArrowLeft") turnPage(rtl ? 1 : -1);
 }
 
 watch(pageIndex, (idx) => {
@@ -169,15 +194,74 @@ watch(pageIndex, (idx) => {
   });
 });
 
+/** 预加载：提前解码当前页之后的 N 页（Tauri 下图片已全量缓存到本地）。 */
+const preloaded = new Set<string>();
+function preload() {
+  const n = settings.preloadPages;
+  for (let i = pageIndex.value + 1; i <= pageIndex.value + n && i < pageUrls.value.length; i++) {
+    const url = pageUrls.value[i];
+    if (!url || preloaded.has(url)) continue;
+    preloaded.add(url);
+    const img = new Image();
+    img.src = url;
+    img.decode?.().catch(() => {});
+  }
+}
+watch([pageIndex, pageUrls, () => settings.preloadPages], preload);
+
+/* 保持屏幕常亮：WakeLock API，WebView 不支持时静默失效 */
+let wakeLock: { release: () => Promise<void> } | null = null;
+async function syncWakeLock() {
+  try {
+    if (settings.keepScreenOn && document.visibilityState === "visible" && !wakeLock) {
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (t: string) => Promise<{ release: () => Promise<void> }> };
+      };
+      wakeLock = (await nav.wakeLock?.request("screen")) ?? null;
+    } else if (!settings.keepScreenOn && wakeLock) {
+      await wakeLock.release();
+      wakeLock = null;
+    }
+  } catch {
+    wakeLock = null;
+  }
+}
+watch(() => settings.keepScreenOn, syncWakeLock);
+function onVisibility() {
+  if (document.visibilityState === "visible") {
+    wakeLock = null; // 切后台后锁会被系统释放，回来重新申请
+    syncWakeLock();
+  }
+}
+
+watch(mode, (m) => {
+  nextTick(() => {
+    setupObserver();
+    if (m === "scroll" && pageIndex.value > 0) {
+      scrollRoot.value
+        ?.querySelector(`[data-index="${pageIndex.value}"]`)
+        ?.scrollIntoView();
+    } else if (m === "page") {
+      window.scrollTo(0, 0);
+    }
+  });
+});
+
 watch(() => props.chapter.id, load);
 
 onMounted(() => {
   load();
   window.addEventListener("keydown", onKeydown);
+  document.addEventListener("visibilitychange", onVisibility);
+  syncWakeLock();
 });
 onBeforeUnmount(() => {
   observer?.disconnect();
   window.removeEventListener("keydown", onKeydown);
+  document.removeEventListener("visibilitychange", onVisibility);
+  wakeLock?.release().catch(() => {});
+  wakeLock = null;
+  unregisterSettings?.();
 });
 </script>
 
@@ -191,6 +275,10 @@ onBeforeUnmount(() => {
         <div class="r-manga">{{ mangaTitle }}</div>
         <div class="r-chapter">{{ chapterLabel(chapter) }}</div>
       </div>
+      <button class="icon-btn" aria-label="阅读设置"
+        @click="showSettings = !showSettings; barsVisible = true">
+        <Icon name="settings" :size="21" />
+      </button>
       <button class="mode-btn" @click="toggleMode">
         <Icon :name="mode === 'scroll' ? 'page' : 'scroll'" :size="17" />
         {{ mode === "scroll" ? "左右翻页" : "上下滚动" }}
@@ -211,6 +299,7 @@ onBeforeUnmount(() => {
         v-if="mode === 'scroll'"
         ref="scrollRoot"
         class="reader-scroll"
+        :style="{ gap: `${settings.pageGap}px` }"
         @click="onReaderClick"
       >
         <img
@@ -219,7 +308,7 @@ onBeforeUnmount(() => {
           :src="url"
           :data-index="i"
           :alt="`第 ${i + 1} 页`"
-          :loading="i < 3 ? 'eager' : 'lazy'"
+          :loading="i <= pageIndex + settings.preloadPages ? 'eager' : 'lazy'"
         />
       </div>
       <div v-else class="reader-page" @click="onReaderClick">
@@ -255,5 +344,17 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </template>
+
+    <div v-if="showSettings" class="reader-settings-mask" @click="showSettings = false">
+      <div class="reader-settings-panel" @click.stop>
+        <div class="reader-settings-head">
+          <span>阅读设置</span>
+          <button class="icon-btn" aria-label="关闭" @click="showSettings = false">
+            <Icon name="x" :size="20" />
+          </button>
+        </div>
+        <ReaderSettings />
+      </div>
+    </div>
   </div>
 </template>

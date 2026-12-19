@@ -96,6 +96,8 @@ function toggle() {
 }
 
 function continueReading() {
+  // chapters 已由源适配层排成阅读顺序（旧→新）：无进度从第一话开始，
+  // 有进度跳到进度话（找不到则回退第一话）。
   const p = progress.value;
   const target = p
     ? chapters.value.find((c) => c.id === p.chapterId) ?? chapters.value[0]

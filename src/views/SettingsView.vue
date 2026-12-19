@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { listSources } from "../sources";
 import { settings, setTheme } from "../store";
 import SourceManager from "../components/SourceManager.vue";
+import ReaderSettings from "../components/ReaderSettings.vue";
 import Icon from "../components/Icon.vue";
 
 const homeSourceName = computed(() => {
@@ -30,6 +31,12 @@ const homeSourceName = computed(() => {
         <span>首页展示源</span>
         <span class="settings-value">{{ homeSourceName }}（首页左上角切换）</span>
       </div>
+    </section>
+
+    <section class="settings-card">
+      <h2>阅读设置</h2>
+      <ReaderSettings />
+      <p class="manager-note">阅读器内点右上角齿轮也能快速调整。</p>
     </section>
 
     <section class="settings-card">
