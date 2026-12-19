@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { getProgress, store } from "../store";
 import { getSource } from "../sources";
-import CachedImage from "../components/CachedImage.vue";
+import MangaCard from "../components/MangaCard.vue";
+import Icon from "../components/Icon.vue";
 
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
   goSearch: [];
 }>();
 
-function progressLabel(sourceId: string, mangaId: string): string {
+function progressBadge(sourceId: string, mangaId: string): string | undefined {
   const p = getProgress(sourceId, mangaId);
-  return p ? `读到 ${p.chapterTitle}` : "还没开始读";
+  return p ? p.chapterTitle : undefined;
 }
 
 function sourceName(id: string): string {
@@ -24,26 +25,30 @@ function sourceName(id: string): string {
 
 <template>
   <div class="page">
-    <div v-if="store.shelf.length === 0" class="empty">
-      <p>书架还是空的。</p>
-      <p>去发现页找一部漫画，点「加入书架」就会出现在这里。</p>
-      <button class="primary" style="margin-top: 14px" @click="emit('goSearch')">
-        去发现漫画
+    <div class="page-head">
+      <h1>书架</h1>
+      <span v-if="store.shelf.length" class="head-sub">{{ store.shelf.length }} 部</span>
+    </div>
+
+    <div v-if="store.shelf.length === 0" class="empty-state">
+      <div class="empty-icon"><Icon name="book" :size="36" /></div>
+      <div class="empty-title">书架还是空的</div>
+      <p>去浏览页找一部漫画，在详情页点「加入书架」，就会出现在这里。</p>
+      <button class="btn-primary" @click="emit('goSearch')">
+        <Icon name="compass" :size="19" />去发现漫画
       </button>
     </div>
+
     <div v-else class="manga-grid">
-      <div
+      <MangaCard
         v-for="item in store.shelf"
         :key="`${item.sourceId}:${item.mangaId}`"
-        class="manga-card"
-        @click="emit('open', item.sourceId, item.mangaId)"
-      >
-        <div class="cover">
-          <CachedImage v-if="item.coverUrl" :src="item.coverUrl" :alt="item.title" loading="lazy" />
-        </div>
-        <div class="title">{{ item.title }}</div>
-        <div class="sub">{{ sourceName(item.sourceId) }} · {{ progressLabel(item.sourceId, item.mangaId) }}</div>
-      </div>
+        :title="item.title"
+        :cover-url="item.coverUrl"
+        :sub="sourceName(item.sourceId)"
+        :badge="progressBadge(item.sourceId, item.mangaId)"
+        @open="emit('open', item.sourceId, item.mangaId)"
+      />
     </div>
   </div>
 </template>
