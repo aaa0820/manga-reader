@@ -14,6 +14,7 @@
  * 通过原型链逃逸），只添加可信来源的源。
  */
 import { httpGet, httpRequest } from "../platform";
+import { hashBytes, hmacBytes } from "./convert";
 import type { Chapter, ExploreSection, MangaDetail, MangaSource, MangaSummary, PageImage } from "../types";
 
 export interface StoredSource {
@@ -101,31 +102,26 @@ function unsupported(api: string): never {
   throw new Error(`该源用到了暂不支持的 Venera API：${api}`);
 }
 
-function bytesToHex(buf: ArrayBuffer): string {
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+function bytesToHex(buf: ArrayBuffer | Uint8Array): string {
+  return [...new Uint8Array(buf as ArrayBuffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-async function digest(name: string, data: ArrayBuffer): Promise<ArrayBuffer> {
-  if (!crypto?.subtle) unsupported(`Convert.${name}（当前环境无 WebCrypto）`);
-  return crypto.subtle.digest(name, data);
-}
+const toBuffer = (b: Uint8Array): ArrayBuffer =>
+  b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+// Venera 的 Convert 全部同步返回，源会直接把结果塞进 headers/URL，
+// 不能用 WebCrypto 的异步 digest/sign（Promise 会被序列化成 {}）。
 const Convert = {
   encodeUtf8: (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer,
   decodeUtf8: (b: ArrayBuffer) => new TextDecoder().decode(b),
   encodeBase64: (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))),
   decodeBase64: (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).buffer as ArrayBuffer,
-  md5: () => unsupported("Convert.md5"),
-  sha1: (b: ArrayBuffer) => digest("SHA-1", b),
-  sha256: (b: ArrayBuffer) => digest("SHA-256", b),
-  sha512: (b: ArrayBuffer) => digest("SHA-512", b),
-  hmac: async (key: ArrayBuffer, value: ArrayBuffer, hash: string) => {
-    if (!crypto?.subtle) unsupported("Convert.hmac");
-    const algo = { md5: "", sha1: "SHA-1", sha256: "SHA-256", sha512: "SHA-512" }[hash.toLowerCase()];
-    if (!algo) unsupported(`Convert.hmac(${hash})`);
-    const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: algo }, false, ["sign"]);
-    return crypto.subtle.sign("HMAC", k, value);
-  },
-  hmacString: async (key: ArrayBuffer, value: ArrayBuffer, hash: string) =>
-    bytesToHex(await Convert.hmac(key, value, hash)),
+  md5: (b: ArrayBuffer) => toBuffer(hashBytes("md5", new Uint8Array(b))),
+  sha1: (b: ArrayBuffer) => toBuffer(hashBytes("sha1", new Uint8Array(b))),
+  sha256: (b: ArrayBuffer) => toBuffer(hashBytes("sha256", new Uint8Array(b))),
+  sha512: (b: ArrayBuffer) => toBuffer(hashBytes("sha512", new Uint8Array(b))),
+  hmac: (key: ArrayBuffer, value: ArrayBuffer, hash: string) =>
+    toBuffer(hmacBytes(new Uint8Array(key), new Uint8Array(value), hash)),
+  hmacString: (key: ArrayBuffer, value: ArrayBuffer, hash: string) =>
+    bytesToHex(hmacBytes(new Uint8Array(key), new Uint8Array(value), hash)),
   decryptAesEcb: () => unsupported("Convert.decryptAesEcb"),
   decryptAesCbc: () => unsupported("Convert.decryptAesCbc"),
   decryptAesCfb: () => unsupported("Convert.decryptAesCfb"),
@@ -194,6 +190,28 @@ function makeNetwork(stored: StoredSource) {
     else if (data instanceof ArrayBuffer) body = new TextDecoder().decode(data);
     else if (data != null) body = JSON.stringify(data);
     const res = await httpRequest(method, url, h, body);
+    // 自动保存响应 Set-Cookie（部分站点先种 cookie 再放行，和浏览器行为一致）
+    const setCookie = Object.entries(res.headers ?? {})
+      .find(([k]) => k.toLowerCase() === "set-cookie")?.[1];
+    if (setCookie) {
+      try {
+        const domain = new URL(url).hostname;
+        const list = stored.cookies[domain] ?? [];
+        for (const part of setCookie.split(/,(?=[^;,]+=)/)) {
+          const pair = part.split(";")[0].trim();
+          const eq = pair.indexOf("=");
+          if (eq <= 0) continue;
+          const name = pair.slice(0, eq).trim();
+          const value = pair.slice(eq + 1).trim();
+          const idx = list.findIndex((c) => c.name === name);
+          if (!value) { if (idx >= 0) list.splice(idx, 1); continue; }
+          if (idx >= 0) list[idx].value = value;
+          else list.push({ name, value, domain });
+        }
+        stored.cookies[domain] = list;
+        persist(stored);
+      } catch { /* cookie 解析失败不影响请求本身 */ }
+    }
     return { status: res.status, headers: res.headers ?? {}, body: res.body };
   };
   return {
@@ -462,6 +480,53 @@ function buildExplore(stored: StoredSource, id: string): ExploreSection[] {
   return sections;
 }
 
+const CN_NUM: Record<string, number> = {
+  零: 0, 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5,
+  六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 百: 100, 千: 1000,
+};
+function parseCnNumber(s: string): number | null {
+  if (!s) return null;
+  let total = 0, current = 0;
+  for (const ch of s) {
+    const v = CN_NUM[ch];
+    if (v === undefined) return null;
+    if (v >= 10) {
+      total += (current || 1) * v;
+      current = 0;
+    } else current = v;
+  }
+  return total + current;
+}
+/** 从章节标题里提取话数：第19话 / 19 / 第十九章 / 卷3 等，提不到返回 null。 */
+function chapterNumber(title: string): number | null {
+  const t = title.replace(/[０-９]/g, (c) => String(c.charCodeAt(0) - 0xfee0));
+  let m = t.match(/第\s*(\d+(?:\.\d+)?)\s*[话話章回卷集]/)
+    ?? t.match(/^\s*(?:卷|第)?\s*(\d+(?:\.\d+)?)\s*(?:[话話章回卷集]|$)/)
+    ?? t.match(/(\d+(?:\.\d+)?)\s*[话話章回]/);
+  if (m) return parseFloat(m[1]);
+  m = t.match(/第\s*([零一二两兩三四五六七八九十百千]+)\s*[话話章回卷集]/);
+  if (m) return parseCnNumber(m[1]);
+  return null;
+}
+/**
+ * 把源给的章节排成阅读顺序（旧→新）。
+ * Venera 文档没规定 chapters 顺序，各源不一：Komiic/包子等本身正序，
+ * 有些源新→旧。按标题里的话数趋势判断：降序才反转，升序或判断不了
+ * 就保留源的原始顺序（不再无条件反转，那会让「开始阅读」跳到最新话）。
+ */
+function orderChapters(entries: [string, string][]): [string, string][] {
+  const nums = entries
+    .map(([, title]) => chapterNumber(title))
+    .filter((n): n is number => n != null);
+  if (nums.length < 2) return entries;
+  let asc = 0, desc = 0;
+  for (let i = 1; i < nums.length; i++) {
+    if (nums[i] > nums[i - 1]) asc++;
+    else if (nums[i] < nums[i - 1]) desc++;
+  }
+  return desc > asc ? [...entries].reverse() : entries;
+}
+
 export function adaptSource(stored: StoredSource): MangaSource {
   const id = `venera:${stored.key}`;
   let infoCache: { mangaId: string; promise: Promise<AnyObj> } | null = null;
@@ -530,8 +595,7 @@ export function adaptSource(stored: StoredSource): MangaSource {
             : [[String(k), prefix + String(v)]] as [string, string][]);
       };
       const entries = flatten(ch, "");
-      // Venera 源的章节通常新->旧排列，反转成阅读顺序
-      return entries.reverse().map(([cid, title]): Chapter => ({ id: cid, title }));
+      return orderChapters(entries).map(([cid, title]): Chapter => ({ id: cid, title }));
     },
     async pages(chapterId, mangaId) {
       const inst = instance(stored);
