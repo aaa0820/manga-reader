@@ -7,12 +7,13 @@ import {
 import {
   addSourceFromUrl, getSourceSettings, loadStoredSources,
   removeStoredSource, runSourceSettingCallback, setSourceSetting,
-  setStoredSourceEnabled,
+  setStoredSourceAdult, setStoredSourceEnabled,
   type SourceSettingDef, type StoredSource,
 } from "../sources/venera";
 import { getLastSourceUrl, setLastSourceUrl } from "../sourceRepos";
 import { settings } from "../store";
 import { registerBackHandler } from "../back";
+import SourceMigration from "./SourceMigration.vue";
 
 /**
  * 源管理（参考插件管理页）：标题 + 插件仓库入口 + 添加单个源、
@@ -97,6 +98,15 @@ async function addByUrl(url: string, description?: string, remember = false) {
 function toggleEnabled(card: SourceCard) {
   // 允许全部停用：首页/搜索有无源空状态引导去插件仓库
   setStoredSourceEnabled(card.stored.key, !card.enabled);
+  refresh();
+}
+function toggleAdult(card: SourceCard) {
+  const adult = !card.stored.adult;
+  setStoredSourceAdult(card.stored.key, adult);
+  msg.value = adult
+    ? `已把「${card.name}」标记为成人源（NSFW 安全模式在设置 → 屏蔽与隐私开启）`
+    : `已取消「${card.name}」的成人源标记`;
+  menuId.value = null;
   refresh();
 }
 function togglePin(card: SourceCard) {
@@ -226,6 +236,7 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
             <span v-if="card.pinned" class="src-badge src-badge-pin">顶置</span>
             <span class="src-card-name">{{ card.name }}</span>
             <span v-if="card.id === homeSourceId" class="src-badge src-badge-home">首页源</span>
+            <span v-if="card.stored.adult" class="src-badge src-badge-adult">18+</span>
             <span class="src-card-spacer" />
             <button
               class="switch" :class="{ on: card.enabled }" role="switch"
@@ -245,6 +256,9 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
                 </button>
                 <button @click="togglePin(card)">
                   <Icon name="pin" :size="16" />{{ card.pinned ? "取消置顶" : "置顶" }}
+                </button>
+                <button @click="toggleAdult(card)">
+                  <Icon name="shield" :size="16" />{{ card.stored.adult ? "取消成人标记" : "标记为成人源" }}
                 </button>
                 <button class="danger" @click="remove(card)">
                   <Icon name="trash" :size="16" />{{ confirmRemoveId === card.id ? "确认删除" : "删除" }}
@@ -302,5 +316,7 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
           : "没有符合筛选的源" }}
       </p>
     </div>
+
+    <SourceMigration />
   </div>
 </template>
