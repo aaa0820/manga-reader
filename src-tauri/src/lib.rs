@@ -52,6 +52,7 @@ fn apply_headers(
 pub struct HttpResponse {
     status: u16,
     body: String,
+    headers: HashMap<String, String>,
 }
 
 /// GET 请求，返回状态码与文本 body（JSON 接口用）。
@@ -73,6 +74,42 @@ async fn http_get(
     Ok(HttpResponse {
         status,
         body: String::from_utf8_lossy(&bytes).into_owned(),
+        headers: HashMap::new(),
+    })
+}
+
+/// 通用请求（源插件 Network.post/put/patch/delete 用），body 为文本。
+#[tauri::command]
+async fn http_request(
+    method: String,
+    url: String,
+    headers: HashMap<String, String>,
+    body: Option<String>,
+) -> Result<HttpResponse, String> {
+    let m = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
+        .map_err(|e| format!("非法请求方法 {method}: {e}"))?;
+    let mut req = apply_headers(client().request(m, &url), &headers)?;
+    if let Some(b) = body {
+        req = req.body(b);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("请求失败 {url}: {e}"))?;
+    let status = resp.status().as_u16();
+    let resp_headers: HashMap<String, String> = resp
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_string())))
+        .collect();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取响应失败 {url}: {e}"))?;
+    Ok(HttpResponse {
+        status,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+        headers: resp_headers,
     })
 }
 
@@ -142,7 +179,7 @@ async fn cache_image(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![http_get, cache_image])
+        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
