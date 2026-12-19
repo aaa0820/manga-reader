@@ -14,6 +14,7 @@ const props = defineProps<{
   mangaTitle: string;
   chapter: Chapter;
   chapters: Chapter[];
+  coverUrl?: string;
 }>();
 const emit = defineEmits<{
   back: [];
@@ -127,6 +128,13 @@ function toggleMode() {
   setMode(mode.value === "scroll" ? "page" : "scroll");
 }
 
+/** 进度滑杆填充比例（主色段） */
+const sliderPercent = computed(() =>
+  pageUrls.value.length > 1
+    ? (pageIndex.value / (pageUrls.value.length - 1)) * 100
+    : 100,
+);
+
 function turnPage(delta: number) {
   const next = pageIndex.value + delta;
   if (next < 0) {
@@ -184,13 +192,19 @@ function onKeydown(e: KeyboardEvent) {
   else if (e.key === "ArrowLeft") turnPage(rtl ? 1 : -1);
 }
 
-watch(pageIndex, (idx) => {
+watch([pageIndex, pageUrls], ([idx]) => {
+  if (!pageUrls.value.length) return;
   setProgress({
     sourceId: props.sourceId,
     mangaId: props.mangaId,
     chapterId: props.chapter.id,
     chapterTitle: chapterLabel(props.chapter),
     pageIndex: idx,
+    mangaTitle: props.mangaTitle,
+    coverUrl: props.coverUrl,
+    chapterIndex: chapterIdx.value >= 0 ? chapterIdx.value : undefined,
+    chapterTotal: props.chapters.length || undefined,
+    pageTotal: pageUrls.value.length || undefined,
   });
 });
 
@@ -268,20 +282,24 @@ onBeforeUnmount(() => {
 <template>
   <div class="reader">
     <div class="reader-bar top" :class="{ 'hidden-top': !barsVisible }">
-      <button class="icon-btn" aria-label="返回" @click="emit('back')">
-        <Icon name="back" :size="23" />
+      <button class="reader-round-btn" aria-label="返回" @click="emit('back')">
+        <Icon name="back" :size="22" />
       </button>
       <div class="r-titles">
         <div class="r-manga">{{ mangaTitle }}</div>
         <div class="r-chapter">{{ chapterLabel(chapter) }}</div>
       </div>
-      <button class="icon-btn" aria-label="阅读设置"
-        @click="showSettings = !showSettings; barsVisible = true">
-        <Icon name="settings" :size="21" />
+      <button
+        class="reader-round-btn"
+        :aria-label="mode === 'scroll' ? '切换到左右翻页' : '切换到上下滚动'"
+        :title="mode === 'scroll' ? '左右翻页' : '上下滚动'"
+        @click="toggleMode"
+      >
+        <Icon :name="mode === 'scroll' ? 'page' : 'scroll'" :size="20" />
       </button>
-      <button class="mode-btn" @click="toggleMode">
-        <Icon :name="mode === 'scroll' ? 'page' : 'scroll'" :size="17" />
-        {{ mode === "scroll" ? "左右翻页" : "上下滚动" }}
+      <button class="reader-round-btn" aria-label="阅读设置"
+        @click="showSettings = !showSettings; barsVisible = true">
+        <Icon name="settings" :size="20" />
       </button>
     </div>
 
@@ -316,41 +334,71 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="reader-bar bottom" :class="{ 'hidden-bottom': !barsVisible }">
-        <button
-          class="icon-btn"
-          aria-label="上一话"
-          :disabled="!prevChapter"
-          @click="prevChapter && emit('changeChapter', prevChapter)"
-        >
-          <Icon name="prev" :size="22" />
-        </button>
-        <span class="page-label">{{ pageIndex + 1 }} / {{ pageUrls.length }}</span>
-        <input
-          class="reader-slider"
-          type="range"
-          min="1"
-          :max="Math.max(pageUrls.length, 1)"
-          :value="pageIndex + 1"
-          aria-label="阅读进度"
-          @input="seekTo(Number(($event.target as HTMLInputElement).value))"
-        />
-        <button
-          class="icon-btn"
-          aria-label="下一话"
-          :disabled="!nextChapter"
-          @click="nextChapter && emit('changeChapter', nextChapter)"
-        >
-          <Icon name="next" :size="22" />
-        </button>
+        <div class="reader-bottom-row">
+          <button
+            class="reader-round-btn"
+            aria-label="上一话"
+            :disabled="!prevChapter"
+            @click="prevChapter && emit('changeChapter', prevChapter)"
+          >
+            <Icon name="prev" :size="21" />
+          </button>
+          <span class="page-label">{{ pageIndex + 1 }} / {{ pageUrls.length }}</span>
+          <input
+            class="reader-slider"
+            type="range"
+            min="1"
+            :max="Math.max(pageUrls.length, 1)"
+            :value="pageIndex + 1"
+            :style="{
+              background: `linear-gradient(to right, var(--primary) ${sliderPercent}%, rgba(255,255,255,0.28) ${sliderPercent}%)`,
+            }"
+            aria-label="阅读进度"
+            @input="seekTo(Number(($event.target as HTMLInputElement).value))"
+          />
+          <button
+            class="reader-round-btn"
+            aria-label="下一话"
+            :disabled="!nextChapter"
+            @click="nextChapter && emit('changeChapter', nextChapter)"
+          >
+            <Icon name="next" :size="21" />
+          </button>
+        </div>
+        <div class="reader-quick-row">
+          <div class="reader-chip" role="group" aria-label="阅读模式">
+            <button :class="{ active: mode === 'scroll' }" @click="setMode('scroll')">
+              上下滚动
+            </button>
+            <button :class="{ active: mode === 'page' }" @click="setMode('page')">
+              左右翻页
+            </button>
+          </div>
+          <div class="reader-chip" role="group" aria-label="翻页方向">
+            <button
+              :class="{ active: settings.pageDirection === 'ltr' }"
+              @click="updateSettings({ pageDirection: 'ltr' })"
+            >
+              左→右
+            </button>
+            <button
+              :class="{ active: settings.pageDirection === 'rtl' }"
+              @click="updateSettings({ pageDirection: 'rtl' })"
+            >
+              右→左
+            </button>
+          </div>
+        </div>
       </div>
     </template>
 
     <div v-if="showSettings" class="reader-settings-mask" @click="showSettings = false">
       <div class="reader-settings-panel" @click.stop>
+        <div class="reader-settings-grip" aria-hidden="true"></div>
         <div class="reader-settings-head">
           <span>阅读设置</span>
-          <button class="icon-btn" aria-label="关闭" @click="showSettings = false">
-            <Icon name="x" :size="20" />
+          <button class="reader-round-btn small" aria-label="关闭" @click="showSettings = false">
+            <Icon name="x" :size="18" />
           </button>
         </div>
         <ReaderSettings />
