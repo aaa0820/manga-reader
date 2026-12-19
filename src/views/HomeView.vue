@@ -12,8 +12,7 @@ const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
   search: [sourceId: string, keyword: string];
   goHistory: [];
-  goShelf: [];
-  goSettings: [];
+  goSources: [];
 }>();
 
 const sources = computed(() => listSources());
@@ -299,7 +298,7 @@ onMounted(loadFirst);
           <button
             class="sheet-round-btn"
             aria-label="漫画源管理"
-            @click="showPicker = false; emit('goSettings')"
+            @click="showPicker = false; emit('goSources')"
           >
             <Icon name="settings" :size="20" />
           </button>
@@ -327,7 +326,7 @@ onMounted(loadFirst);
       </section>
     </div>
 
-    <!-- 快捷入口：高透毛玻璃面板浮在大图上，只放底栏/顶部没有的功能 -->
+    <!-- 快捷入口：高透毛玻璃面板浮在大图上；历史只在这里进（书架在底栏，不重复放） -->
     <div v-if="showQuick" class="quick-mask" @click.self="showQuick = false">
       <section class="quick-panel" role="dialog" aria-label="快捷入口">
         <div class="quick-head">
@@ -352,6 +351,9 @@ onMounted(loadFirst);
         </button>
 
         <div class="quick-grid">
+          <button class="quick-item" @click="quickAction(() => emit('goHistory'))">
+            <span class="quick-circle"><Icon name="history" :size="22" /></span>历史
+          </button>
           <button class="quick-item" @click="goCategories">
             <span class="quick-circle"><Icon name="grid" :size="22" /></span>全部分类
           </button>

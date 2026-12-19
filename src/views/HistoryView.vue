@@ -15,6 +15,7 @@ import Icon from "../components/Icon.vue";
  */
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
+  back: [];
   goSearch: [];
   read: [
     sourceId: string,
@@ -173,10 +174,15 @@ watch(activeIdx, () => (confirmDelete.value = false));
 
 <template>
   <div class="page">
-    <div class="page-head-lg">
-      <h1>阅读历史</h1>
-      <p v-if="items.length">{{ items.length }} 条记录 · 接着上次的进度继续看</p>
-      <p v-else>读过的漫画会出现在这里</p>
+    <div class="page-head-lg page-head-back">
+      <button class="round-btn" aria-label="返回首页" @click="emit('back')">
+        <Icon name="back" :size="22" />
+      </button>
+      <div>
+        <h1>阅读历史</h1>
+        <p v-if="items.length">{{ items.length }} 条记录 · 接着上次的进度继续看</p>
+        <p v-else>读过的漫画会出现在这里</p>
+      </div>
     </div>
 
     <EmptyState

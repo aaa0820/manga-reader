@@ -2,7 +2,6 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { listSources } from "../sources";
 import { ACCENTS, settings, setAccent, setTheme } from "../store";
-import SourceManager from "../components/SourceManager.vue";
 import ReaderSettings from "../components/ReaderSettings.vue";
 import Icon from "../components/Icon.vue";
 import { registerBackHandler } from "../back";
@@ -13,13 +12,12 @@ import { registerBackHandler } from "../back";
  * 点进二级页才是具体设置项（Preference 分组：小标题 + 行式开关/单选）。
  * 不把所有设置平铺在一个长页面里。视觉保持浅色大圆角风格。
  */
-type Category = "appearance" | "reader" | "sources" | "about";
+type Category = "appearance" | "reader" | "about";
 const sub = ref<Category | null>(null);
 
 const TITLES: Record<Category, { title: string; sub: string }> = {
   appearance: { title: "外观", sub: "主题、风格色与首页展示" },
   reader: { title: "阅读", sub: "阅读器翻页与显示偏好" },
-  sources: { title: "漫画源", sub: "添加、启停与源设置" },
   about: { title: "关于", sub: "版本与软件说明" },
 };
 
@@ -52,7 +50,6 @@ const homeSourceName = computed(() => {
   if (picked?.explore?.length) return picked.name;
   return sources.find((s) => s.explore?.length)?.name ?? "—";
 });
-const sourceCount = computed(() => listSources().length);
 const accentName = computed(
   () => ACCENTS.find((a) => a.id === settings.accent)?.name ?? "雾蓝",
 );
@@ -75,12 +72,6 @@ const categories = computed<
     }${settings.volumeKeyTurn ? " · 音量键翻页" : ""}`,
   },
   {
-    id: "sources",
-    icon: "layers",
-    title: "漫画源",
-    summary: `共 ${sourceCount.value} 个源 · 添加、启停与源设置`,
-  },
-  {
     id: "about",
     icon: "info",
     title: "关于",
@@ -95,7 +86,7 @@ const categories = computed<
     <template v-if="!sub">
       <div class="page-head-lg">
         <h1>设置</h1>
-        <p>外观、漫画源与阅读偏好</p>
+        <p>外观与阅读偏好</p>
       </div>
       <section class="set-card set-cat-card">
         <button
@@ -193,20 +184,6 @@ const categories = computed<
         <section class="set-card">
           <ReaderSettings grouped />
           <p class="set-note">阅读器内点右上角齿轮也能快速调整。</p>
-        </section>
-      </template>
-
-      <!-- 漫画源 -->
-      <template v-else-if="sub === 'sources'">
-        <section class="set-card">
-          <div class="set-row set-row-head-only">
-            <span class="set-icon"><Icon name="layers" :size="21" /></span>
-            <span class="set-main">
-              <span class="set-title">漫画源管理</span>
-              <small>共 {{ sourceCount }} 个源 · 添加、启停与源设置</small>
-            </span>
-          </div>
-          <SourceManager />
         </section>
       </template>
 
