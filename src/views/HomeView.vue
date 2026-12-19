@@ -327,13 +327,13 @@ onMounted(loadFirst);
       </section>
     </div>
 
-    <!-- 快捷入口：毛玻璃大面板 -->
+    <!-- 快捷入口：高透毛玻璃面板浮在大图上，只放底栏/顶部没有的功能 -->
     <div v-if="showQuick" class="quick-mask" @click.self="showQuick = false">
       <section class="quick-panel" role="dialog" aria-label="快捷入口">
         <div class="quick-head">
           <span>快捷入口</span>
           <button class="sheet-round-btn" aria-label="关闭" @click="showQuick = false">
-            <Icon name="x" :size="19" />
+            <Icon name="x" :size="17" />
           </button>
         </div>
 
@@ -341,45 +341,30 @@ onMounted(loadFirst);
           class="quick-source-card"
           @click="showQuick = false; showPicker = true"
         >
-          <span class="home-source-icon"><Icon name="grid" :size="20" /></span>
+          <span class="home-source-icon"><Icon name="grid" :size="19" /></span>
           <span class="quick-source-main">
             <span class="quick-source-name">{{ current.name }}</span>
             <small>
               {{ sections.length ? `${sections.length} 个分区 · ` : "" }}轻点切换漫画源
             </small>
           </span>
-          <Icon name="chevronRight" :size="20" class="quick-source-chev" />
+          <Icon name="chevronRight" :size="18" class="quick-source-chev" />
         </button>
 
         <div class="quick-grid">
-          <button class="quick-item" @click="showQuick = false; showPicker = true">
-            <span class="quick-circle"><Icon name="swap" :size="24" /></span>换源
-          </button>
           <button class="quick-item" @click="goCategories">
-            <span class="quick-circle"><Icon name="grid" :size="24" /></span>全部分类
-          </button>
-          <button class="quick-item" @click="quickAction(() => emit('goHistory'))">
-            <span class="quick-circle"><Icon name="history" :size="24" /></span>历史
-          </button>
-          <button class="quick-item" @click="quickAction(() => emit('goShelf'))">
-            <span class="quick-circle"><Icon name="heart" :size="24" /></span>书架
-          </button>
-          <button class="quick-item" @click="quickAction(() => emit('search', current.id, ''))">
-            <span class="quick-circle"><Icon name="search" :size="24" /></span>搜索
+            <span class="quick-circle"><Icon name="grid" :size="22" /></span>全部分类
           </button>
           <button class="quick-item" @click="quickAction(loadFirst)">
-            <span class="quick-circle"><Icon name="refresh" :size="24" /></span>刷新
+            <span class="quick-circle"><Icon name="refresh" :size="22" /></span>刷新
           </button>
           <button
             class="quick-item"
             @click="setTheme(settings.theme === 'light' ? 'dark' : 'light')"
           >
             <span class="quick-circle">
-              <Icon :name="settings.theme === 'light' ? 'moon' : 'sun'" :size="24" />
+              <Icon :name="settings.theme === 'light' ? 'moon' : 'sun'" :size="22" />
             </span>{{ settings.theme === "light" ? "深色" : "浅色" }}
-          </button>
-          <button class="quick-item" @click="quickAction(() => emit('goSettings'))">
-            <span class="quick-circle"><Icon name="settings" :size="24" /></span>设置
           </button>
         </div>
 
@@ -400,7 +385,7 @@ onMounted(loadFirst);
                   settings.theme === 'dark' ? a.dark.primary : a.light.primary
                 } 50%)`,
               }"
-            ><Icon v-if="settings.accent === a.id" name="sparkles" :size="20" /></span>
+            ><Icon v-if="settings.accent === a.id" name="sparkles" :size="16" /></span>
             <span class="quick-style-name">{{ a.name }}</span>
           </button>
         </div>
