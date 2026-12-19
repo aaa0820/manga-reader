@@ -289,9 +289,16 @@ async fn cache_image(
     let headers = parse_headers(&headers);
     let path = cache_file_path(&app, &url)?;
     if path.exists() {
-        let head_ok = std::fs::read(&path)
-            .map(|b| looks_like_image(&b))
-            .unwrap_or(false);
+        // 只读文件头 16 字节验魔数；旧实现整文件读入内存，
+        // 每张封面/页命中缓存都要读一遍完整图片，是明显的卡顿源。
+        let head_ok = (|| {
+            use std::io::Read;
+            let mut f = std::fs::File::open(&path).ok()?;
+            let mut head = [0u8; 16];
+            let n = f.read(&mut head).ok()?;
+            Some(looks_like_image(&head[..n]))
+        })()
+        .unwrap_or(false);
         if head_ok {
             return Ok(path.to_string_lossy().into_owned());
         }
@@ -324,10 +331,184 @@ async fn cache_image(
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// 图片缓存目录（与 cache_file_path 同一位置）。
+fn image_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("拿不到缓存目录: {e}"))?
+        .join("images"))
+}
+
+#[derive(Serialize)]
+pub struct CacheStats {
+    bytes: u64,
+    files: u64,
+}
+
+/// 图片缓存占用（设置页「存储与缓存」显示）。
+#[tauri::command]
+async fn cache_stats(app: AppHandle) -> Result<CacheStats, String> {
+    // 同步命令在 Tauri 里跑主线程，遍历上万缓存文件会冻住界面；
+    // 挪到 blocking 线程池执行（clear/export 同理）。
+    tokio::task::spawn_blocking(move || cache_stats_inner(&app))
+        .await
+        .map_err(|e| format!("统计缓存失败: {e}"))?
+}
+
+fn cache_stats_inner(app: &AppHandle) -> Result<CacheStats, String> {
+    let dir = image_cache_dir(app)?;
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    bytes += meta.len();
+                    files += 1;
+                }
+            }
+        }
+    }
+    Ok(CacheStats { bytes, files })
+}
+
+/// 清空图片缓存（只删 images 目录里的文件），返回清掉的字节数。
+#[tauri::command]
+async fn clear_image_cache(app: AppHandle) -> Result<u64, String> {
+    tokio::task::spawn_blocking(move || clear_image_cache_inner(&app))
+        .await
+        .map_err(|e| format!("清空缓存失败: {e}"))?
+}
+
+fn clear_image_cache_inner(app: &AppHandle) -> Result<u64, String> {
+    let dir = image_cache_dir(app)?;
+    let mut freed = 0u64;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() && std::fs::remove_file(entry.path()).is_ok() {
+                    freed += meta.len();
+                }
+            }
+        }
+    }
+    Ok(freed)
+}
+
+/// 备份导出落盘：优先写系统下载目录，写不了（安卓作用域存储等）
+/// 回退到应用数据目录 backups/，返回实际路径给前端提示用户。
+#[tauri::command]
+async fn export_backup_file(
+    app: AppHandle,
+    filename: String,
+    content: String,
+) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || export_backup_file_inner(&app, filename, content))
+        .await
+        .map_err(|e| format!("导出备份失败: {e}"))?
+}
+
+fn export_backup_file_inner(
+    app: &AppHandle,
+    filename: String,
+    content: String,
+) -> Result<String, String> {
+    // 只取文件名部分，防路径穿越
+    let safe_name = filename
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("manga-reader-backup.json")
+        .to_string();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(d) = app.path().download_dir() {
+        candidates.push(d);
+    }
+    if let Ok(d) = app.path().app_data_dir() {
+        candidates.push(d.join("backups"));
+    }
+    let mut last_err = String::from("拿不到可写目录");
+    for dir in candidates {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            last_err = format!("创建目录失败 {}: {e}", dir.display());
+            continue;
+        }
+        let path = dir.join(&safe_name);
+        match std::fs::write(&path, &content) {
+            Ok(()) => return Ok(path.to_string_lossy().into_owned()),
+            Err(e) => last_err = format!("写入失败 {}: {e}", path.display()),
+        }
+    }
+    Err(last_err)
+}
+
+
+/// 长按保存当前页：先确保图片已缓存，再复制到下载目录
+/// （写不了回退应用数据目录 saved-images/），返回实际路径。
+#[tauri::command]
+async fn save_image_file(
+    app: AppHandle,
+    url: String,
+    headers: serde_json::Value,
+    filename: String,
+) -> Result<String, String> {
+    let cached = cache_image(app.clone(), url, headers).await?;
+    let cached_path = PathBuf::from(&cached);
+    let ext = cached_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("jpg")
+        .to_string();
+    // 文件名只保留安全字符，防路径穿越；中文书名保留
+    let base: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') || (c as u32) > 0x2e7f {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = base.trim().trim_matches('.');
+    let base = if base.is_empty() { "manga-page" } else { base };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(d) = app.path().download_dir() {
+        candidates.push(d);
+    }
+    if let Ok(d) = app.path().picture_dir() {
+        candidates.push(d);
+    }
+    if let Ok(d) = app.path().app_data_dir() {
+        candidates.push(d.join("saved-images"));
+    }
+    let mut last_err = String::from("拿不到可写目录");
+    for dir in candidates {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            last_err = format!("创建目录失败 {}: {e}", dir.display());
+            continue;
+        }
+        let mut path = dir.join(format!("{base}.{ext}"));
+        if path.exists() {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            path = dir.join(format!("{base}-{ts}.{ext}"));
+        }
+        match std::fs::copy(&cached_path, &path) {
+            Ok(_) => return Ok(path.to_string_lossy().into_owned()),
+            Err(e) => last_err = format!("保存失败 {}: {e}", path.display()),
+        }
+    }
+    Err(last_err)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image])
+        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, export_backup_file, save_image_file])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
