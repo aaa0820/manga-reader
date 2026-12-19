@@ -100,6 +100,8 @@ export const mangadexSource: MangaSource = {
   id: "mangadex",
   name: "MangaDex（演示）",
   description: "MangaDex 官方公开 API，免登录演示源",
+  webUrl: "https://mangadex.org",
+  mangaWebUrl: (mangaId) => `https://mangadex.org/title/${mangaId}`,
 
   explore: [
     {

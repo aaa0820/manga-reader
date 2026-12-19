@@ -33,17 +33,31 @@ export interface StoredSource {
 
 const STORAGE_KEY = "manga-reader.venera-sources.v1";
 
+/**
+ * 已存源列表缓存：源代码文本全存在这份 JSON 里（可达 MB 级），
+ * listSources()/getSource() 又被书架每张卡、历史每条记录调用，
+ * 每次都 JSON.parse 全量代码会明显卡顿。解析一次后缓存，
+ * 所有写入都走 saveStoredSources 同步更新缓存。
+ * 注意返回的是缓存本体，调用方改动后必须 saveStoredSources 落盘。
+ */
+let storedCache: StoredSource[] | null = null;
+let adaptedCache: MangaSource[] | null = null;
+let adaptedSignature = "";
+
 export function loadStoredSources(): StoredSource[] {
+  if (storedCache) return storedCache;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     const list = raw ? (JSON.parse(raw) as StoredSource[]) : [];
-    return Array.isArray(list) ? list : [];
+    storedCache = Array.isArray(list) ? list : [];
   } catch {
-    return [];
+    storedCache = [];
   }
+  return storedCache;
 }
 
 function saveStoredSources(list: StoredSource[]) {
+  storedCache = list;
   localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
 }
 
@@ -53,6 +67,13 @@ function persist(stored: StoredSource) {
   if (i >= 0) list[i] = stored;
   else list.push(stored);
   saveStoredSources(list);
+}
+
+/** 备份恢复：整体替换已存源列表（调用方负责先校验格式）。 */
+export function replaceStoredSources(list: StoredSource[]) {
+  saveStoredSources(list);
+  instances.clear();
+  instanceStored.clear();
 }
 
 export function removeStoredSource(key: string) {
@@ -210,6 +231,45 @@ class HtmlDocument {
   dispose() { /* DOMParser 文档由 GC 回收 */ }
 }
 
+/* ---------- 拷贝漫画 API 节流队列 ----------
+ * api.copy2000.online 对并发/高频请求回 210 限流，详情页源代码里
+ * Promise.all 并行发 comic2 + query、章节分组也并行，互相触发限流。
+ * 全局串行队列（跨源实例共享）：同一时刻只发一个，相邻请求开始
+ * 间隔至少 1 秒。210 等待重试也在队列内进行，等待期间不放行
+ * 其他拷贝请求，避免把限流窗口越刷越长。封面走图片 CDN，不受影响。 */
+let copyQueue: Promise<unknown> = Promise.resolve();
+let copyLastStart = 0;
+function isCopyApi(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === "api.copy2000.online" || host.endsWith(".copy2000.online");
+  } catch { return false; }
+}
+function enqueueCopy<T>(task: () => Promise<T>): Promise<T> {
+  const run = async (): Promise<T> => {
+    const wait = copyLastStart + 1000 - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    copyLastStart = Date.now();
+    return task();
+  };
+  const p = copyQueue.then(run, run);
+  copyQueue = p.catch(() => undefined);
+  return p;
+}
+/** 解析 210 body 里的等待秒数：JSON message 里 "Expected available in N seconds" */
+function parse210Wait(body: string, headers: Record<string, string>): number | null {
+  const ra = Object.entries(headers ?? {}).find(([k]) => k.toLowerCase() === "retry-after")?.[1];
+  if (ra && /^\d+$/.test(ra.trim())) return parseInt(ra.trim(), 10);
+  let text = body ?? "";
+  try {
+    const j = JSON.parse(text) as { message?: unknown };
+    if (typeof j?.message === "string") text = j.message;
+  } catch { /* 非 JSON 就对原文匹配 */ }
+  const m = /Expected available in\s*(\d+)\s*seconds/i.exec(text)
+    ?? /(\d+)\s*seconds/i.exec(text);
+  return m ? parseInt(m[1], 10) : null;
+}
+
 function makeNetwork(stored: StoredSource) {
   const cookieHeader = (url: string): string => {
     try {
@@ -232,21 +292,44 @@ function makeNetwork(stored: StoredSource) {
     if (typeof data === "string") body = data;
     else if (data instanceof ArrayBuffer) body = new TextDecoder().decode(data);
     else if (data != null) body = JSON.stringify(data);
-    let res = await httpRequest(method, url, h, body);
-    // 拷贝漫画用非标准 210 表示限流（body 里 "Expected available in N
-    // seconds"），源只在 loadEp 里处理了等待重试，详情/搜索等路径直接
-    // 因 status!==200 抛 "Invalid status code: 210"。host 层按 body 给的
-    // 等待时间重试（最多 2 次、单次上限 60 秒），源拿到的是重试后的结果。
+    // 拷贝漫画用非标准 210 表示限流（body JSON 的 message 里
+    // "Expected available in N seconds"，源 loadEp 里就是这么解析的，
+    // 解析不到时源默认等 40 秒）。源只在 loadEp 处理了等待重试，
+    // 详情/搜索/首页等路径直接因 status!==200 抛
+    // "Invalid status code: 210"，host 层统一兜底：
+    // GET/HEAD 遇 210 最多重试 5 次，等待按 body 给的秒数 +1
+    // （单次上限 75 秒），解析不到按 5/10/15/20/25 秒递增兜底，
+    // 总等待预算 300 秒；仍 210 则抛中文限流说明，不再把英文
+    // Invalid status code 甩给用户。POST 不重试（评论 210 是
+    // 业务限制，源有自己的提示）。
     // 注意不能把 2xx 一律归一化成 200：210 不是成功，归一化会让源把
-    // 限流的错误 body 当数据解析，也会破坏源 loadEp 自己的 210 处理。
-    for (let attempt = 0; attempt < 2 && res.status === 210; attempt++) {
-      const wait = /Expected available in\s*(\d+)\s*seconds/i.exec(res.body ?? "");
-      if (!wait) break;
-      const waitSec = Math.min(parseInt(wait[1], 10) || 0, 60);
-      console.info(`[源:${stored.name}] 210 限流，等待 ${waitSec} 秒后重试`);
-      await new Promise((r) => setTimeout(r, (waitSec + 1) * 1000));
-      res = await httpRequest(method, url, h, body);
-    }
+    // 限流的错误 body 当数据解析。
+    // 拷贝 API 请求走全局串行节流队列（见 enqueueCopy）。
+    const doSend = async () => {
+      let res = await httpRequest(method, url, h, body);
+      const retryable = /^(GET|HEAD)$/i.test(method);
+      const fallbackWaits = [5, 10, 15, 20, 25];
+      let waitedTotal = 0;
+      for (let attempt = 0; retryable && res.status === 210 && attempt < 5; attempt++) {
+        const parsed = parse210Wait(res.body ?? "", res.headers ?? {});
+        const waitSec = parsed != null
+          ? Math.min(Math.max(parsed, 1) + 1, 75)
+          : fallbackWaits[attempt];
+        if (waitedTotal + waitSec > 300) break;
+        waitedTotal += waitSec;
+        console.info(`[源:${stored.name}] 210 限流，等待 ${waitSec} 秒后重试（第 ${attempt + 1}/5 次）`);
+        await new Promise((r) => setTimeout(r, waitSec * 1000));
+        copyLastStart = Date.now();
+        res = await httpRequest(method, url, h, body);
+      }
+      if (retryable && res.status === 210) {
+        throw new Error(
+          `${stored.name}限流（210）：请求太频繁，已自动等待重试仍被限流。` +
+          `请等一两分钟再点重试，期间别反复刷新。`);
+      }
+      return res;
+    };
+    const res = isCopyApi(url) ? await enqueueCopy(doSend) : await doSend();
     // 自动保存响应 Set-Cookie（部分站点先种 cookie 再放行，和浏览器行为一致）
     const setCookie = Object.entries(res.headers ?? {})
       .find(([k]) => k.toLowerCase() === "set-cookie")?.[1];
@@ -746,6 +829,18 @@ export function adaptSource(stored: StoredSource): MangaSource {
       return exploreCache.length ? exploreCache : undefined;
     },
     description: `Venera 源 v${stored.version || "?"}（用户添加）`,
+    // stored.url 优先是源声明的站点主页；若只是 .js 更新地址则不算原网页
+    webUrl: /^https?:\/\//.test(stored.url) && !/\.js(\?|$)/.test(stored.url)
+      ? stored.url
+      : undefined,
+    mangaWebUrl(mangaId) {
+      if (/^https?:\/\//.test(mangaId)) return mangaId;
+      const home = this.webUrl;
+      if (home && mangaId.startsWith("/")) {
+        try { return new URL(mangaId, home).href; } catch { return home; }
+      }
+      return home;
+    },
     async search(keyword, page = 1) {
       const inst = instance(stored);
       if (keyword.trim()) {
@@ -812,5 +907,15 @@ export function adaptSource(stored: StoredSource): MangaSource {
 }
 
 export function customSources(): MangaSource[] {
-  return loadStoredSources().filter((s) => s.enabled).map(adaptSource);
+  // 适配器也缓存：adaptSource 闭包里有 loadInfo/explore 缓存，
+  // 每次重建等于把这些缓存全丢掉，详情/章节会重复请求源站。
+  // 只在启用集合/名称/版本变化时重建；saveData/cookie 落盘不失效，
+  // 否则源请求中途写 cookie 就会把 loadInfo 缓存冲掉。
+  const enabled = loadStoredSources().filter((s) => s.enabled);
+  const signature = enabled.map((s) => `${s.key}@${s.version}:${s.name}`).join("|");
+  if (!adaptedCache || signature !== adaptedSignature) {
+    adaptedSignature = signature;
+    adaptedCache = enabled.map(adaptSource);
+  }
+  return adaptedCache;
 }
