@@ -10,7 +10,7 @@ import DetailView from "./views/DetailView.vue";
 import ReaderView from "./views/ReaderView.vue";
 import Icon from "./components/Icon.vue";
 import { consumeBackByOverlay } from "./back";
-import { isTauri } from "./platform";
+import { isAndroid, isTauri } from "./platform";
 
 /**
  * 简单状态机做页面切换，不引入路由库。
@@ -125,25 +125,55 @@ function goBack() {
 }
 
 /**
- * 安卓返回键/手势：WebView 有历史记录时先退历史。压一个陷阱状态，
- * popstate 时执行层级返回并重新压回，这样返回键永远被我们接管，
- * 真正退出走 Tauri exit API。桌面端 Esc 同理。
+ * 安卓返回键/手势：必须在原生层拦截，否则系统直接 finish Activity
+ * （真机实测：history 陷阱接不住，一按返回就回桌面）。
+ * Tauri 2.9+ 官方 API onBackButtonPress 注册后接管默认行为：
+ * 不再自动退历史/关闭，全部转发到这里的层级逻辑，
+ * 只有首页二次确认时才走 exit API 真正退出。
+ * history 陷阱仅作桌面/浏览器预览与注册失败时的兜底，
+ * 且与原生事件做跨来源去重，避免同一次返回触发两次层级。
  */
+let nativeBackListener: { unregister: () => Promise<void> } | undefined;
+let lastNativeBackAt = 0;
+let lastPopStateBackAt = 0;
+
+function onNativeBack() {
+  const now = Date.now();
+  if (now - lastPopStateBackAt < 500) return; // 同一次返回已被 popstate 处理
+  lastNativeBackAt = now;
+  goBack();
+}
 function onPopState() {
   history.pushState({ mangaReaderTrap: true }, "");
+  const now = Date.now();
+  if (now - lastNativeBackAt < 500) return; // 同一次返回已被原生事件处理
+  lastPopStateBackAt = now;
   goBack();
+}
+function installHistoryTrap() {
+  history.pushState({ mangaReaderTrap: true }, "");
+  window.addEventListener("popstate", onPopState);
 }
 function onKeydown(e: KeyboardEvent) {
   if (e.key === "Escape") goBack();
 }
-onMounted(() => {
-  history.pushState({ mangaReaderTrap: true }, "");
-  window.addEventListener("popstate", onPopState);
+onMounted(async () => {
   window.addEventListener("keydown", onKeydown);
+  if (isTauri && isAndroid) {
+    try {
+      const { onBackButtonPress } = await import("@tauri-apps/api/app");
+      nativeBackListener = await onBackButtonPress(onNativeBack);
+      return; // 原生已接管，不再压 history 陷阱
+    } catch {
+      /* 注册失败才走下面的兜底 */
+    }
+  }
+  installHistoryTrap();
 });
 onBeforeUnmount(() => {
   window.removeEventListener("popstate", onPopState);
   window.removeEventListener("keydown", onKeydown);
+  void nativeBackListener?.unregister().catch(() => {});
   clearTimeout(toastTimer);
 });
 
