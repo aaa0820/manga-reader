@@ -232,7 +232,21 @@ function makeNetwork(stored: StoredSource) {
     if (typeof data === "string") body = data;
     else if (data instanceof ArrayBuffer) body = new TextDecoder().decode(data);
     else if (data != null) body = JSON.stringify(data);
-    const res = await httpRequest(method, url, h, body);
+    let res = await httpRequest(method, url, h, body);
+    // 拷贝漫画用非标准 210 表示限流（body 里 "Expected available in N
+    // seconds"），源只在 loadEp 里处理了等待重试，详情/搜索等路径直接
+    // 因 status!==200 抛 "Invalid status code: 210"。host 层按 body 给的
+    // 等待时间重试（最多 2 次、单次上限 60 秒），源拿到的是重试后的结果。
+    // 注意不能把 2xx 一律归一化成 200：210 不是成功，归一化会让源把
+    // 限流的错误 body 当数据解析，也会破坏源 loadEp 自己的 210 处理。
+    for (let attempt = 0; attempt < 2 && res.status === 210; attempt++) {
+      const wait = /Expected available in\s*(\d+)\s*seconds/i.exec(res.body ?? "");
+      if (!wait) break;
+      const waitSec = Math.min(parseInt(wait[1], 10) || 0, 60);
+      console.info(`[源:${stored.name}] 210 限流，等待 ${waitSec} 秒后重试`);
+      await new Promise((r) => setTimeout(r, (waitSec + 1) * 1000));
+      res = await httpRequest(method, url, h, body);
+    }
     // 自动保存响应 Set-Cookie（部分站点先种 cookie 再放行，和浏览器行为一致）
     const setCookie = Object.entries(res.headers ?? {})
       .find(([k]) => k.toLowerCase() === "set-cookie")?.[1];
@@ -555,6 +569,26 @@ function normalizeExploreResult(
     `可能是源格式与当前兼容层不一致`);
 }
 
+/**
+ * 首页分区加载的 403 补充提示：不少中文站（如爱看漫 ikmmh.com）按 IP
+ * 地区封锁，返回纯 403「当前区域禁止访问」，源自己的报错往往只有状态码，
+ * 用户无从下手。host 层补一句可操作的原因；UA/Referer/Cookie 都已由源
+ * 自带并透传，这类封锁换头无效，只能换网络地区或换源设置里的域名。
+ */
+async function loadOr403Hint<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/\b403\b/.test(msg) && !/地区|区域/.test(msg)) {
+      throw new Error(
+        `${msg}。403 多为站点按 IP 地区封锁或反爬：可关 VPN/换网络地区重试，` +
+        `或在源设置里换可直接访问的域名；换 UA 一般无效`);
+    }
+    throw e;
+  }
+}
+
 function buildExplore(stored: StoredSource, id: string): ExploreSection[] {
   const inst = instance(stored);
   const sections: ExploreSection[] = [];
@@ -630,7 +664,12 @@ function buildExplore(stored: StoredSource, id: string): ExploreSection[] {
       },
     });
   }
-  return sections;
+  // 所有分区（发现/分类/排行榜）统一补 403 地区封锁提示
+  return sections.map((s) => ({
+    ...s,
+    load: (page: number, category?: number) =>
+      loadOr403Hint(() => s.load(page, category)),
+  }));
 }
 
 const CN_NUM: Record<string, number> = {
