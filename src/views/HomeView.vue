@@ -247,7 +247,7 @@ onMounted(loadFirst);
     </div>
 
     <template v-else>
-      <template v-if="parts.length">
+      <template v-if="parts.some((p) => p.items.length)">
         <section v-for="(part, pi) in parts" :key="pi" class="home-part">
           <h2 v-if="part.title" class="part-title">{{ part.title }}</h2>
           <div class="manga-grid">
@@ -275,7 +275,11 @@ onMounted(loadFirst);
       <div v-else class="empty-state">
         <div class="empty-icon"><Icon name="compass" :size="34" /></div>
         <div class="empty-title">这里暂时没有内容</div>
-        <p>换个分区或源看看。</p>
+        <p>
+          「{{ current.name }}」的「{{ section?.title }}」分区返回了空列表，
+          可能是源站暂时无数据、接口变化，或当前网络出口被源站拦截。
+        </p>
+        <button class="btn-tonal" :disabled="loading" @click="loadFirst">重试</button>
       </div>
 
       <p v-if="error" class="manager-msg">{{ error }}</p>
@@ -399,7 +403,7 @@ onMounted(loadFirst);
                   settings.theme === 'dark' ? a.dark.primary : a.light.primary
                 } 50%)`,
               }"
-            ></span>
+            ><Icon v-if="settings.accent === a.id" name="sparkles" :size="20" /></span>
             <span class="quick-style-name">{{ a.name }}</span>
           </button>
         </div>
