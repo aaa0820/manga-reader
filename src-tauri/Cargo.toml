@@ -20,3 +20,5 @@ serde_json = "1"
 # Rust 核心代抓网络请求（带自定义头解决图片防盗链）；用 rustls 避免系统 OpenSSL 依赖
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli"] }
 sha2 = "0.10"
+# 网络重试的异步等待（只用 time，其余由 tauri/reqwest 的 tokio 提供）
+tokio = { version = "1", features = ["time"] }
