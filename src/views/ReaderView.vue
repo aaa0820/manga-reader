@@ -325,12 +325,12 @@ onBeforeUnmount(() => {
           :key="i"
           :src="url"
           :data-index="i"
-          :alt="`第 ${i + 1} 页`"
+          alt=""
           :loading="i <= pageIndex + settings.preloadPages ? 'eager' : 'lazy'"
         />
       </div>
       <div v-else class="reader-page" @click="onReaderClick">
-        <img :src="pageUrls[pageIndex]" :alt="`第 ${pageIndex + 1} 页`" />
+        <img :src="pageUrls[pageIndex]" alt="" />
       </div>
 
       <div class="reader-bar bottom" :class="{ 'hidden-bottom': !barsVisible }">
