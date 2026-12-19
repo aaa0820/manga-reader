@@ -14,6 +14,9 @@ export const isTauri =
   typeof window !== "undefined" &&
   (window as TauriWindow).__TAURI_INTERNALS__ !== undefined;
 
+export const isAndroid =
+  typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+
 async function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(cmd, args);
@@ -52,16 +55,27 @@ export async function httpGetJson<T>(
  * Tauri 下先让 Rust 把图片缓存到本地，再用 asset 协议显示；
  * 失败或浏览器环境则原样返回（data: URI 直接返回）。
  */
-export async function resolveImageUrl(
+/** 同一 URL 的并发请求合并，避免列表页多图重复下载 */
+const inflight = new Map<string, Promise<string>>();
+
+export function resolveImageUrl(
   url: string,
   headers: Record<string, string> = {},
 ): Promise<string> {
-  if (!isTauri || url.startsWith("data:")) return url;
-  try {
-    const localPath = await invoke<string>("cache_image", { url, headers });
-    const { convertFileSrc } = await import("@tauri-apps/api/core");
-    return convertFileSrc(localPath);
-  } catch {
-    return url;
-  }
+  if (!isTauri || url.startsWith("data:")) return Promise.resolve(url);
+  const existing = inflight.get(url);
+  if (existing) return existing;
+  const task = (async () => {
+    try {
+      const localPath = await invoke<string>("cache_image", { url, headers });
+      const { convertFileSrc } = await import("@tauri-apps/api/core");
+      return convertFileSrc(localPath);
+    } catch {
+      return url;
+    } finally {
+      inflight.delete(url);
+    }
+  })();
+  inflight.set(url, task);
+  return task;
 }
