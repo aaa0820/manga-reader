@@ -75,13 +75,50 @@ export interface AppSettings {
   theme: "light" | "dark";
   /** 首页展示哪个源的发现页；空 = 第一个有 explore 的源 */
   homeSourceId: string;
+  /* 阅读设置 */
+  /** 默认阅读模式：上下滚动 / 左右翻页 */
+  readerMode: "scroll" | "page";
+  /** 翻页方向：ltr 左→右，rtl 右→左（日漫习惯，点左侧下一页） */
+  pageDirection: "ltr" | "rtl";
+  /** 点击左右区域翻页 */
+  tapToTurn: boolean;
+  /** 滚动模式页间间距（px） */
+  pageGap: number;
+  /** 图片预加载页数（提前解码当前页之后的 N 页） */
+  preloadPages: number;
+  /** 阅读时保持屏幕常亮（WakeLock API，WebView 不支持时自动失效） */
+  keepScreenOn: boolean;
+  /** 音量键翻页（前端能捕获到按键时生效） */
+  volumeKeyTurn: boolean;
 }
+
+const legacyReaderMode = (() => {
+  try {
+    return localStorage.getItem("manga-reader:reader-mode") === "page"
+      ? ("page" as const)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+})();
 
 export const settings = reactive<AppSettings>({
   theme: "light",
   homeSourceId: "",
+  readerMode: legacyReaderMode ?? "scroll",
+  pageDirection: "ltr",
+  tapToTurn: true,
+  pageGap: 0,
+  preloadPages: 3,
+  keepScreenOn: true,
+  volumeKeyTurn: true,
   ...load<Partial<AppSettings>>(SETTINGS_KEY, {}),
 });
+
+export function updateSettings(patch: Partial<AppSettings>) {
+  Object.assign(settings, patch);
+  save(SETTINGS_KEY, settings);
+}
 
 export function applyTheme() {
   document.documentElement.dataset.theme = settings.theme;

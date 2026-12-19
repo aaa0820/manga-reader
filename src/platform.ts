@@ -28,17 +28,42 @@ export interface HttpResponse {
   headers?: Record<string, string>;
 }
 
+/**
+ * headers 规范化：源插件可能传非字符串值（数字、数组，甚至未 await 的
+ * Promise），直接传给 Rust 会在反序列化时报
+ * "invalid type: map, expected a string"。统一转成字符串、过滤空值。
+ */
+export async function normalizeHeaders(
+  headers: Record<string, unknown> = {},
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const [name, raw] of Object.entries(headers ?? {})) {
+    if (!name.trim()) continue;
+    let value: unknown = raw;
+    if (value != null && typeof (value as { then?: unknown }).then === "function") {
+      value = await (value as Promise<unknown>).catch(() => null);
+    }
+    if (value == null) continue;
+    if (Array.isArray(value)) value = value.filter((v) => v != null).join(", ");
+    else if (typeof value === "object") value = JSON.stringify(value);
+    const s = String(value).trim();
+    if (s) out[name] = s;
+  }
+  return out;
+}
+
 /** 通用请求（源插件用）：任意方法 + 文本 body，返回状态/响应头/body。 */
 export async function httpRequest(
   method: string,
   url: string,
-  headers: Record<string, string> = {},
+  headers: Record<string, unknown> = {},
   body?: string,
 ): Promise<HttpResponse> {
+  const h = await normalizeHeaders(headers);
   if (isTauri) {
-    return invoke<HttpResponse>("http_request", { method, url, headers, body: body ?? null });
+    return invoke<HttpResponse>("http_request", { method, url, headers: h, body: body ?? null });
   }
-  const res = await fetch(url, { method, headers, body });
+  const res = await fetch(url, { method, headers: h, body });
   const respHeaders: Record<string, string> = {};
   res.headers.forEach((v, k) => (respHeaders[k] = v));
   return { status: res.status, body: await res.text(), headers: respHeaders };
@@ -47,18 +72,19 @@ export async function httpRequest(
 /** GET 请求，可带自定义头。Tauri 下由 Rust 代抓，浏览器下用 fetch。 */
 export async function httpGet(
   url: string,
-  headers: Record<string, string> = {},
+  headers: Record<string, unknown> = {},
 ): Promise<HttpResponse> {
+  const h = await normalizeHeaders(headers);
   if (isTauri) {
-    return invoke<HttpResponse>("http_get", { url, headers });
+    return invoke<HttpResponse>("http_get", { url, headers: h });
   }
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, { headers: h });
   return { status: res.status, body: await res.text() };
 }
 
 export async function httpGetJson<T>(
   url: string,
-  headers: Record<string, string> = {},
+  headers: Record<string, unknown> = {},
 ): Promise<T> {
   const { status, body } = await httpGet(url, headers);
   if (status < 200 || status >= 300) {
@@ -77,14 +103,15 @@ const inflight = new Map<string, Promise<string>>();
 
 export function resolveImageUrl(
   url: string,
-  headers: Record<string, string> = {},
+  headers: Record<string, unknown> = {},
 ): Promise<string> {
   if (!isTauri || url.startsWith("data:")) return Promise.resolve(url);
   const existing = inflight.get(url);
   if (existing) return existing;
   const task = (async () => {
     try {
-      const localPath = await invoke<string>("cache_image", { url, headers });
+      const h = await normalizeHeaders(headers);
+      const localPath = await invoke<string>("cache_image", { url, headers: h });
       const { convertFileSrc } = await import("@tauri-apps/api/core");
       return convertFileSrc(localPath);
     } catch {

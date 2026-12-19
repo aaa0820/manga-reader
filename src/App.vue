@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import type { Chapter } from "./types";
 import HomeView from "./views/HomeView.vue";
 import ShelfView from "./views/ShelfView.vue";
@@ -9,6 +9,8 @@ import SettingsView from "./views/SettingsView.vue";
 import DetailView from "./views/DetailView.vue";
 import ReaderView from "./views/ReaderView.vue";
 import Icon from "./components/Icon.vue";
+import { consumeBackByOverlay } from "./back";
+import { isTauri } from "./platform";
 
 /**
  * 简单状态机做页面切换，不引入路由库。
@@ -58,6 +60,92 @@ function backFromDetail(from: Tab | "search") {
     ? { name: "search", sourceId: "", keyword: "", from: "home" }
     : { name: from };
 }
+
+/* ---------- 层级返回（安卓返回键/手势、桌面 Esc） ---------- */
+const toast = ref("");
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let lastHomeBackAt = 0;
+
+function showToast(msg: string) {
+  toast.value = msg;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (toast.value = ""), 2000);
+}
+
+async function exitApp() {
+  if (isTauri) {
+    try {
+      const { exit } = await import("@tauri-apps/api/app");
+      await exit(0);
+      return;
+    } catch { /* 权限未生效时走下面的兜底 */ }
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().close();
+      return;
+    } catch { /* ignore */ }
+  }
+  window.close();
+}
+
+/**
+ * 返回层级：浮层（抽屉/设置面板）→ 阅读器回详情 → 详情/搜索回来处
+ * → 非首页 Tab 回首页 → 首页 2 秒内再按一次退出。
+ * 页面内返回按钮走各自的 emit，不经过这里，不冲突。
+ */
+function goBack() {
+  if (consumeBackByOverlay()) return;
+  const r = route.value;
+  switch (r.name) {
+    case "reader":
+      route.value = { name: "detail", sourceId: r.sourceId, mangaId: r.mangaId, from: r.from };
+      break;
+    case "detail":
+      backFromDetail(r.from);
+      break;
+    case "search":
+      route.value = { name: r.from };
+      break;
+    case "shelf":
+    case "history":
+    case "settings":
+      route.value = { name: "home" };
+      break;
+    case "home": {
+      const now = Date.now();
+      if (now - lastHomeBackAt < 2000) {
+        void exitApp();
+      } else {
+        lastHomeBackAt = now;
+        showToast("再按一次退出");
+      }
+      break;
+    }
+  }
+}
+
+/**
+ * 安卓返回键/手势：WebView 有历史记录时先退历史。压一个陷阱状态，
+ * popstate 时执行层级返回并重新压回，这样返回键永远被我们接管，
+ * 真正退出走 Tauri exit API。桌面端 Esc 同理。
+ */
+function onPopState() {
+  history.pushState({ mangaReaderTrap: true }, "");
+  goBack();
+}
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape") goBack();
+}
+onMounted(() => {
+  history.pushState({ mangaReaderTrap: true }, "");
+  window.addEventListener("popstate", onPopState);
+  window.addEventListener("keydown", onKeydown);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("popstate", onPopState);
+  window.removeEventListener("keydown", onKeydown);
+  clearTimeout(toastTimer);
+});
 
 function openReader(chapter: Chapter, chapters: Chapter[], mangaTitle: string) {
   if (route.value.name !== "detail") return;
@@ -138,4 +226,6 @@ function openReader(chapter: Chapter, chapters: Chapter[], mangaTitle: string) {
       </button>
     </nav>
   </div>
+
+  <div v-if="toast" class="app-toast">{{ toast }}</div>
 </template>
