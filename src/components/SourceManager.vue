@@ -120,17 +120,21 @@ async function runCallback(s: StoredSource, def: SourceSettingDef) {
     <div v-if="storedList.length" class="manager-list manager-list-installed">
       <div class="manager-title">已添加的源</div>
       <template v-for="s in storedList" :key="s.key">
-        <div class="manager-item" :class="{ disabled: !s.enabled }">
-          <span class="manager-item-icon" :class="{ on: s.enabled }"><Icon name="grid" :size="20" /></span>
-          <div class="manager-item-main">
-            <span>{{ s.name }}</span>
-            <small>v{{ s.version || "?" }} · {{ s.enabled ? "已启用" : "已停用" }}</small>
+        <div class="manager-item manager-item-installed" :class="{ disabled: !s.enabled }">
+          <div class="manager-item-head">
+            <span class="manager-item-icon" :class="{ on: s.enabled }"><Icon name="grid" :size="20" /></span>
+            <div class="manager-item-main">
+              <span>{{ s.name }}</span>
+              <small>v{{ s.version || "?" }} · {{ s.enabled ? "已启用" : "已停用" }}</small>
+            </div>
           </div>
-          <button class="btn-tonal" @click="toggleSettings(s)">
-            {{ expandedKey === s.key ? "收起" : "设置" }}
-          </button>
-          <button class="btn-tonal" @click="toggle(s)">{{ s.enabled ? "停用" : "启用" }}</button>
-          <button class="btn-tonal danger" @click="remove(s)">删除</button>
+          <div class="manager-item-actions">
+            <button class="btn-tonal" @click="toggleSettings(s)">
+              {{ expandedKey === s.key ? "收起" : "设置" }}
+            </button>
+            <button class="btn-tonal" @click="toggle(s)">{{ s.enabled ? "停用" : "启用" }}</button>
+            <button class="btn-tonal danger" @click="remove(s)">删除</button>
+          </div>
         </div>
         <div v-if="expandedKey === s.key && expandedSettings.length" class="manager-settings">
           <div v-for="{ def, value } in expandedSettings" :key="def.key" class="manager-setting-row">

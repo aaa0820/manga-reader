@@ -15,7 +15,23 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ open: [sourceId: string, mangaId: string] }>();
 
-const slides = computed(() => props.items.filter((m) => m.coverUrl).slice(0, 5));
+/**
+ * 轮播封面尽量用高清版：MangaDex 封面有 .256/.512 两档缩略图，
+ * 源给的常是 .256，拉满全屏会糊，改写成 .512。
+ * Komiic 等源封面本身只有约 180px 宽且无大图变体（实测），
+ * 靠降低轮播高度减少放大倍数。
+ */
+function hiResCover(url?: string): string | undefined {
+  if (!url) return url;
+  return url.replace(/(\.256)(\.(?:jpg|jpeg|png|webp))(?=$|\?)/i, ".512$2");
+}
+
+const slides = computed(() =>
+  props.items
+    .filter((m) => m.coverUrl)
+    .slice(0, 5)
+    .map((m) => ({ ...m, coverUrl: hiResCover(m.coverUrl) })),
+);
 const index = ref(0);
 const dragX = ref(0);
 const dragging = ref(false);

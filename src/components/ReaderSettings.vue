@@ -3,13 +3,17 @@
 import { settings, updateSettings } from "../store";
 import Icon from "./Icon.vue";
 
+/** grouped：设置二级页里显示 Preference 分组小标题；阅读器弹层快捷版不显示 */
+withDefaults(defineProps<{ grouped?: boolean }>(), { grouped: false });
+
 const GAP_OPTIONS = [0, 4, 8, 16];
 const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
 </script>
 
 <template>
   <div class="reader-settings">
-    <div class="set-row">
+    <div v-if="grouped" class="set-pref-group-title">翻页方式</div>
+    <div class="set-row set-row-stack">
       <span class="set-icon"><Icon name="scroll" :size="20" /></span>
       <span class="set-main">
         <span class="set-title">默认阅读模式</span>
@@ -23,7 +27,7 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
       </div>
     </div>
 
-    <div class="set-row">
+    <div class="set-row set-row-stack">
       <span class="set-icon"><Icon name="swap" :size="20" /></span>
       <span class="set-main">
         <span class="set-title">翻页方向</span>
@@ -50,7 +54,8 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
       </button>
     </div>
 
-    <div class="set-row">
+    <div v-if="grouped" class="set-pref-group-title">显示与加载</div>
+    <div class="set-row set-row-stack">
       <span class="set-icon"><Icon name="layers" :size="20" /></span>
       <span class="set-main">
         <span class="set-title">页间间距</span>
@@ -63,7 +68,7 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
       </div>
     </div>
 
-    <div class="set-row">
+    <div class="set-row set-row-stack">
       <span class="set-icon"><Icon name="refresh" :size="20" /></span>
       <span class="set-main">
         <span class="set-title">图片预加载</span>
@@ -76,6 +81,7 @@ const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
       </div>
     </div>
 
+    <div v-if="grouped" class="set-pref-group-title">其他</div>
     <div class="set-row">
       <span class="set-icon"><Icon name="sun" :size="20" /></span>
       <span class="set-main">
