@@ -865,7 +865,7 @@ button:focus-visible, input:focus-visible {
 .home-topbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px;
   padding: calc(14px + var(--safe-top)) 0 10px;
 }
@@ -880,26 +880,27 @@ button:focus-visible, input:focus-visible {
 .home-top-capsule {
   display: flex;
   align-items: center;
-  gap: 2px;
-  width: 100%;
-  height: 56px;
-  padding: 6px;
+  gap: 1px;
+  width: fit-content;
+  max-width: calc(100% - 28px);
+  height: 46px;
+  padding: 4px;
   border-radius: 999px;
   background: var(--nav-bg);
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--outline);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-sm);
   color: var(--text);
 }
 .home-source-btn {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex: 1;
+  gap: 7px;
+  flex: 0 1 auto;
   min-width: 0;
-  height: 44px;
-  padding: 0 8px 0 0;
+  height: 36px;
+  padding: 0 5px 0 0;
   border-radius: 999px;
   background: transparent;
   color: var(--text);
@@ -915,8 +916,11 @@ button:focus-visible, input:focus-visible {
   display: flex; align-items: center; justify-content: center;
   flex-shrink: 0;
 }
+.home-top-capsule .home-source-icon {
+  width: 36px; height: 36px;
+}
 .home-source-name {
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
@@ -924,13 +928,13 @@ button:focus-visible, input:focus-visible {
 }
 .home-source-chev { color: var(--muted); flex-shrink: 0; }
 .home-top-divider {
-  width: 1px; height: 26px;
+  width: 1px; height: 20px;
   background: var(--outline);
   flex-shrink: 0;
-  margin: 0 4px;
+  margin: 0 2px;
 }
 .home-top-icon-btn {
-  width: 44px; height: 44px;
+  width: 36px; height: 36px;
   border-radius: 50%;
   background: transparent;
   color: var(--text);
