@@ -103,4 +103,12 @@ export interface ReadingProgress {
   chapterTitle: string;
   pageIndex: number;
   updatedAt: number;
+  /** 以下为历史页展示用，旧记录可能没有，界面需降级显示 */
+  mangaTitle?: string;
+  coverUrl?: string;
+  /** 当前话在章节列表中的下标（0 基）与总话数，用于算整体进度 */
+  chapterIndex?: number;
+  chapterTotal?: number;
+  /** 当前话总页数 */
+  pageTotal?: number;
 }

@@ -62,10 +62,32 @@ export function getProgress(
 }
 
 export function setProgress(p: Omit<ReadingProgress, "updatedAt">) {
+  const old = store.progress[progressKey(p.sourceId, p.mangaId)];
   store.progress[progressKey(p.sourceId, p.mangaId)] = {
+    // 保留旧记录里的展示字段，避免新写入没带时把漫画名/封面冲掉
+    mangaTitle: old?.mangaTitle,
+    coverUrl: old?.coverUrl,
     ...p,
     updatedAt: Date.now(),
   };
+  save(PROGRESS_KEY, store.progress);
+}
+
+/** 给已有进度补展示字段（漫画名/封面/总话数），不改变最近阅读排序。 */
+export function patchProgress(
+  sourceId: string,
+  mangaId: string,
+  patch: Partial<ReadingProgress>,
+) {
+  const key = progressKey(sourceId, mangaId);
+  const old = store.progress[key];
+  if (!old) return;
+  store.progress[key] = { ...old, ...patch, updatedAt: old.updatedAt };
+  save(PROGRESS_KEY, store.progress);
+}
+
+export function deleteProgress(sourceId: string, mangaId: string) {
+  delete store.progress[progressKey(sourceId, mangaId)];
   save(PROGRESS_KEY, store.progress);
 }
 
@@ -73,6 +95,8 @@ export function setProgress(p: Omit<ReadingProgress, "updatedAt">) {
 
 export interface AppSettings {
   theme: "light" | "dark";
+  /** 主题色（风格）id，见 ACCENTS */
+  accent: string;
   /** 首页展示哪个源的发现页；空 = 第一个有 explore 的源 */
   homeSourceId: string;
   /* 阅读设置 */
@@ -104,6 +128,7 @@ const legacyReaderMode = (() => {
 
 export const settings = reactive<AppSettings>({
   theme: "light",
+  accent: "wulan",
   homeSourceId: "",
   readerMode: legacyReaderMode ?? "scroll",
   pageDirection: "ltr",
@@ -120,8 +145,73 @@ export function updateSettings(patch: Partial<AppSettings>) {
   save(SETTINGS_KEY, settings);
 }
 
+/* ---------- 主题色（风格） ---------- */
+
+export interface AccentDef {
+  id: string;
+  name: string;
+  light: { primary: string; onPrimary: string; container: string; rgb: string };
+  dark: { primary: string; onPrimary: string; container: string; rgb: string };
+}
+
+/** 快捷面板「风格」里的几套主色，浅/深色各一份，点选即全局生效。 */
+export const ACCENTS: AccentDef[] = [
+  {
+    id: "wulan", name: "雾蓝",
+    light: { primary: "#2f7bff", onPrimary: "#ffffff", container: "#e3eeff", rgb: "47, 123, 255" },
+    dark: { primary: "#8ab8ff", onPrimary: "#0b2a5b", container: "rgba(138, 184, 255, 0.16)", rgb: "138, 184, 255" },
+  },
+  {
+    id: "naiyou", name: "奶油",
+    light: { primary: "#c96a2c", onPrimary: "#ffffff", container: "#fbeadd", rgb: "201, 106, 44" },
+    dark: { primary: "#f0a56b", onPrimary: "#4a2408", container: "rgba(240, 165, 107, 0.16)", rgb: "240, 165, 107" },
+  },
+  {
+    id: "liuguang", name: "流光",
+    light: { primary: "#9a7420", onPrimary: "#ffffff", container: "#f3ead2", rgb: "154, 116, 32" },
+    dark: { primary: "#d9b45c", onPrimary: "#3d2c05", container: "rgba(217, 180, 92, 0.16)", rgb: "217, 180, 92" },
+  },
+  {
+    id: "qingci", name: "青瓷",
+    light: { primary: "#0f8a6d", onPrimary: "#ffffff", container: "#dcf2ec", rgb: "15, 138, 109" },
+    dark: { primary: "#5cc9ae", onPrimary: "#053b2e", container: "rgba(92, 201, 174, 0.16)", rgb: "92, 201, 174" },
+  },
+  {
+    id: "mitao", name: "蜜桃",
+    light: { primary: "#f2604c", onPrimary: "#ffffff", container: "#ffe6e1", rgb: "242, 96, 76" },
+    dark: { primary: "#ff9a8a", onPrimary: "#571a10", container: "rgba(255, 154, 138, 0.16)", rgb: "255, 154, 138" },
+  },
+  {
+    id: "hualang", name: "画廊",
+    light: { primary: "#d92b2b", onPrimary: "#ffffff", container: "#fde3e3", rgb: "217, 43, 43" },
+    dark: { primary: "#ff8585", onPrimary: "#570d0d", container: "rgba(255, 133, 133, 0.16)", rgb: "255, 133, 133" },
+  },
+  {
+    id: "ziluolan", name: "紫罗兰",
+    light: { primary: "#7a4fe0", onPrimary: "#ffffff", container: "#ece4fd", rgb: "122, 79, 224" },
+    dark: { primary: "#b79aff", onPrimary: "#2c1470", container: "rgba(183, 154, 255, 0.16)", rgb: "183, 154, 255" },
+  },
+];
+
 export function applyTheme() {
-  document.documentElement.dataset.theme = settings.theme;
+  const root = document.documentElement;
+  root.dataset.theme = settings.theme;
+  const accent = ACCENTS.find((a) => a.id === settings.accent) ?? ACCENTS[0];
+  const c = settings.theme === "dark" ? accent.dark : accent.light;
+  root.style.setProperty("--primary", c.primary);
+  root.style.setProperty("--on-primary", c.onPrimary);
+  root.style.setProperty("--primary-container", c.container);
+  root.style.setProperty("--primary-rgb", c.rgb);
+  root.style.setProperty(
+    "--primary-shadow",
+    `0 6px 18px rgba(${c.rgb}, ${settings.theme === "dark" ? 0.22 : 0.32})`,
+  );
+}
+
+export function setAccent(id: string) {
+  settings.accent = id;
+  save(SETTINGS_KEY, settings);
+  applyTheme();
 }
 
 export function setTheme(theme: AppSettings["theme"]) {

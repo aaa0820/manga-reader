@@ -29,6 +29,7 @@ type Route =
       mangaTitle: string;
       chapter: Chapter;
       chapters: Chapter[];
+      coverUrl?: string;
       from: Tab | "search";
     };
 
@@ -177,7 +178,12 @@ onBeforeUnmount(() => {
   clearTimeout(toastTimer);
 });
 
-function openReader(chapter: Chapter, chapters: Chapter[], mangaTitle: string) {
+function openReader(
+  chapter: Chapter,
+  chapters: Chapter[],
+  mangaTitle: string,
+  coverUrl?: string,
+) {
   if (route.value.name !== "detail") return;
   route.value = {
     name: "reader",
@@ -186,7 +192,30 @@ function openReader(chapter: Chapter, chapters: Chapter[], mangaTitle: string) {
     mangaTitle,
     chapter,
     chapters,
+    coverUrl,
     from: route.value.from,
+  };
+  window.scrollTo(0, 0);
+}
+
+/** 历史页 coverflow 直接续读（不经详情页），返回时回详情 */
+function openReaderFromHistory(
+  sourceId: string,
+  mangaId: string,
+  mangaTitle: string,
+  coverUrl: string | undefined,
+  chapter: Chapter,
+  chapters: Chapter[],
+) {
+  route.value = {
+    name: "reader",
+    sourceId,
+    mangaId,
+    mangaTitle,
+    chapter,
+    chapters,
+    coverUrl,
+    from: "history",
   };
   window.scrollTo(0, 0);
 }
@@ -200,6 +229,7 @@ function openReader(chapter: Chapter, chapters: Chapter[], mangaTitle: string) {
     :manga-title="route.mangaTitle"
     :chapter="route.chapter"
     :chapters="route.chapters"
+    :cover-url="route.coverUrl"
     @back="route = { name: 'detail', sourceId: route.sourceId, mangaId: route.mangaId, from: route.from }"
     @change-chapter="(c) => route.name === 'reader' && (route = { ...route, chapter: c })"
   />
@@ -212,6 +242,8 @@ function openReader(chapter: Chapter, chapters: Chapter[], mangaTitle: string) {
           @open="(s, m) => openDetail(s, m, 'home')"
           @search="(s, k) => openSearch(s, k, 'home')"
           @go-history="route = { name: 'history' }"
+          @go-shelf="route = { name: 'shelf' }"
+          @go-settings="route = { name: 'settings' }"
         />
         <ShelfView
           v-else-if="route.name === 'shelf'"
@@ -222,6 +254,7 @@ function openReader(chapter: Chapter, chapters: Chapter[], mangaTitle: string) {
           v-else-if="route.name === 'history'"
           @open="(s, m) => openDetail(s, m, 'history')"
           @go-search="route = { name: 'home' }"
+          @read="openReaderFromHistory"
         />
         <SettingsView v-else-if="route.name === 'settings'" />
       </KeepAlive>
