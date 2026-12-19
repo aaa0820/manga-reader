@@ -5,8 +5,8 @@ import CachedImage from "./CachedImage.vue";
 
 /**
  * 首页顶部大图轮播：当前分区前几本。
- * 封面模糊放大作背景 + 清晰封面卡片 + 标题/作者，底部指示点。
- * 自动轮播约 4 秒，支持手指滑动/鼠标拖动，点按进详情。
+ * 封面全幅铺满贴边，底部渐变淡出到页面背景，标题/作者居中在淡出区下方，
+ * 指示点居中。自动轮播约 4 秒，支持手指滑动/鼠标拖动，点按进详情。
  */
 const props = defineProps<{
   items: MangaSummary[];
@@ -164,22 +164,22 @@ function onSlideClick(m: MangaSummary) {
         class="carousel-slide"
         :aria-hidden="i !== index"
         :tabindex="i === index ? 0 : -1"
+        :aria-label="m.title"
         @click="onSlideClick(m)"
       >
-        <span class="carousel-bg" aria-hidden="true">
-          <CachedImage :src="m.coverUrl" alt="" />
-        </span>
-        <span class="carousel-shade" aria-hidden="true"></span>
-        <span class="carousel-cover">
-          <CachedImage :src="m.coverUrl" :alt="m.title" />
-        </span>
-        <span class="carousel-meta">
-          <span class="carousel-rank">No.{{ i + 1 }}</span>
-          <span class="carousel-title">{{ m.title }}</span>
-          <span v-if="m.author" class="carousel-author">{{ m.author }}</span>
-        </span>
+        <CachedImage :src="m.coverUrl" :alt="m.title" />
+        <span class="carousel-fade" aria-hidden="true"></span>
       </button>
     </div>
+    <button
+      v-if="slides[index]"
+      :key="`meta-${slides[index].sourceId}:${slides[index].id}`"
+      class="carousel-meta"
+      @click="onSlideClick(slides[index])"
+    >
+      <span class="carousel-title">{{ slides[index].title }}</span>
+      <span class="carousel-author">{{ slides[index].author ?? " " }}</span>
+    </button>
     <div class="carousel-dots">
       <button
         v-for="(m, i) in slides"
