@@ -1,0 +1,86 @@
+/**
+ * 漫画源插件接口定义。
+ *
+ * 软件本身不带任何漫画内容；每个漫画源是一个实现 MangaSource 的 JS 插件，
+ * 由用户自行添加。后续里程碑会支持从外部文件/URL 加载源，并尽量兼容
+ * Venera 的 JS 源格式（在其接口外做一层适配）。
+ */
+
+/** 搜索/发现列表里的一部漫画（摘要） */
+export interface MangaSummary {
+  /** 源内唯一 ID */
+  id: string;
+  /** 所属源 ID */
+  sourceId: string;
+  title: string;
+  coverUrl?: string;
+  author?: string;
+  /** 连载状态等简短说明 */
+  status?: string;
+}
+
+/** 漫画详情 */
+export interface MangaDetail extends MangaSummary {
+  description?: string;
+  tags?: string[];
+}
+
+/** 一话/一章 */
+export interface Chapter {
+  id: string;
+  title: string;
+  /** 话数（字符串，因为可能有 10.5 这种） */
+  number?: string;
+  volume?: string;
+  /** 翻译语言，如 zh / en */
+  language?: string;
+  /** 页数（源能提供时） */
+  pageCount?: number;
+  /** 汉化组/发布者（按源站规范需要署名时使用） */
+  group?: string;
+}
+
+/** 阅读器里的一页图片 */
+export interface PageImage {
+  url: string;
+  /**
+   * 拉取图片时需要带的请求头（防盗链 Referer 等）。
+   * Tauri 环境下会交给 Rust 核心代抓并缓存；浏览器预览环境无法设置
+   * 自定义头，只能直连，个别源可能因此裂图。
+   */
+  headers?: Record<string, string>;
+}
+
+/** 漫画源插件接口：四个核心方法 */
+export interface MangaSource {
+  id: string;
+  name: string;
+  description: string;
+  /** 搜索；keyword 为空时返回发现/热门列表 */
+  search(keyword: string, page?: number): Promise<MangaSummary[]>;
+  /** 漫画详情（不含章节列表） */
+  detail(mangaId: string): Promise<MangaDetail>;
+  /** 章节列表（按阅读顺序升序） */
+  chapters(mangaId: string): Promise<Chapter[]>;
+  /** 某一话的全部页面图片 */
+  pages(chapterId: string): Promise<PageImage[]>;
+}
+
+/** 书架条目 */
+export interface ShelfItem {
+  sourceId: string;
+  mangaId: string;
+  title: string;
+  coverUrl?: string;
+  addedAt: number;
+}
+
+/** 阅读进度 */
+export interface ReadingProgress {
+  sourceId: string;
+  mangaId: string;
+  chapterId: string;
+  chapterTitle: string;
+  pageIndex: number;
+  updatedAt: number;
+}
