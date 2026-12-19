@@ -35,6 +35,7 @@ fn client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .default_headers(default_headers)
+            .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build HTTP client")
@@ -99,6 +100,71 @@ fn apply_headers(
     Ok(req)
 }
 
+/// 网络层错误转可读中文。reqwest 原始报错只有英文
+/// "error sending request for url (...)"，用户看不出是域名失效、
+/// 站点掐连接还是 VPN 出口被拦。按错误类别给可能原因和下一步。
+fn network_error(url: &str, e: &reqwest::Error) -> String {
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(url);
+    let kind = if e.is_timeout() {
+        "请求超时"
+    } else if e.is_connect() {
+        "无法建立连接（DNS 解析失败、连接被重置或站点无响应）"
+    } else {
+        "网络请求失败"
+    };
+    format!(
+        "连接 {host} 失败：{kind}。站点可能不稳定或域名已失效，也可能被 VPN 出口拦截：\
+         可关 VPN/换节点后重试；源管理里该源设置若有「API地址」，也可换备用域名。（{e}）"
+    )
+}
+
+/// 发送请求，网络层失败时自动重试。
+///
+/// 拷贝漫画 api.copy2000.online 实测（2026-12-19）：域名能解析、
+/// 接口本身正常（偶尔返回 200 完整首页 JSON），但服务端随机掐连接
+/// 返回空响应，单次成功率只有约 1/10～3/8（HTTP/1.1 明显好于
+/// HTTP/2，本客户端未启用 http2 正合适）。这类失败来得快（<1 秒），
+/// GET 是幂等的，重试几次成功率就能拉到九成。POST 等非幂等请求
+/// 不重试，避免重复提交（登录/评论）。
+async fn send_with_retry(
+    req: reqwest::RequestBuilder,
+    url: &str,
+    retryable: bool,
+) -> Result<reqwest::Response, String> {
+    const MAX_ATTEMPTS: u32 = 5;
+    let mut req = req;
+    let mut attempt = 1;
+    loop {
+        // 先克隆一份留作下次重试（body 为文本时可克隆）
+        let next = if retryable && attempt < MAX_ATTEMPTS {
+            req.try_clone()
+        } else {
+            None
+        };
+        match req.send().await {
+            Ok(resp) => return Ok(resp),
+            Err(e) => {
+                // 只重试网络层错误；拿到状态码的响应不在这里（Ok 分支）
+                let transient = e.is_connect() || e.is_timeout() || e.is_request();
+                match (transient, next) {
+                    (true, Some(cloned)) => {
+                        tokio::time::sleep(Duration::from_millis(500 * u64::from(attempt))).await;
+                        req = cloned;
+                        attempt += 1;
+                    }
+                    _ => return Err(network_error(url, &e)),
+                }
+            }
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct HttpResponse {
     status: u16,
@@ -114,10 +180,7 @@ async fn http_get(
 ) -> Result<HttpResponse, String> {
     let headers = parse_headers(&headers);
     let req = apply_headers(client().get(&url), &headers)?;
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("请求失败 {url}: {e}"))?;
+    let resp = send_with_retry(req, &url, true).await?;
     let status = resp.status().as_u16();
     // 响应头一并返回：前端靠 content-type 判断是不是拦截页 HTML
     let resp_headers: HashMap<String, String> = resp
@@ -128,7 +191,7 @@ async fn http_get(
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| format!("读取响应失败 {url}: {e}"))?;
+        .map_err(|e| network_error(&url, &e))?;
     Ok(HttpResponse {
         status,
         body: String::from_utf8_lossy(&bytes).into_owned(),
@@ -151,10 +214,9 @@ async fn http_request(
     if let Some(b) = body {
         req = req.body(b);
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("请求失败 {url}: {e}"))?;
+    // 只有 GET/HEAD 幂等可自动重试，POST 等避免重复提交
+    let retryable = matches!(m, reqwest::Method::GET | reqwest::Method::HEAD);
+    let resp = send_with_retry(req, &url, retryable).await?;
     let status = resp.status().as_u16();
     let resp_headers: HashMap<String, String> = resp
         .headers()
@@ -164,7 +226,7 @@ async fn http_request(
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| format!("读取响应失败 {url}: {e}"))?;
+        .map_err(|e| network_error(&url, &e))?;
     Ok(HttpResponse {
         status,
         body: String::from_utf8_lossy(&bytes).into_owned(),
@@ -240,17 +302,14 @@ async fn cache_image(
     }
 
     let req = apply_headers(client().get(&url), &headers)?;
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("下载图片失败 {url}: {e}"))?;
+    let resp = send_with_retry(req, &url, true).await?;
     if !resp.status().is_success() {
         return Err(format!("下载图片失败 {url}: HTTP {}", resp.status()));
     }
     let bytes = resp
         .bytes()
         .await
-        .map_err(|e| format!("读取图片失败 {url}: {e}"))?;
+        .map_err(|e| network_error(&url, &e))?;
     if !looks_like_image(&bytes) {
         return Err(format!(
             "下载图片失败 {url}: 返回的不是图片（可能是站点拦截页）"
