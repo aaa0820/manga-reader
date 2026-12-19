@@ -111,6 +111,11 @@ function go(i: number) {
 function onPointerDown(e: PointerEvent) {
   if (slides.value.length < 2) return;
   pointerId = e.pointerId;
+  // 捕获指针：手指滑出轮播区再松开也能收到 pointerup，
+  // 否则 dragX 残留会让当前张停在偏移位置、左侧露边
+  try {
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  } catch { /* 个别 WebView 不支持时忽略 */ }
   startX = e.clientX;
   startY = e.clientY;
   moved = false;
