@@ -79,18 +79,47 @@ export async function httpGet(
     return invoke<HttpResponse>("http_get", { url, headers: h });
   }
   const res = await fetch(url, { headers: h });
-  return { status: res.status, body: await res.text() };
+  const respHeaders: Record<string, string> = {};
+  res.headers.forEach((v, k) => (respHeaders[k] = v));
+  return { status: res.status, body: await res.text(), headers: respHeaders };
 }
 
 export async function httpGetJson<T>(
   url: string,
   headers: Record<string, unknown> = {},
 ): Promise<T> {
-  const { status, body } = await httpGet(url, headers);
-  if (status < 200 || status >= 300) {
-    throw new Error(`请求失败（HTTP ${status}）：${url}`);
+  const { status, body, headers: respHeaders } = await httpGet(url, {
+    Accept: "application/json",
+    ...headers,
+  });
+  let host = url;
+  try {
+    host = new URL(url).host;
+  } catch {
+    /* 保持原样 */
   }
-  return JSON.parse(body) as T;
+  if (status === 403 || status === 429) {
+    throw new Error(
+      `${host} 拒绝了请求（HTTP ${status}），多半是被站点拦截或限流：稍后再试，或关 VPN/换网络、换一个源。`,
+    );
+  }
+  if (status < 200 || status >= 300) {
+    throw new Error(`请求失败（HTTP ${status}，${host}），请稍后重试或换一个源。`);
+  }
+  // 被反爬/地区封锁时常返回 200 的 HTML 挑战页，直接 JSON.parse 只会报
+  // "Unexpected token '<'"，用户看不懂；先按 content-type 和 body 形状拦下。
+  const contentType = (respHeaders?.["content-type"] ?? "").toLowerCase();
+  const trimmed = body.trimStart();
+  if ((contentType && !contentType.includes("json")) || trimmed.startsWith("<")) {
+    throw new Error(
+      `${host} 返回的不是数据（像是拦截/验证页面），可能被站点按 IP 或网络拦截：关 VPN/换网络重试，或换一个源。`,
+    );
+  }
+  try {
+    return JSON.parse(body) as T;
+  } catch {
+    throw new Error(`${host} 返回的数据无法解析，请稍后重试或换一个源。`);
+  }
 }
 
 /**

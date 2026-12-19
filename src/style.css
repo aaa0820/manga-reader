@@ -22,9 +22,10 @@
   --nav-glass-border: rgba(255, 255, 255, 0.65);
   --nav-glass-highlight: rgba(255, 255, 255, 0.75);
   /* 快捷入口面板：参考图式高透毛玻璃，浮在大图上 */
-  --quick-bg: rgba(255, 255, 255, 0.56);
-  --quick-inner: rgba(255, 255, 255, 0.52);
-  --quick-inner-border: rgba(255, 255, 255, 0.55);
+  --quick-bg: rgba(255, 255, 255, 0.3);
+  --quick-card: rgba(255, 255, 255, 0.45);
+  --quick-inner: rgba(255, 255, 255, 0.34);
+  --quick-inner-border: rgba(255, 255, 255, 0.6);
   --topbar-bg: rgba(244, 246, 250, 0.88);
   --card-shadow: 0 2px 12px rgba(30, 45, 80, 0.08);
   --shadow-sm: 0 1px 6px rgba(30, 45, 80, 0.07);
@@ -62,9 +63,10 @@
   --nav-glass-bg: rgba(24, 28, 38, 0.38);
   --nav-glass-border: rgba(255, 255, 255, 0.14);
   --nav-glass-highlight: rgba(255, 255, 255, 0.09);
-  --quick-bg: rgba(24, 28, 38, 0.52);
-  --quick-inner: rgba(255, 255, 255, 0.09);
-  --quick-inner-border: rgba(255, 255, 255, 0.14);
+  --quick-bg: rgba(18, 22, 30, 0.34);
+  --quick-card: rgba(255, 255, 255, 0.13);
+  --quick-inner: rgba(255, 255, 255, 0.1);
+  --quick-inner-border: rgba(255, 255, 255, 0.22);
   --topbar-bg: rgba(15, 17, 22, 0.88);
   --card-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
   --shadow-sm: 0 1px 6px rgba(0, 0, 0, 0.3);
@@ -1186,7 +1188,7 @@ button:focus-visible, input:focus-visible {
 }
 .reader-settings-head {
   display: flex; align-items: center; justify-content: space-between;
-  font-size: 18px; font-weight: 800; margin-bottom: 4px;
+  font-size: 16px; font-weight: 800; margin-bottom: 4px;
 }
 .reader-settings-panel .set-row + .set-row {
   border-top-color: rgba(255, 255, 255, 0.09);
@@ -1338,7 +1340,7 @@ button:focus-visible, input:focus-visible {
   /* 参考图无暗色遮罩：面板直接浮在轮播大图上，周围大图可见 */
   background: transparent;
   display: flex; align-items: flex-start; justify-content: center;
-  padding: calc(10px + var(--safe-top)) 16px 14px;
+  padding: calc(8px + var(--safe-top)) 14px 14px;
   animation: mask-in 0.22s ease;
 }
 .quick-panel {
@@ -1346,38 +1348,40 @@ button:focus-visible, input:focus-visible {
   max-height: calc(100dvh - 40px - var(--safe-top));
   overflow-y: auto;
   background: var(--quick-bg);
-  backdrop-filter: blur(30px) saturate(1.65);
-  -webkit-backdrop-filter: blur(30px) saturate(1.65);
+  backdrop-filter: blur(14px) saturate(1.35);
+  -webkit-backdrop-filter: blur(14px) saturate(1.35);
   border: 1px solid var(--quick-inner-border);
-  border-radius: 36px;
-  box-shadow: 0 18px 48px rgba(15, 25, 50, 0.22), inset 0 1px 0 var(--nav-glass-highlight);
-  padding: 20px 20px 22px;
+  border-radius: 32px;
+  box-shadow: 0 14px 40px rgba(15, 25, 50, 0.18), inset 0 1px 0 var(--nav-glass-highlight);
+  padding: 16px 16px 18px;
   color: var(--text);
   animation: quick-in 0.28s var(--ease);
 }
+/* 面板内图标线条细一号，贴参考图 */
+.quick-panel svg { stroke-width: 1.5; }
 @keyframes quick-in { from { transform: translateY(-16px) scale(0.98); opacity: 0; } to { transform: none; opacity: 1; } }
 .quick-head {
   display: flex; align-items: center; justify-content: space-between;
-  color: var(--text-2); font-size: 15px; font-weight: 600; letter-spacing: 0.04em;
-  padding: 2px 4px 14px;
+  color: var(--text-2); font-size: 13.5px; font-weight: 600; letter-spacing: 0.04em;
+  padding: 0 4px 12px;
 }
 .quick-head .sheet-round-btn {
-  width: 40px; height: 40px;
+  width: 34px; height: 34px;
   background: var(--quick-inner);
   border: 1px solid var(--quick-inner-border);
-  margin: -6px -6px 0 0;
+  margin: -4px -4px 0 0;
 }
 .quick-source-card {
-  display: flex; align-items: center; gap: 14px;
+  display: flex; align-items: center; gap: 12px;
   width: 100%; text-align: left;
-  background: var(--quick-inner);
+  background: var(--quick-card);
   border: 1px solid var(--quick-inner-border);
-  border-radius: 24px;
-  padding: 16px 18px;
+  border-radius: 20px;
+  padding: 12px 14px;
   color: var(--text);
 }
 .quick-source-card .home-source-icon {
-  width: 52px; height: 52px;
+  width: 44px; height: 44px;
   background: linear-gradient(145deg, color-mix(in srgb, var(--primary) 72%, #fff), var(--primary));
   box-shadow: var(--primary-shadow);
 }
@@ -1387,20 +1391,20 @@ button:focus-visible, input:focus-visible {
   font-size: 18px; font-weight: 800;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.quick-source-main small { color: var(--muted); font-size: 13px; }
+.quick-source-main small { color: var(--muted); font-size: 12px; }
 .quick-source-chev { color: var(--muted); flex-shrink: 0; }
 .quick-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 22px 6px;
-  padding: 26px 2px 8px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 18px 2px 4px;
 }
 .quick-item {
-  display: flex; flex-direction: column; align-items: center; gap: 9px;
-  font-size: 13.5px; font-weight: 500; color: var(--text-2);
+  display: flex; flex-direction: column; align-items: center; gap: 7px;
+  font-size: 12.5px; font-weight: 500; color: var(--text-2);
 }
 .quick-circle {
-  width: 66px; height: 66px; border-radius: 50%;
+  width: 58px; height: 58px; border-radius: 50%;
   background: var(--quick-inner);
   border: 1px solid var(--quick-inner-border);
   color: var(--text);
@@ -1409,13 +1413,13 @@ button:focus-visible, input:focus-visible {
 }
 .quick-item:active .quick-circle { transform: scale(0.9); }
 .quick-style-label {
-  color: var(--text-2); font-size: 15px; font-weight: 600; letter-spacing: 0.04em;
-  padding: 20px 4px 14px;
+  color: var(--text-2); font-size: 13.5px; font-weight: 600; letter-spacing: 0.04em;
+  padding: 14px 4px 10px;
 }
 .quick-styles {
-  display: flex; gap: 18px;
+  display: flex; gap: 14px;
   overflow-x: auto; scrollbar-width: none;
-  padding: 6px 4px 2px;
+  padding: 5px 4px 2px;
 }
 .quick-styles::-webkit-scrollbar { display: none; }
 .quick-style {
@@ -1424,7 +1428,7 @@ button:focus-visible, input:focus-visible {
 }
 .quick-style-dot {
   position: relative;
-  width: 56px; height: 56px; border-radius: 50%;
+  width: 48px; height: 48px; border-radius: 50%;
   border: 1px solid var(--quick-inner-border);
   box-shadow: var(--shadow-sm);
   display: flex; align-items: center; justify-content: center;
@@ -1433,9 +1437,9 @@ button:focus-visible, input:focus-visible {
 }
 .quick-style:active .quick-style-dot { transform: scale(0.92); }
 .quick-style.active .quick-style-dot {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4.5px var(--text);
+  box-shadow: 0 0 0 2px transparent, 0 0 0 4px var(--text);
 }
-.quick-style-name { font-size: 12.5px; color: var(--muted); }
+.quick-style-name { font-size: 12px; color: var(--muted); }
 .quick-style.active .quick-style-name { color: var(--text); font-weight: 700; }
 .settings-styles { padding-bottom: 6px; }
 
