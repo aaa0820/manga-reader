@@ -11,7 +11,7 @@ import { registerBackHandler } from "../back";
  * 导入进度条 + 结果 toast 都在本组件内，成功后 emit imported。
  */
 const props = withDefaults(
-  defineProps<{ variant?: "button" | "round" | "row" }>(),
+  defineProps<{ variant?: "button" | "round" | "row" | "primary" }>(),
   { variant: "button" },
 );
 const emit = defineEmits<{ imported: [books: LocalBookSummary[]] }>();
@@ -99,7 +99,12 @@ async function onFiles(ev: Event) {
     >
       <Icon name="upload" :size="17" />{{ importing ? "导入中…" : "导入" }}
     </button>
-    <button v-else class="btn-tonal local-import-btn" :disabled="importing" @click="toggleMenu">
+    <button
+      v-else
+      :class="props.variant === 'primary' ? 'btn-primary local-import-btn' : 'btn-tonal local-import-btn'"
+      :disabled="importing"
+      @click="toggleMenu"
+    >
       <Icon name="upload" :size="17" />{{ importing ? "导入中…" : "导入本地漫画" }}
     </button>
 

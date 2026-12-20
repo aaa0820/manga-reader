@@ -25,6 +25,8 @@ const props = withDefaults(
     sourceId?: string;
     mangaId?: string;
     mangaTitle?: string;
+    /** 阅读器内当前页增强状态（设置页不传） */
+    enhanceState?: "off" | "processing" | "ready" | "failed";
   }>(),
   { grouped: false, tabbed: false },
 );
@@ -70,7 +72,7 @@ function toggleBookOverride() {
   for (const f of BOOK_READER_FIELDS) snapshot[f] = eff.value[f];
   setBookReaderSettings(props.sourceId, props.mangaId, snapshot as BookReaderSettings);
 }
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; compareOriginal: [boolean] }>();
 
 type Tab = "mode" | "general" | "filter";
 const activeTab = ref<Tab>("mode");
@@ -107,7 +109,7 @@ const PRESETS: { id: PresetId; name: string; desc: string; patch: Partial<AppSet
       readerMode: "page", pageDirection: "rtl", pageLayout: "single", doublePage: false,
       zoomMode: "screen", pageFit: "width", tapZoneLayout: "default", tapToTurn: true,
       invertTapAxis: "none", invertTapZones: false, pageTurnAnimation: true,
-      trimBorders: true, guidedView: false, readerBg: "black",
+      trimBorders: true, readerBg: "black",
     },
   },
   {
@@ -115,7 +117,7 @@ const PRESETS: { id: PresetId; name: string; desc: string; patch: Partial<AppSet
     patch: {
       readerMode: "scroll", pageDirection: "ltr", pageGap: 0, readerImageWidth: 100,
       pageLayout: "single", doublePage: false, autoNextChapter: true,
-      crossChapterScroll: true, guidedView: false, readerBg: "black",
+      crossChapterScroll: true, readerBg: "black",
     },
   },
   {
@@ -123,7 +125,7 @@ const PRESETS: { id: PresetId; name: string; desc: string; patch: Partial<AppSet
     patch: {
       readerMode: "page", pageDirection: "rtl", pageLayout: "double", doublePage: true,
       zoomMode: "screen", pageFit: "width", splitWidePages: false,
-      rotateWidePages: false, reverseDoublePage: false, guidedView: false,
+      rotateWidePages: false, reverseDoublePage: false,
       readerBg: "black",
     },
   },
@@ -328,18 +330,6 @@ function resetFilters() {
           <span class="rs-box" :class="{ on: eff.doubleTapZoom }">
             <Icon v-if="eff.doubleTapZoom" name="check" :size="14" />
           </span>双击放大<span v-if="eff.disableZoom" class="rs-label-note">已被禁用缩放关闭</span>
-        </button>
-        <button class="rs-check" role="checkbox" :aria-checked="eff.guidedView"
-          @click="update({ guidedView: !eff.guidedView, readerMode: 'page' })">
-          <span class="rs-box" :class="{ on: eff.guidedView }">
-            <Icon v-if="eff.guidedView" name="check" :size="14" />
-          </span>分镜阅读<span class="rs-label-note">逐格放大，检测不到回退整页</span>
-        </button>
-        <button class="rs-check" role="checkbox" :aria-checked="eff.bubbleZoom"
-          @click="update({ bubbleZoom: !eff.bubbleZoom })">
-          <span class="rs-box" :class="{ on: eff.bubbleZoom }">
-            <Icon v-if="eff.bubbleZoom" name="check" :size="14" />
-          </span>气泡放大<span class="rs-label-note">点对话气泡放大看字</span>
         </button>
       </div>
     </template>
@@ -548,7 +538,16 @@ function resetFilters() {
         <button class="rs-chip" :class="{ active: eff.imageEnhance === 'strong' }"
           @click="update({ imageEnhance: 'strong' })">强力</button>
       </div>
-      <div class="rs-note">从原图高质量放大（低清页最多 2 倍）+ 保边降噪 + 反锐化，改善低清/糊页；不是 AI 模型超分，不会生成原图没有的细节。只处理当前页附近，翻页后逐页生效；与裁剪边缘同时开时优先增强。</div>
+      <div class="rs-note">从原图高质量放大（低清页最多 2 倍）+ 保边降噪 + 反锐化 + 对比拉伸，改善低清/糊页；不是 AI 模型超分，不会生成原图没有的细节。当前页优先处理，翻页后逐页生效；与裁剪边缘同时开时优先增强。</div>
+      <template v-if="enhanceState && enhanceState !== 'off'">
+        <div class="rs-note">{{ enhanceState === 'ready' ? '当前页已增强生效' : enhanceState === 'failed' ? '当前页增强失败，显示的是原图（动图不增强）' : '当前页增强处理中…' }}</div>
+        <button class="rs-compare" :disabled="enhanceState !== 'ready'"
+          @pointerdown.prevent="emit('compareOriginal', true)"
+          @pointerup="emit('compareOriginal', false)"
+          @pointerleave="emit('compareOriginal', false)"
+          @pointercancel="emit('compareOriginal', false)"
+          @contextmenu.prevent>按住看原图对比</button>
+      </template>
 
       <button class="rs-reset" @click="resetFilters">恢复默认滤镜</button>
     </template>
