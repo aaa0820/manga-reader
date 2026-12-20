@@ -399,7 +399,7 @@ onMounted(loadFirst);
           class="quick-source-card"
           @click="showQuick = false; showPicker = true"
         >
-          <span class="home-source-icon"><Icon name="grid" :size="19" /></span>
+          <span class="home-source-icon"><Icon name="grid" :size="16" /></span>
           <span class="quick-source-main">
             <span class="quick-source-name">{{ current?.name ?? "未添加源" }}</span>
             <small>
@@ -411,31 +411,31 @@ onMounted(loadFirst);
 
         <div class="quick-grid">
           <button class="quick-item" @click="quickAction(() => emit('goHistory'))">
-            <span class="quick-circle"><Icon name="history" :size="22" /></span>历史
+            <span class="quick-circle"><Icon name="history" :size="19" /></span>历史
           </button>
           <button class="quick-item" @click="quickAction(() => emit('goFeed'))">
             <span class="quick-circle">
-              <Icon name="bell" :size="22" />
+              <Icon name="bell" :size="19" />
               <span v-if="unreadFeedCount" class="quick-badge">
                 {{ unreadFeedCount > 99 ? "99+" : unreadFeedCount }}
               </span>
             </span>更新
           </button>
           <button class="quick-item" @click="quickAction(() => emit('goLatest'))">
-            <span class="quick-circle"><Icon name="sparkles" :size="22" /></span>最新
+            <span class="quick-circle"><Icon name="sparkles" :size="19" /></span>最新
           </button>
           <button class="quick-item" @click="goCategories">
-            <span class="quick-circle"><Icon name="grid" :size="22" /></span>全部分类
+            <span class="quick-circle"><Icon name="grid" :size="16" /></span>全部分类
           </button>
           <button class="quick-item" @click="quickAction(loadFirst)">
-            <span class="quick-circle"><Icon name="refresh" :size="22" /></span>刷新
+            <span class="quick-circle"><Icon name="refresh" :size="19" /></span>刷新
           </button>
           <button
             class="quick-item"
             @click="setTheme(settings.theme === 'light' ? 'dark' : 'light')"
           >
             <span class="quick-circle">
-              <Icon :name="settings.theme === 'light' ? 'moon' : 'sun'" :size="22" />
+              <Icon :name="settings.theme === 'light' ? 'moon' : 'sun'" :size="19" />
             </span>{{ settings.theme === "light" ? "深色" : "浅色" }}
           </button>
         </div>
@@ -457,7 +457,7 @@ onMounted(loadFirst);
                   settings.theme === 'dark' ? a.dark.primary : a.light.primary
                 } 50%)`,
               }"
-            ><Icon v-if="settings.accent === a.id" name="sparkles" :size="16" /></span>
+            ><Icon v-if="settings.accent === a.id" name="sparkles" :size="13" /></span>
             <span class="quick-style-name">{{ a.name }}</span>
           </button>
         </div>

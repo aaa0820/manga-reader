@@ -7,7 +7,7 @@ import {
   repoEntryUrl, type RepoEntry, type StoredSource,
 } from "../sources/venera";
 import {
-  OFFICIAL_SOURCE_REPO_URL, getSavedSourceRepos, rememberSourceRepo,
+  getSavedSourceRepos, rememberSourceRepo,
   removeSourceRepo, setCurrentSourceRepo, type SavedSourceRepo,
 } from "../sourceRepos";
 import { registerBackHandler } from "../back";
@@ -33,7 +33,6 @@ const storedList = ref<StoredSource[]>([...loadStoredSources()]);
 let loadToken = 0;
 
 function repoLabel(url: string): string {
-  if (url === OFFICIAL_SOURCE_REPO_URL) return "官方源库";
   try {
     const u = new URL(url);
     return u.hostname + (u.pathname.length > 1 ? u.pathname.replace(/\/index\.json$/, "") : "");
@@ -206,7 +205,7 @@ onMounted(() => {
     </div>
 
     <div v-if="addOpen" class="repo-add">
-      <input v-model="newRepoUrl" type="url" placeholder="粘贴源配置库 index.json 的 URL" />
+      <input v-model="newRepoUrl" type="url" placeholder="粘贴你的源配置库 index.json 地址" />
       <button class="btn-tonal repo-add-btn" @click="addRepo">添加源库</button>
     </div>
 
@@ -233,7 +232,7 @@ onMounted(() => {
           </span>
         </div>
       </template>
-      <p v-else class="repo-empty">还没有源库，点右上角 + 添加（官方源库地址可从备份恢复）</p>
+      <p v-else class="repo-empty">软件不内置源库。粘贴你自己的源配置库 index.json 地址，点「添加源库」。</p>
 
       <input
         v-model="keyword" class="repo-search" type="search"

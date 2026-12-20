@@ -96,7 +96,6 @@ import {
 import {
   APP_BUILD_ID,
   APP_BUILD_NUMBER,
-  APP_COMMIT,
   APP_VERSION,
   appUpdateState,
   checkAppUpdate,
@@ -134,10 +133,10 @@ const TITLES = computed<Record<Sub, { title: string; sub: string }>>(() => ({
   appearanceHome: { title: t("settings.appearance"), sub: t("settings.appearanceSub") },
   reader: { title: t("settings.reader"), sub: "翻页方式、显示与加载" },
   shelfHistory: { title: t("settings.shelfHistory"), sub: "书架、历史、更新检查与下载" },
-  privacy: { title: t("settings.privacy"), sub: "启动密码、关键词屏蔽、隐藏分类与 NSFW 安全模式" },
+  privacy: { title: t("settings.privacy"), sub: "启动密码与内容屏蔽" },
   aiTranslate: { title: "AI 翻译", sub: "自备视觉模型接口，整页/框选翻译" },
   backupStorage: { title: t("settings.backup"), sub: "备份恢复、图片缓存与本地数据" },
-  about: { title: t("settings.about"), sub: "版本、更新检查与软件说明" },
+  about: { title: t("settings.about"), sub: "版本与更新" },
 }));
 
 // 二级页打开时，返回键先回设置列表（确认弹窗打开时先关弹窗）
@@ -568,6 +567,7 @@ function askClearHistory() {
 
 /* ---------- 关于 ---------- */
 const REPO_URL = "https://github.com/aaa0820/manga-reader";
+const APK_URL = `${REPO_URL}/releases/download/latest/manga-reader-arm64.apk`;
 async function copyRepoUrl() {
   try {
     await navigator.clipboard.writeText(REPO_URL);
@@ -649,7 +649,7 @@ async function runAppUpdateCheck() {
   }
 }
 async function openUpdatePage() {
-  const url = updateInfo.value?.url ?? REPO_URL;
+  const url = APK_URL;
   if (!isTauri) {
     window.open(url, "_blank", "noopener");
     return;
@@ -899,7 +899,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     rows: [
       {
         icon: "palette", color: "#7a4fe0", title: t("settings.appearance"),
-        sub: `风格色 · 深浅色 · 首页源 ${homeSourceName.value}`,
+        sub: `首页源 ${homeSourceName.value}`,
         value: `${accentName.value} · ${settings.theme === "light" ? "浅色" : "深色"}`,
         action: () => openSub("appearanceHome"),
       },
@@ -916,19 +916,13 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     rows: [
       {
         icon: "book", color: "#f2994a", title: t("settings.shelfHistory"),
-        sub: `历史 ${historyCount.value} 条 · ${checking.value ? "检查更新中…" : downloadQueue.length ? `下载队列 ${queueSummary.value}` : downloadSummary.value}`,
+        sub: `历史 ${historyCount.value} 条 · ${downloadSummary.value}`,
         value: `${shelfCount.value} 部`,
         action: () => openSub("shelfHistory"),
       },
       {
-        icon: "chart", color: "#2f9e6e", title: t("settings.stats"),
-        sub: `今日 ${formatDuration(statsToday.value.seconds)} · ${statsToday.value.pages} 页 · 连续 ${statsStreak.value} 天`,
-        value: statsToday.value.seconds ? formatDuration(statsToday.value.seconds) : "未读",
-        action: () => emit("goStats"),
-      },
-      {
         icon: "eyeOff", color: "#5b6b7f", title: t("settings.privacy"),
-        sub: `启动密码${lockState.enabled ? "已开启" : "未开启"} · 屏蔽词 ${settings.blockedKeywords.length} 个 · 安全模式${nsfwModeLabel.value}`,
+        sub: `屏蔽词 ${settings.blockedKeywords.length} 个`,
         value: lockState.enabled ? "已锁定保护" : settings.nsfwSafeMode === "off" ? "未开启" : nsfwModeLabel.value,
         action: () => openSub("privacy"),
       },
@@ -938,26 +932,20 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     title: t("settings.group.services"),
     rows: [
       {
-        icon: "layers", color: "#00a8a8", title: t("settings.sources"),
-        sub: "添加 · 启停 · 插件仓库",
-        value: sourceSummary.value,
-        action: () => emit("goSources"),
-      },
-      {
         icon: "sparkles", color: "#d6336c", title: "AI 翻译",
-        sub: aiConfigured() ? `整页/框选 · 已缓存 ${aiCacheCount.value} 页译文` : "自备视觉模型接口 · 整页/框选翻译",
+        sub: aiConfigured() ? `已缓存 ${aiCacheCount.value} 页译文` : "自备视觉模型接口",
         value: aiConfigured() ? aiConfig.model : "未配置",
         action: () => openSub("aiTranslate"),
       },
       {
         icon: "cloud", color: "#2f80ed", title: t("settings.backup"),
-        sub: `导出导入 · WebDAV ${webdavConfigured() ? (webdav.autoPull ? "自动拉取开" : "已配置") : "未配置"}`,
+        sub: `WebDAV ${webdavConfigured() ? "已配置" : "未配置"}`,
         value: storageSummary.value,
         action: () => openSub("backupStorage"),
       },
       {
         icon: "info", color: "#828282", title: t("settings.about"),
-        sub: updateInfo.value?.isNewer ? updateStatusLabel.value : "版本、更新检查与开源信息",
+        sub: updateInfo.value?.isNewer ? updateStatusLabel.value : "版本与更新",
         value: updateInfo.value?.isNewer ? "有新版" : `v${APP_VERSION}`,
         action: () => openSub("about"),
       },
@@ -1011,7 +999,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
 
       <!-- 外观与首页 -->
       <template v-if="sub === 'appearanceHome'">
-        <div class="set-group-title">主题</div>
         <section class="set-card">
           <div class="set-row set-row-stack">
             <span class="set-icon"><Icon :name="settings.theme === 'light' ? 'sun' : 'moon'" :size="18" /></span>
@@ -1029,7 +1016,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <span class="set-icon"><Icon name="palette" :size="18" /></span>
               <span class="set-main">
                 <span class="set-title">风格色</span>
-                <small>当前 {{ accentName }} · 全局主色，与快捷入口共用</small>
+                <small>当前 {{ accentName }}</small>
               </span>
             </div>
             <div class="quick-styles settings-styles">
@@ -1053,10 +1040,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               </button>
             </div>
           </div>
-        </section>
-
-        <div class="set-group-title">{{ t("settings.language") }}</div>
-        <section class="set-card">
           <div class="set-row set-row-stack">
             <span class="set-icon"><Icon name="globe" :size="18" /></span>
             <span class="set-main">
@@ -1072,7 +1055,8 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
         </section>
 
-        <div class="set-group-title">液态玻璃</div>
+        <details class="set-details">
+          <summary>液态玻璃<span>低频调整</span></summary>
         <section class="set-card">
           <div class="set-row set-row-col">
             <div class="set-row-head">
@@ -1130,8 +1114,9 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <button class="btn-tonal" @click="resetGlass">恢复</button>
           </div>
         </section>
+        </details>
 
-        <div class="set-group-title">首页展示源</div>
+        <div class="set-group-title">首页</div>
         <section class="set-menu-card">
           <button
             v-for="s in exploreSources"
@@ -1145,9 +1130,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <Icon v-if="effectiveHomeSourceId === s.id" name="check" :size="16" class="set-menu-check" />
           </button>
           <p v-if="!exploreSources.length" class="set-note">还没有带发现页的源，去源管理添加。</p>
-        </section>
-        <div class="set-group-title">轮播</div>
-        <section class="set-card">
           <div class="set-row">
             <span class="set-icon"><Icon name="image" :size="18" /></span>
             <span class="set-main">
@@ -1169,13 +1151,11 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
       <template v-else-if="sub === 'reader'">
         <section class="set-card">
           <ReaderSettings grouped />
-          <p class="set-note">阅读器底栏点齿轮也能快速调整。</p>
         </section>
       </template>
 
       <!-- 书架与历史 -->
       <template v-else-if="sub === 'shelfHistory'">
-        <div class="set-group-title">书架设置</div>
         <section class="set-card">
           <div class="set-row set-row-stack">
             <span class="set-icon"><Icon name="sort" :size="18" /></span>
@@ -1192,9 +1172,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
                 @click="updateSettings({ shelfSort: 'title' })">名称</button>
             </div>
           </div>
-        </section>
-        <div class="set-group-title">显示</div>
-        <section class="set-card">
           <div class="set-row set-row-stack">
             <span class="set-icon"><Icon name="layers" :size="18" /></span>
             <span class="set-main">
@@ -1238,7 +1215,8 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
         </section>
 
-        <div class="set-group-title">分类</div>
+        <details class="set-details">
+          <summary>分类管理<span>{{ store.categories.length }} 个</span></summary>
         <section class="set-card">
           <div v-for="c in store.categories" :key="c.id" class="set-row">
             <span class="set-icon"><Icon name="layers" :size="18" /></span>
@@ -1268,8 +1246,8 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </span>
             <button class="btn-tonal" @click="addCategory">新建</button>
           </div>
-          <p class="set-note">在漫画详情页点分类标签即可归类，书架页顶部按分类筛选。</p>
         </section>
+        </details>
 
         <section class="set-menu-card set-menu-card-gap">
           <button class="set-menu-row" @click="emit('goShelf')">
@@ -1278,22 +1256,23 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-menu-value">{{ shelfCount }} 部</span>
             <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
-        </section>
-        <div class="set-group-title">历史记录</div>
-        <section class="set-menu-card">
           <button class="set-menu-row" @click="emit('goHistory')">
             <span class="set-menu-icon" style="background: #2f7bff"><Icon name="history" :size="19" /></span>
             <span class="set-menu-title">打开历史记录</span>
             <span class="set-menu-value">{{ historyCount }} 条</span>
             <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
-        </section>
-        <section class="set-card set-menu-card-gap">
+          <button class="set-menu-row" @click="emit('goStats')">
+            <span class="set-menu-icon" style="background: #2f9e6e"><Icon name="chart" :size="19" /></span>
+            <span class="set-menu-title">{{ t("settings.stats") }}</span>
+            <span class="set-menu-value">今日 {{ formatDuration(statsToday.seconds) }} · {{ statsToday.pages }} 页</span>
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+          </button>
           <div class="set-row">
             <span class="set-icon"><Icon name="trash" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">清空历史记录</span>
-              <small>删除全部阅读进度，书架不受影响</small>
+              <small>书架不受影响</small>
             </span>
             <button class="btn-tonal set-danger-btn" :disabled="!historyCount" @click="askClearHistory">
               清空
@@ -1306,18 +1285,11 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-icon"><Icon name="upload" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">导入本地漫画</span>
-              <small>CBZ / ZIP / EPUB / 7Z / CB7 / PDF / 多选图片 / 图片文件夹，导入后进书架与在线书混排</small>
+              <small>CBZ / ZIP / EPUB / 7Z / PDF / 图片</small>
             </span>
             <LocalImport variant="row" />
           </div>
-          <p class="set-note">
-            文件复制到 App 本地库离线阅读，断点续读与在线书一致。
-            CBZ/7Z 内子文件夹自动分章，ComicInfo.xml 的书名/作者会自动识别。
-            图片型 EPUB 按书内页序导入并识别书名/作者（带 DRM 的不支持）；
-            PDF 逐页渲染成图片导入（加密 PDF 不支持）。
-            同系列的本地书（书名带第X卷/Vol.X，或 ComicInfo/EPUB 带系列名）
-            会在书架自动合并成一张合集卡，点开看各卷；下方每本也可手动归组。
-          </p>
+          <p class="set-note">导入后离线阅读；同系列自动合并成合集卡。</p>
           <div v-if="localBooks.length >= 2" class="set-row">
             <span class="set-icon"><Icon name="layers" :size="18" /></span>
             <span class="set-main">
@@ -1354,7 +1326,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <button class="btn-tonal set-danger-btn" @click="askDeleteLocalBook(b.id, b.title)">删除</button>
           </div>
         </section>
-        <p v-else class="set-note set-note-standalone">还没有本地漫画，导入后会出现在这里管理。</p>
+        
 
         <div class="set-group-title">检查更新</div>
         <section class="set-card">
@@ -1368,10 +1340,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               {{ checking ? "检查中" : "开始检查" }}
             </button>
           </div>
-          <p class="set-note">
-            逐本向源站拉章节列表，与上次记录的话数对比。源站限流或失效的会单独标出，
-            不影响其他书。首次检查只建立基准（有阅读进度的按进度话数对比）。
-          </p>
           <button class="set-row set-row-btn" @click="emit('goFeed')">
             <span class="set-icon"><Icon name="bell" :size="18" /></span>
             <span class="set-main">
@@ -1384,7 +1352,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-icon"><Icon name="download" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">自动下载新话</span>
-              <small>检查更新发现新章节时自动加入下载队列（首次建基准不下）</small>
+              <small>发现新话自动加入下载队列</small>
             </span>
             <button class="switch" :class="{ on: settings.autoDownloadNewChapters }" role="switch"
               :aria-checked="settings.autoDownloadNewChapters" aria-label="自动下载新话"
@@ -1396,7 +1364,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-icon"><Icon name="refresh" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">打开自动检查更新</span>
-              <small>打开 App 或切回前台时后台检查书架新话，6 小时内不重复查；App 被杀期间不会自己查，下次打开补查</small>
+              <small>打开 App 时后台检查，6 小时内不重复</small>
             </span>
             <button class="switch" :class="{ on: settings.autoCheckShelfUpdates }" role="switch"
               :aria-checked="settings.autoCheckShelfUpdates" aria-label="打开自动检查更新"
@@ -1408,7 +1376,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-icon"><Icon name="bell" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">新话系统通知</span>
-              <small>自动检查发现新话时发系统通知（书名+话名，封面在更新流里看）；{{ notifyPermLabel }}</small>
+              <small>{{ notifyPermLabel }}</small>
             </span>
             <button class="switch" :class="{ on: settings.notifyNewChapters }" role="switch"
               :aria-checked="settings.notifyNewChapters" aria-label="新话系统通知"
@@ -1442,9 +1410,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
         </section>
-        <p v-else-if="!shelfCount" class="set-note set-note-standalone">
-          书架是空的，先在详情页点爱心收藏几部再来检查。
-        </p>
         <div class="set-group-title">下载管理</div>
         <section class="set-card">
           <div class="set-row">
@@ -1465,7 +1430,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-icon"><Icon name="layers" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">同时下载</span>
-              <small>话数越多越快，也越容易触发源站限流</small>
+              <small>越多越容易触发源站限流</small>
             </span>
             <div class="segmented">
               <button v-for="n in [1, 2, 3]" :key="n"
@@ -1493,10 +1458,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               取消排队（{{ queueWaiting.length }}）
             </button>
           </div>
-          <p class="set-note">
-            队列会保存，关掉 App 再打开自动续跑（暂停状态也保留）。取消在当前页抓完后生效。
-            下载的整话图片存在本地缓存里，阅读器打开已下载章节优先读本地，没网也能看。
-          </p>
         </section>
         <section v-if="downloadQueue.length" class="set-menu-card set-menu-card-gap">
           <div v-for="t in downloadQueue" :key="t.key" class="set-menu-row set-menu-row-static dl-task-row">
@@ -1550,10 +1511,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               全部删除
             </button>
           </div>
-          <p class="set-note">
-            导出 CBZ 把已下载整话打包成通用漫画文件（含 ComicInfo 元数据）存到下载目录，
-            可再导入本地漫画或给其他阅读器用。删除记录不会删图片文件，图片占用在「备份与存储」里清理。
-          </p>
+          <p class="set-note">删除记录不删图片，占用在「备份与存储」清理。</p>
         </section>
         <section v-if="downloadList.length" class="set-menu-card set-menu-card-gap">
           <div v-for="r in downloadList" :key="r.key" class="set-menu-row set-menu-row-static">
@@ -1576,7 +1534,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
 
       <!-- 屏蔽与隐私 -->
       <template v-else-if="sub === 'privacy'">
-        <div class="set-group-title">启动密码 / 隐私锁</div>
         <section class="set-card">
           <div class="set-row">
             <span class="set-icon"><Icon name="shield" :size="18" /></span>
@@ -1619,9 +1576,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </div>
           </div>
         </section>
-
-        <div class="set-group-title">NSFW 安全模式</div>
-        <section class="set-card">
+        <section class="set-card set-menu-card-gap">
           <div class="set-row set-row-stack">
             <span class="set-icon"><Icon name="shield" :size="18" /></span>
             <span class="set-main">
@@ -1637,14 +1592,9 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
                 @click="updateSettings({ nsfwSafeMode: 'hide' })">直接隐藏</button>
             </div>
           </div>
-          <p class="set-note">
-            成人内容按三路判定：源声明或你在源管理里手动标记的成人源、
-            条目自带的成人标记、标签含 NSFW/成人/R18 等词。
-            模糊封面时仍可点进详情；书架与历史不受影响（用下方隐藏分类）。
-          </p>
+          <p class="set-note">只作用于首页与搜索，书架/历史不受影响。</p>
         </section>
 
-        <div class="set-group-title">关键词屏蔽</div>
         <section class="set-card">
           <div class="set-row">
             <span class="set-icon"><Icon name="eyeOff" :size="18" /></span>
@@ -1665,13 +1615,9 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               </button>
             </span>
           </div>
-          <p class="set-note">
-            标题、作者或标签命中任一屏蔽词的漫画，在首页与搜索里直接隐藏
-            （不区分大小写）。已收藏到书架的不会被删。
-          </p>
+          <p class="set-note">命中标题/作者/标签即在首页与搜索隐藏。</p>
         </section>
 
-        <div class="set-group-title">隐藏分类</div>
         <section class="set-card">
           <div v-for="c in store.categories" :key="c.id" class="set-row">
             <span class="set-icon"><Icon :name="c.hidden ? 'eyeOff' : 'layers'" :size="18" /></span>
@@ -1687,24 +1633,18 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <span class="switch-thumb"></span>
             </button>
           </div>
-          <p v-if="!store.categories.length" class="set-note">
-            还没有书架分类，先在「书架与历史」里新建分类，再回来隐藏。
-          </p>
-          <p v-else class="set-note">
-            隐藏后书架默认不显示该分类，只归在隐藏分类里的漫画也不会出现在「全部」；
-            在书架点「显示隐藏分类」可临时查看，离开书架自动恢复隐藏。
-          </p>
+          <p v-if="!store.categories.length" class="set-note">还没有分类，先在「书架与历史」新建。</p>
+          <p v-else class="set-note">隐藏后书架默认不显示，可临时查看。</p>
         </section>
       </template>
 
       <!-- AI 翻译 -->
       <template v-else-if="sub === 'aiTranslate'">
-        <div class="set-group-title">接口（OpenAI 兼容，自备）</div>
         <section class="set-card">
           <div class="set-row set-row-col">
             <span class="set-main">
               <span class="set-title">接口地址</span>
-              <small>填到 /v1 为止，如 https://api.openai.com/v1；本地接口填 http://localhost:11434/v1</small>
+              <small>填到 /v1 为止</small>
             </span>
             <input
               v-model="aiUrl" class="set-inline-input" type="url"
@@ -1716,7 +1656,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           <div class="set-row set-row-col">
             <span class="set-main">
               <span class="set-title">API Key</span>
-              <small>只存本机，不进备份、不随 WebDAV 同步；本地接口可留空</small>
+              <small>只存本机，不进备份</small>
             </span>
             <span class="dav-password-row">
               <input
@@ -1734,7 +1674,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           <div class="set-row set-row-col">
             <span class="set-main">
               <span class="set-title">模型</span>
-              <small>必须是能看图的视觉模型，如 gpt-4o-mini、qwen-vl-max、glm-4v-flash</small>
+              <small>须是视觉模型，如 gpt-4o-mini</small>
             </span>
             <input
               v-model="aiModel" class="set-inline-input" type="text"
@@ -1750,12 +1690,11 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
           <p v-if="aiTestResult" class="set-note">{{ aiTestResult }}</p>
         </section>
-        <div class="set-group-title">语言</div>
         <section class="set-card">
           <div class="set-row set-row-col">
             <span class="set-main">
               <span class="set-title">目标语言</span>
-              <small>译文语言；换语言后已缓存页会按新语言重译</small>
+              <small>换语言后按新语言重译</small>
             </span>
             <div class="segmented">
               <button
@@ -1782,20 +1721,13 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             />
           </div>
         </section>
-        <p class="set-note set-note-standalone">
-          用法：阅读时点底栏的星光按钮翻译整页，译文按气泡位置盖回原图；
-          覆盖层里可框选一块区域单独翻译、切换看原文、重新翻译。
-          翻译时整页图片会发送到你填的接口服务器，按你的额度计费；
-          译文按页缓存在本机（随备份同步，Key 不进备份），翻回来不重复花钱。
-          气泡位置是模型估的，偶尔对不齐属正常，可框选那一块重译。
-        </p>
-        <div class="set-group-title">译文缓存</div>
+        <p class="set-note set-note-standalone">阅读时点星光按钮翻译；图片发到你填的接口，按你的额度计费。</p>
         <section class="set-card">
           <div class="set-row">
             <span class="set-icon"><Icon name="database" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">已缓存译文</span>
-              <small>{{ aiCacheCount }} 页 · 最多保留 400 页，超了删最旧的</small>
+              <small>{{ aiCacheCount }} 页 · 最多 400 页</small>
             </span>
             <button
               class="btn-tonal set-danger-btn" :disabled="!aiCacheCount"
@@ -1828,18 +1760,13 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           ref="fileInput" type="file" accept="application/json,.json"
           class="set-file-input" @change="onImportFile"
         />
-        <p class="set-note set-note-standalone">
-          备份包含书架、阅读历史、全部设置和已添加的漫画源（含源代码与源设置），
-          导出为一个 JSON 文件{{ isTauri ? "保存到下载目录" : "下载到本地" }}。
-          备份里可能含源站登录状态等本地数据，只自己保管，不要外传。
-          导入会先校验格式，确认后整体覆盖当前数据。下载记录会随备份恢复，但已下载的图片文件和本地漫画文件不在备份里，换设备后需重新下载/重新导入。AI 译文缓存随备份同步，但 AI 接口的 Key 只存本机、不进备份。
-        </p>
+        <p class="set-note set-note-standalone">含书架/历史/设置/源，可能含登录状态，只自己保管。本地漫画与下载图片不在备份里。</p>
         <div class="set-group-title">WebDAV 同步</div>
         <section class="set-card">
           <div class="set-row set-row-col">
             <span class="set-main">
               <span class="set-title">服务器地址</span>
-              <small>目录地址即可，备份存为 manga-reader-backup.json</small>
+              <small>填目录地址即可</small>
             </span>
             <input
               v-model="davUrl" class="set-inline-input" type="url"
@@ -1860,7 +1787,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           <div class="set-row set-row-col">
             <span class="set-main">
               <span class="set-title">密码</span>
-              <small>只存本机，不进备份文件；坚果云等请用应用密码</small>
+              <small>只存本机；坚果云用应用密码</small>
             </span>
             <span class="dav-password-row">
               <input
@@ -1878,7 +1805,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-icon"><Icon name="refresh" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">打开自动拉取</span>
-              <small>云端有新备份且本机没改动时，打开 App 自动同步下来</small>
+              <small>打开 App 时自动同步新备份</small>
             </span>
             <button
               class="switch" :class="{ on: webdav.autoPull }" role="switch"
@@ -1901,16 +1828,15 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </button>
             <button class="btn-tonal" :disabled="davBusy" @click="testDav">测试连接</button>
           </div>
-          <div class="dav-actions">
-            <button class="btn-tonal" :disabled="davBusy" @click="askForceUploadDav">上传覆盖云端</button>
-            <button class="btn-tonal" :disabled="davBusy" @click="askForceDownloadDav">下载覆盖本机</button>
-          </div>
+          <details class="set-details-inline">
+            <summary>高级：强制覆盖</summary>
+            <div class="dav-actions">
+              <button class="btn-tonal" :disabled="davBusy" @click="askForceUploadDav">上传覆盖云端</button>
+              <button class="btn-tonal" :disabled="davBusy" @click="askForceDownloadDav">下载覆盖本机</button>
+            </div>
+          </details>
         </section>
-        <p class="set-note set-note-standalone">
-          同步的是整份备份（书架、历史、设置、源），多台设备填同一个 WebDAV 目录即可。
-          只有一边改动时自动同步那一边；两边都改动以时间新者为准并提示，云端覆盖本机前会先确认。
-          本地漫画与已下载图片文件不在备份里，不随同步传输。
-        </p>
+        <p class="set-note set-note-standalone">两边都改动以时间新者为准，覆盖本机前先确认。</p>
         <div class="set-group-title">存储与缓存</div>
         <section class="set-card">
           <div class="set-row">
@@ -1932,7 +1858,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-icon"><Icon name="book" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">本地漫画</span>
-              <small>{{ localBooks.length }} 本导入文件（在「书架与历史」里管理删除）</small>
+              <small>{{ localBooks.length }} 本（在「书架与历史」管理）</small>
             </span>
             <span class="set-value">{{ fmtBytes(localTotalBytes) }}</span>
           </div>
@@ -1944,8 +1870,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </span>
             <span class="set-value">{{ fmtBytes(localBytes) }}</span>
           </div>
-        </section>
-        <section class="set-card set-menu-card-gap">
           <div class="set-row">
             <span class="set-icon"><Icon name="trash" :size="18" /></span>
             <span class="set-main">
@@ -1963,47 +1887,40 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
       </template>
 
-      <!-- 关于 -->
+      <!-- 关于：单卡整合，版本/更新/直链/自动检查/仓库 -->
       <template v-else>
-        <section class="set-card">
+        <section class="set-card about-card">
           <div class="set-row">
             <span class="set-icon set-icon-solid"><Icon name="book" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">漫读</span>
               <small>开源跨平台漫画阅读器</small>
             </span>
-            <span class="set-value">v{{ APP_VERSION }}{{ APP_BUILD_NUMBER ? ` · Build #${APP_BUILD_NUMBER}` : "" }}{{ APP_COMMIT ? ` · ${APP_COMMIT}` : "" }}</span>
+            <span class="set-value">v{{ APP_VERSION }}{{ APP_BUILD_NUMBER ? ` · Build #${APP_BUILD_NUMBER}` : "" }}</span>
           </div>
-          <p class="set-note">
-            Tauri 2 + Rust + Vue 3。软件本身不带漫画内容，漫画源为用户自行添加的
-            JS 插件，兼容 Venera 源格式。
-          </p>
-        </section>
-
-        <div class="set-group-title">{{ t("update.check") }}</div>
-        <section class="set-card">
           <div class="set-row">
             <span class="set-icon"><Icon name="refresh" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">{{ updateStatusLabel }}</span>
-              <small v-if="updateInfo?.publishedAt">发布于 {{ new Date(updateInfo.publishedAt).toLocaleString() }} · 只提示，不自动安装</small>
-              <small v-else>查 GitHub Release 最新版，APK 直链下载免登录</small>
+              <small>{{ updateInfo?.publishedAt ? `发布于 ${new Date(updateInfo.publishedAt).toLocaleDateString()}` : "只提示，不自动安装" }}</small>
             </span>
             <button class="btn-tonal" :disabled="appUpdateState.checking" @click="runAppUpdateCheck">
               {{ appUpdateState.checking ? t("update.checking") : "检查" }}
             </button>
           </div>
-          <div v-if="updateInfo" class="set-row">
-            <span class="set-main"><span class="set-title">{{ t("update.open") }}</span>
-              <small class="set-url-ellipsis">{{ updateInfo.url }}</small></span>
+          <div class="set-row">
+            <span class="set-icon"><Icon name="download" :size="18" /></span>
+            <span class="set-main">
+              <span class="set-title">{{ t("update.open") }}</span>
+              <small>最新版 APK，免登录直接下载</small>
+            </span>
             <button class="btn-tonal" @click="openUpdatePage">打开</button>
           </div>
-          <p v-if="updateInfo?.notes" class="set-note">{{ updateInfo.notes }}</p>
           <div class="set-row">
             <span class="set-icon"><Icon name="bell" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">自动检查更新</span>
-              <small>打开 App 时每天最多查一次，有新版才提示</small>
+              <small>每天最多查一次，有新版才提示</small>
             </span>
             <button class="switch" :class="{ on: settings.autoCheckAppUpdate }" role="switch"
               :aria-checked="settings.autoCheckAppUpdate" aria-label="自动检查更新"
@@ -2011,18 +1928,13 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <span class="switch-thumb"></span>
             </button>
           </div>
-          <p class="set-note">桌面快捷键：按 ? 查看全部（Ctrl/⌘+1–4 切页、Ctrl/⌘+K 搜索、阅读器 ←→/空格翻页、[ ] 换话、M/C/S 模式/目录/设置）。</p>
-        </section>
-
-        <section class="set-menu-card set-menu-card-gap">
-          <button class="set-menu-row" @click="copyRepoUrl">
-            <span class="set-menu-icon" style="background: #333333"><Icon name="layers" :size="19" /></span>
-            <span class="set-menu-title">开源仓库</span>
-            <span class="set-menu-value">aaa0820/manga-reader</span>
+          <button class="set-row set-row-btn about-repo" @click="copyRepoUrl">
+            <span class="set-icon about-repo-icon"><Icon name="layers" :size="18" /></span>
+            <span class="set-main"><span class="set-title">开源仓库</span></span>
+            <span class="set-value">aaa0820/manga-reader</span>
             <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
         </section>
-        <p class="set-note set-note-standalone">点「开源仓库」复制 GitHub 地址：{{ REPO_URL }}</p>
       </template>
     </template>
 
