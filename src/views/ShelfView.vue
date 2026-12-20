@@ -588,10 +588,13 @@ onDeactivated(() => {
         icon="heart"
         title="还没有收藏"
         desc="在详情页点按爱心，或导入本机的 CBZ/ZIP/EPUB/7Z/PDF/图片漫画"
-        action-label="去发现漫画"
-        @action="emit('goSearch')"
       />
-      <div class="shelf-empty-import"><LocalImport /></div>
+      <div class="shelf-empty-actions">
+        <LocalImport variant="primary" />
+        <button class="btn-tonal" @click="emit('goSearch')">
+          <Icon name="compass" :size="19" />去发现漫画
+        </button>
+      </div>
     </template>
 
     <template v-else>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { imageDataUrl, isTauri, resolveImageUrl, saveImageFile, shareImageFile } from "../platform";
 import {
   aiConfig,
@@ -34,7 +34,6 @@ import Icon from "../components/Icon.vue";
 import SourceSwitchSheet from "../components/SourceSwitchSheet.vue";
 import { LOCAL_SOURCE_ID } from "../local";
 import type { ChapterHint, SwitchOutcome } from "../switchSource";
-import { detectPagePanels, findBubbleAt, type PanelRect } from "../panels";
 import { detectLightPage, enhancePageImage } from "../imageEnhance";
 import {
   recordChapterFinished,
@@ -90,6 +89,18 @@ function updateReader(patch: Partial<AppSettings>) {
  * 只处理当前页附近窗口（见下方 scheduleTone/scheduleEnhance）。 */
 const lightPages = ref<Record<string, boolean>>({});
 const enhancedUrls = ref<Record<string, string>>({});
+const enhanceFailed = ref<Record<string, boolean>>({});
+/** 设置里按住对比：临时显示原图 */
+const compareOriginal = ref(false);
+const enhanceState = computed<"off" | "processing" | "ready" | "failed">(() => {
+  if (eff.value.imageEnhance === "off") return "off";
+  const key = pageKey(activeChapter.value.id, pageIndex.value);
+  if (enhancedUrls.value[key]) return "ready";
+  if (enhanceFailed.value[key]) return "failed";
+  return "processing";
+});
+/** 单页图片加载失败原因（chapterId:页码 -> 原因）：显示占位+重试，不黑屏 */
+const failedPages = ref<Record<string, string>>({});
 function pageKey(chapterId: string, i: number) {
   return `${chapterId}:${i}`;
 }
@@ -109,6 +120,7 @@ const showSettings = ref(false);
 // 设置面板打开时，返回键先关面板
 let unregisterSettings: (() => void) | undefined;
 watch(showSettings, (open) => {
+  if (!open) compareOriginal.value = false;
   unregisterSettings?.();
   unregisterSettings = open
     ? registerBackHandler(() => { showSettings.value = false; return true; })
@@ -254,41 +266,9 @@ function onTocDragMove(e: TouchEvent) {
 function onTocDragEnd() {
   if (!tocDragging) return;
   tocDragging = false;
-  // 目录/缩略图弹层共用拖拽：下滑过阈值关当前打开的那个
-  if (tocDragY.value > 80) { showToc.value = false; showThumbs.value = false; }
+  // 目录弹层下滑过阈值关闭
+  if (tocDragY.value > 80) showToc.value = false;
   tocDragY.value = 0;
-}
-
-/* 页面缩略图导航：当前话全部页网格，点任意页直达 */
-const showThumbs = ref(false);
-const thumbsListEl = ref<HTMLElement | null>(null);
-let unregisterThumbs: (() => void) | undefined;
-watch(showThumbs, (open) => {
-  unregisterThumbs?.();
-  unregisterThumbs = open
-    ? registerBackHandler(() => { showThumbs.value = false; return true; })
-    : undefined;
-  if (!open && eff.value.immersiveMode) barsVisible.value = false;
-});
-function scrollThumbsToCurrent() {
-  nextTick(() => {
-    const list = thumbsListEl.value;
-    const cur = list?.querySelector<HTMLElement>("[data-thumb-current='1']");
-    if (list && cur) {
-      list.scrollTop = Math.max(0, cur.offsetTop - list.clientHeight / 2 + cur.clientHeight / 2);
-    }
-  });
-}
-function openThumbs() {
-  if (!pageUrls.value.length) return;
-  showThumbs.value = true;
-  barsVisible.value = true;
-  scrollThumbsToCurrent();
-  window.setTimeout(scrollThumbsToCurrent, 80);
-}
-function jumpToPage(i: number) {
-  showThumbs.value = false;
-  seekTo(i + 1);
 }
 
 /* 跨话瀑布流段模型：条漫时下一话预加载成一段接在当前话下方，
@@ -305,6 +285,15 @@ interface ReaderSegment {
   initial: boolean;
 }
 const segments = ref<ReaderSegment[]>([]);
+/* 段必须 reactive 创建：load/resolveSegment 持有的是段对象本身，
+ * 直接改 seg.urls/seg.status 若绕过代理不触发响应——pageUrls 计算属性
+ * 会缓存空数组（翻页模式 1/0 黑屏），条漫模板直读 segments 才看得到图。 */
+function makeSegment(chapter: Chapter, initial: boolean): ReaderSegment {
+  return reactive<ReaderSegment>({
+    chapter, raw: [], urls: [], originals: [],
+    status: "loading", error: "", initial,
+  });
+}
 const activeSegment = computed(() =>
   segments.value.find((seg) => seg.chapter.id === activeChapter.value.id),
 );
@@ -347,89 +336,36 @@ const zoomScale = ref(1);
 const zoomX = ref(0);
 const zoomY = ref(0);
 const zoomOrigin = ref("50% 50%");
-function resetZoom() { zoomScale.value = 1; zoomX.value = 0; zoomY.value = 0; }
-watch([pageIndex, mode, () => activeChapter.value.id], resetZoom);
+/** 缩放动画中才开 transition：以前 .reader-zoomed 把 transition 关掉，
+ * 放大瞬间跳变、只有还原有动画，就是双击不顺滑的主因。 */
+const zoomAnimating = ref(false);
+const zoomWrapEl = ref<HTMLElement | null>(null);
+let zoomAnimTimer: number | undefined;
+function animateZoomTo(scale: number, x = zoomX.value, y = zoomY.value) {
+  zoomAnimating.value = true;
+  zoomScale.value = scale; zoomX.value = x; zoomY.value = y;
+  window.clearTimeout(zoomAnimTimer);
+  zoomAnimTimer = window.setTimeout(() => (zoomAnimating.value = false), 320);
+}
+function resetZoom(animate = false) {
+  if (animate && zoomScale.value > 1) animateZoomTo(1, 0, 0);
+  else { zoomScale.value = 1; zoomX.value = 0; zoomY.value = 0; zoomAnimating.value = false; }
+}
+/** 平移钳制：不让图被拖出屏幕只剩黑边 */
+function clampPan(x: number, y: number): [number, number] {
+  const mx = ((zoomScale.value - 1) * window.innerWidth) / 2 + 40;
+  const my = ((zoomScale.value - 1) * window.innerHeight) / 2 + 40;
+  return [Math.max(-mx, Math.min(mx, x)), Math.max(-my, Math.min(my, y))];
+}
+watch([pageIndex, mode, () => activeChapter.value.id], () => resetZoom());
 watch(() => eff.value.disableZoom, (off) => { if (off) resetZoom(); });
 let observer: IntersectionObserver | null = null;
-
-/* ---------- 分镜阅读 / 气泡放大 ---------- */
-const guidedActive = computed(() => eff.value.guidedView && mode.value === "page");
-const panelList = ref<PanelRect[]>([]);
-const panelIndex = ref(0);
-const panelPage = ref(-1);
-const panelDetecting = ref(false);
-let panelToken = 0;
-let pendingPanelLast = false;
-const currentPanel = computed<PanelRect | null>(() =>
-  guidedActive.value && panelPage.value === pageIndex.value && panelList.value.length > 1
-    ? panelList.value[Math.min(panelIndex.value, panelList.value.length - 1)]
-    : null,
-);
-const bubble = ref<{ rect: PanelRect; page: number; chapterId?: string } | null>(null);
-let unregisterBubble: (() => void) | undefined;
-watch(bubble, (v) => {
-  unregisterBubble?.();
-  unregisterBubble = v
-    ? registerBackHandler(() => { bubble.value = null; return true; })
-    : undefined;
-});
-/** 裁剪显示：容器按格子宽高比适配屏幕，整图放大平移只露格子 */
-function cropWrapStyle(rect: PanelRect, page: number, chapterId: string = activeChapter.value.id): Record<string, string> {
-  const d = imageDims.value[`${chapterId}:${page}`];
-  const aspect = d ? (rect.w * d.w) / (rect.h * d.h) : rect.w / rect.h;
-  return {
-    aspectRatio: `${aspect}`,
-    width: `min(100vw, calc(100dvh * ${aspect}))`,
-  };
-}
-function cropImgStyle(
-  rect: PanelRect,
-  chapterId?: string,
-  page?: number,
-): Record<string, string> {
-  return {
-    width: `${100 / rect.w}%`,
-    height: `${100 / rect.h}%`,
-    left: `${(-rect.x / rect.w) * 100}%`,
-    top: `${(-rect.y / rect.h) * 100}%`,
-    filter: pageFilter(chapterId, page ?? pageIndex.value) ?? "",
-  };
-}
-async function loadPanels() {
-  const token = ++panelToken;
-  bubble.value = null;
-  if (!guidedActive.value) { panelList.value = []; panelPage.value = -1; return; }
-  const idx = pageIndex.value;
-  const raw = rawPages.value[idx];
-  if (!raw) return;
-  panelDetecting.value = true;
-  const panels = await detectPagePanels(raw.url, raw.headers ?? {}, eff.value.pageDirection === "rtl");
-  if (token !== panelToken) return;
-  panelDetecting.value = false;
-  const samePage = panelPage.value === idx;
-  panelList.value = panels;
-  panelPage.value = idx;
-  panelIndex.value = pendingPanelLast && panels.length > 1
-    ? panels.length - 1
-    : samePage
-      ? Math.min(panelIndex.value, Math.max(panels.length - 1, 0))
-      : 0;
-  pendingPanelLast = false;
-  // 预检测下一页，翻页过去直接逐格不用等
-  const nextRaw = rawPages.value[idx + 1];
-  if (nextRaw) {
-    void detectPagePanels(nextRaw.url, nextRaw.headers ?? {}, eff.value.pageDirection === "rtl");
-  }
-}
-watch([guidedActive, pageIndex, rawPages, () => activeChapter.value.id, () => eff.value.pageDirection], () => {
-  void loadPanels();
-});
 
 /* 页面布局：双页 / 自动（横屏双页、竖屏单页） */
 const viewport = ref({ w: window.innerWidth, h: window.innerHeight });
 function onResize() { viewport.value = { w: window.innerWidth, h: window.innerHeight }; }
 const effectiveDouble = computed(() =>
-  !guidedActive.value && (eff.value.pageLayout === "double" ||
+  (eff.value.pageLayout === "double" ||
   (eff.value.pageLayout === "auto" && viewport.value.w > viewport.value.h)),
 );
 /* 双页左右顺序：右到左时后一页在左；反向双页再互换 */
@@ -457,11 +393,11 @@ function isWide(i: number): boolean {
 /* 拆分双页当前显示第几半（0 = 先看的一半） */
 const splitHalf = ref(0);
 const splitActive = computed(() =>
-  mode.value === "page" && !guidedActive.value && eff.value.splitWidePages && !effectiveDouble.value &&
+  mode.value === "page" && eff.value.splitWidePages && !effectiveDouble.value &&
   isWide(pageIndex.value),
 );
 const rotateActive = computed(() =>
-  mode.value === "page" && !guidedActive.value && eff.value.rotateWidePages && !effectiveDouble.value &&
+  mode.value === "page" && eff.value.rotateWidePages && !effectiveDouble.value &&
   !splitActive.value && isWide(pageIndex.value),
 );
 /* 普通单页（适应屏幕）：三页轨道，邻页预先渲染在 DOM 里，
@@ -469,7 +405,7 @@ const rotateActive = computed(() =>
    旧实现只有当前页一层，拖动露黑底，松手整块重挂载+新图解码/绘制，
    就是左右划「卡」的来源。双页/拆分/旋转/非适应屏幕仍走单层。 */
 const plainTrack = computed(() =>
-  mode.value === "page" && !guidedActive.value && !effectiveDouble.value && !splitActive.value &&
+  mode.value === "page" && !effectiveDouble.value && !splitActive.value &&
   !rotateActive.value && eff.value.zoomMode === "screen",
 );
 const trackIndices = computed(() =>
@@ -533,17 +469,18 @@ function pageFilter(chapterId: string | undefined, i: number): string | undefine
 }
 
 /* 显示图源：画质增强结果优先（原图插值+降噪+锐化），
- * 其次裁边/降采样变体；分镜/气泡裁剪坐标是归一化的，
- * 增强图与原图同构图可直接替换，裁边图不行故分镜仍走 originals。 */
+ * 其次裁边/降采样变体。 */
 function segDisplayUrl(seg: ReaderSegment, i: number): string {
-  return enhancedUrls.value[pageKey(seg.chapter.id, i)] || seg.urls[i] || "";
+  if (!compareOriginal.value) {
+    const en = enhancedUrls.value[pageKey(seg.chapter.id, i)];
+    if (en) return en;
+  }
+  return seg.urls[i] || "";
 }
-function activeDisplayUrl(i: number, preferOriginal = false): string {
-  const enhanced = enhancedUrls.value[pageKey(activeChapter.value.id, i)];
+function activeDisplayUrl(i: number): string {
+  const enhanced = compareOriginal.value ? "" : enhancedUrls.value[pageKey(activeChapter.value.id, i)];
   if (enhanced) return enhanced;
-  return preferOriginal
-    ? originalUrls.value[i] || pageUrls.value[i] || ""
-    : pageUrls.value[i] || "";
+  return pageUrls.value[i] || "";
 }
 
 /* 当前页附近窗口：智能暗色检测与画质增强只处理这一段，
@@ -578,15 +515,20 @@ async function scheduleEnhance() {
   const level = eff.value.imageEnhance;
   if (level === "off") return;
   const chapterId = activeChapter.value.id;
-  for (const i of windowIndices()) {
+  // 当前页最先处理：以前从上一页开始串行，用户开增强半天看不到效果
+  const order = [pageIndex.value, ...windowIndices().filter((i) => i !== pageIndex.value)];
+  for (const i of order) {
     if (token !== enhanceToken) return;
     const key = pageKey(chapterId, i);
     if (enhancedUrls.value[key]) continue;
     const raw = rawPages.value[i];
     if (!raw) continue;
-    const url = await enhancePageImage(raw.url, raw.headers ?? {}, level, readerMaxWidth());
+    // 目标宽=显示宽 2 倍（放大看也清晰）：以前与降采样同宽，增强完和原图一样糊
+    const target = Math.min(2400, readerMaxWidth() * 2);
+    const url = await enhancePageImage(raw.url, raw.headers ?? {}, level, target);
     if (token !== enhanceToken || eff.value.imageEnhance !== level) return;
-    if (url) enhancedUrls.value[key] = url;
+    if (url) { enhancedUrls.value[key] = url; delete enhanceFailed.value[key]; }
+    else enhanceFailed.value[key] = true;
   }
 }
 watch(
@@ -599,7 +541,7 @@ watch(
    () => activeChapter.value.id, () => rawPages.value.length],
   ([level], [prevLevel]) => {
     // 关掉或换强度：旧结果先撤下（模块缓存还在，切回来秒恢复）
-    if (level === "off" || level !== prevLevel) enhancedUrls.value = {};
+    if (level === "off" || level !== prevLevel) { enhancedUrls.value = {}; enhanceFailed.value = {}; compareOriginal.value = false; }
     void scheduleEnhance();
   },
 );
@@ -648,7 +590,15 @@ async function fetchChapterPages(chapter: Chapter): Promise<PageImage[]> {
   const downloaded = getDownload(props.sourceId, props.mangaId, chapter.id);
   const pages = downloaded?.pages.length
     ? downloaded.pages
-    : await getSource(props.sourceId).pages(chapter.id, props.mangaId);
+    : await Promise.race([
+        getSource(props.sourceId).pages(chapter.id, props.mangaId),
+        new Promise<never>((_, reject) =>
+          window.setTimeout(
+            () => reject(new Error("这一话加载超时（源站无响应或被限流），可重试或换个源看")),
+            60000,
+          ),
+        ),
+      ]);
   if (!pages.length) {
     throw new Error("这一话没有页面图片（源返回了空列表，可能需登录或章节已下架）");
   }
@@ -681,10 +631,25 @@ async function resolveSegment(
   }
   const maxWidth = readerMaxWidth();
   const resolveOne = async (i: number) => {
-    const resolved = await resolveImageUrl(pages[i].url, pages[i].headers, maxWidth);
-    if (!isAlive() || !segments.value.includes(seg)) return;
-    seg.originals[i] = resolved;
-    if (seg.urls[i] === PAGE_PLACEHOLDER) seg.urls[i] = resolved;
+    const key = pageKey(seg.chapter.id, i);
+    try {
+      // strict + 45 秒超时：抓图失败/挂死都落到失败占位可重试。
+      // 以前失败回退原 URL 直连（防盗链必裂）且 img 无 @error，
+      // 挂死则整话停在 loading——两种都是用户看到的黑屏。
+      const resolved = await Promise.race([
+        resolveImageUrl(pages[i].url, pages[i].headers, maxWidth, true),
+        new Promise<never>((_, reject) =>
+          window.setTimeout(() => reject(new Error("图片加载超时（源站无响应或被限流）")), 45000),
+        ),
+      ]);
+      if (!isAlive() || !segments.value.includes(seg)) return;
+      seg.originals[i] = resolved;
+      if (seg.urls[i] === PAGE_PLACEHOLDER) seg.urls[i] = resolved;
+      delete failedPages.value[key];
+    } catch (e) {
+      if (!isAlive() || !segments.value.includes(seg)) return;
+      failedPages.value[key] = e instanceof Error ? e.message : String(e);
+    }
   };
   const start = Math.max(0, priorityStart - 1);
   const priorityEnd = Math.min(
@@ -711,16 +676,63 @@ async function resolveSegment(
   }
 }
 
+/** 单页重试：清失败标记，重新走严格解析（失败再落回占位） */
+async function retryPage(seg: ReaderSegment, i: number) {
+  const raw = seg.raw[i];
+  if (!raw) return;
+  const key = pageKey(seg.chapter.id, i);
+  delete failedPages.value[key];
+  seg.urls[i] = PAGE_PLACEHOLDER;
+  seg.originals[i] = PAGE_PLACEHOLDER;
+  try {
+    const resolved = await Promise.race([
+      resolveImageUrl(raw.url, raw.headers, readerMaxWidth(), true),
+      new Promise<never>((_, reject) =>
+        window.setTimeout(() => reject(new Error("图片加载超时（源站无响应或被限流）")), 45000),
+      ),
+    ]);
+    if (!segments.value.includes(seg)) return;
+    seg.originals[i] = resolved;
+    seg.urls[i] = resolved;
+  } catch (e) {
+    if (!segments.value.includes(seg)) return;
+    failedPages.value[key] = e instanceof Error ? e.message : String(e);
+  }
+}
+function retryActivePage(i: number) {
+  const seg = activeSegment.value;
+  if (seg) void retryPage(seg, i);
+}
+/** img 本体加载失败（asset 文件损坏/直连被拦等）：增强图先撤下回退原图，
+ * 原图也失败则标失败占位。占位图本身不触发。 */
+function onImgError(chapterId: string, i: number, ev: Event) {
+  const img = ev.target as HTMLImageElement;
+  if (!img.src || img.src.startsWith("data:image/gif")) return;
+  const key = pageKey(chapterId, i);
+  if (enhancedUrls.value[key] && img.src === enhancedUrls.value[key]) {
+    delete enhancedUrls.value[key];
+    return;
+  }
+  if (!failedPages.value[key]) {
+    failedPages.value[key] = "图片显示失败（文件损坏或被站点拦截）";
+  }
+}
+/** 当前页是否还在解析中（占位图且未失败）：翻页模式显示转圈，不黑屏 */
+const activePagePending = computed(() => {
+  const url = pageUrls.value[pageIndex.value];
+  return !!url && url === PAGE_PLACEHOLDER && !failedPages.value[pageKey(activeChapter.value.id, pageIndex.value)];
+});
+const activePageFailed = computed(
+  () => failedPages.value[pageKey(activeChapter.value.id, pageIndex.value)] ?? "",
+);
+
 async function load(chapter: Chapter = props.chapter) {
   const token = ++loadToken;
   loading.value = true;
   error.value = "";
   activeChapter.value = chapter;
   loadedForKey = readerKey(chapter.id);
-  const seg: ReaderSegment = {
-    chapter, raw: [], urls: [], originals: [],
-    status: "loading", error: "", initial: true,
-  };
+  const seg = makeSegment(chapter, true);
   segments.value = [seg];
   pageIndex.value = 0;
   splitHalf.value = 0;
@@ -733,10 +745,14 @@ async function load(chapter: Chapter = props.chapter) {
       saved && saved.chapterId === chapter.id
         ? Math.min(saved.pageIndex, Math.max(seg.raw.length - 1, 0))
         : 0;
-    await resolveSegment(seg, pageIndex.value, () => token === loadToken);
-    if (token !== loadToken) return;
+    // 页列表拿到就先进阅读器，图片后台逐页解析（占位转圈/失败重试）。
+    // 以前 await 优先页解析完才关 loading：源站限流时抓图重试最长
+    // 数分钟，整话停在黑屏+1/0，用户以为坏了。
+    seg.urls = seg.raw.map(() => PAGE_PLACEHOLDER);
+    seg.originals = seg.raw.map(() => PAGE_PLACEHOLDER);
     seg.status = "ready";
     loading.value = false;
+    void resolveSegment(seg, pageIndex.value, () => token === loadToken);
     queueProgress(pageIndex.value);
     endTriggeredFor = "";
     userScrolled = false;
@@ -780,18 +796,16 @@ async function preloadNextSegment() {
   if (segments.value.some((seg) => seg.chapter.id === target.id)) return;
   if (preloadNextFor === target.id) return;
   preloadNextFor = target.id;
-  const seg: ReaderSegment = {
-    chapter: target, raw: [], urls: [], originals: [],
-    status: "loading", error: "", initial: false,
-  };
+  const seg = makeSegment(target, false);
   segments.value = [...segments.value, seg];
   const token = loadToken;
   try {
     seg.raw = await fetchChapterPages(target);
     if (token !== loadToken || !segments.value.includes(seg)) return;
-    await resolveSegment(seg, 0, () => token === loadToken);
-    if (token !== loadToken || !segments.value.includes(seg)) return;
+    seg.urls = seg.raw.map(() => PAGE_PLACEHOLDER);
+    seg.originals = seg.raw.map(() => PAGE_PLACEHOLDER);
     seg.status = "ready";
+    void resolveSegment(seg, 0, () => token === loadToken);
     await nextTick();
     setupObserver();
   } catch (e) {
@@ -924,9 +938,15 @@ function setupObserver() {
     { rootMargin: "-40% 0px -55% 0px" },
   );
   scrollRoot.value
-    .querySelectorAll("img[data-chapter]")
+    .querySelectorAll("[data-chapter][data-index]")
     .forEach((el) => observer?.observe(el));
 }
+
+/* 失败占位 div 替换 img 后重新挂观察器，进度跟踪不断 */
+watch(
+  () => Object.keys(failedPages.value).length,
+  () => { if (mode.value === "scroll") nextTick(setupObserver); },
+);
 
 function setMode(m: Mode) {
   updateReader({ readerMode: m });
@@ -1184,7 +1204,7 @@ function swipeReset(animate: boolean) {
 let swipeSettling = false;
 function onSwipeDown(e: PointerEvent) {
   if (swipeSettling) return;
-  if (mode.value !== "page" || zoomScale.value > 1 || showSettings.value || showToc.value || showThumbs.value) return;
+  if (mode.value !== "page" || zoomScale.value > 1 || showSettings.value || showToc.value) return;
   swipe = { x: e.clientX, y: e.clientY, t: performance.now(), dx: 0, base: 0, w: window.innerWidth, active: false, raf: 0 };
 }
 function onSwipeMove(e: PointerEvent) {
@@ -1264,9 +1284,9 @@ function onPointerDown(e: PointerEvent) {
   onSwipeDown(e);
   pressStart = { x: e.clientX, y: e.clientY };
   if (zoomScale.value > 1) {
-    panStart = { x: e.clientX, y: e.clientY, tx: zoomX.value, ty: zoomY.value, moved: false };
+    panStart = { x: e.clientX, y: e.clientY, tx: zoomX.value, ty: zoomY.value, cx: zoomX.value, cy: zoomY.value, moved: false, raf: 0 };
   }
-  if (!eff.value.longPressSave || showSettings.value || showToc.value || showThumbs.value) return;
+  if (!eff.value.longPressSave || showSettings.value || showToc.value) return;
   const img = (e.target as HTMLElement).closest("img");
   if (!img) return;
   const idx = Number(img.dataset.index ?? pageIndex.value);
@@ -1287,19 +1307,35 @@ function onPointerMove(e: PointerEvent) {
     longPressTimer = undefined;
   }
   if (panStart && zoomScale.value > 1) {
-    const dx = e.clientX - panStart.x;
-    const dy = e.clientY - panStart.y;
+    // 合并事件+rAF+直写 DOM transform：走响应式每帧整页重渲染是拖动发涩主因
+    const coalesced = e.getCoalescedEvents?.();
+    const last = coalesced?.length ? coalesced[coalesced.length - 1] : e;
+    const dx = last.clientX - panStart.x;
+    const dy = last.clientY - panStart.y;
     if (Math.hypot(dx, dy) > 5) panStart.moved = true;
-    zoomX.value = panStart.tx + dx;
-    zoomY.value = panStart.ty + dy;
+    const [cx, cy] = clampPan(panStart.tx + dx, panStart.ty + dy);
+    panStart.cx = cx; panStart.cy = cy;
+    if (!panStart.raf) {
+      panStart.raf = requestAnimationFrame(() => {
+        if (!panStart) return;
+        panStart.raf = 0;
+        const el = zoomWrapEl.value;
+        if (el) el.style.transform = `translate3d(${panStart.cx}px, ${panStart.cy}px, 0) scale(${zoomScale.value})`;
+      });
+    }
   }
 }
-let panStart: { x: number; y: number; tx: number; ty: number; moved: boolean } | null = null;
+let panStart: { x: number; y: number; tx: number; ty: number; cx: number; cy: number; moved: boolean; raf: number } | null = null;
 function onPointerUp() {
   onSwipeUp();
   window.clearTimeout(longPressTimer);
   pressStart = null;
-  if (panStart?.moved) suppressClickUntil = Date.now() + 400;
+  if (panStart) {
+    if (panStart.raf) cancelAnimationFrame(panStart.raf);
+    // 松手才把位移提交回响应式（与 DOM 直写值一致，无跳变）
+    zoomX.value = panStart.cx; zoomY.value = panStart.cy;
+    if (panStart.moved) suppressClickUntil = Date.now() + 400;
+  }
   panStart = null;
 }
 async function saveLongPressed() {
@@ -1377,7 +1413,7 @@ async function shareLongPressed() {
 
 /* ---------- AI 翻译（整页 / 框选） ----------
  * 覆盖层独立显示当前页原图，译文块按气泡位置盖回去；不改动原阅读布局，
- * 条漫/翻页/双页/分镜下都能用。译文按页缓存（aiTranslate.ts），
+ * 条漫/翻页/双页下都能用。译文按页缓存（aiTranslate.ts），
  * 关掉覆盖层时请求继续跑完并落缓存，翻回来直接看。 */
 interface AiSnapshot {
   chapterId: string;
@@ -1617,7 +1653,7 @@ function syncAutoScrollTimer() {
 watch([() => eff.value.autoScroll, mode], syncAutoScrollTimer);
 function autoScrollTick() {
   if (!eff.value.autoScroll || mode.value !== "scroll" || loading.value || aiOpen.value ||
-      showSettings.value || showToc.value || showThumbs.value || longPressIndex.value !== null || Date.now() < pauseUntil) return;
+      showSettings.value || showToc.value || longPressIndex.value !== null || Date.now() < pauseUntil) return;
   const doc = document.documentElement;
   const atBottom = window.scrollY + window.innerHeight >= doc.scrollHeight - 4;
   if (atBottom) { reachChapterEnd(); return; }
@@ -1640,11 +1676,11 @@ let barHideTimer: number | undefined;
 function scheduleBarAutoHide() {
   window.clearTimeout(barHideTimer);
   if (eff.value.immersiveMode && barsVisible.value && !showSettings.value && !showToc.value &&
-      !showThumbs.value && longPressIndex.value === null) {
+      longPressIndex.value === null) {
     barHideTimer = window.setTimeout(() => (barsVisible.value = false), 3000);
   }
 }
-watch([barsVisible, showSettings, showToc, showThumbs, longPressIndex], scheduleBarAutoHide);
+watch([barsVisible, showSettings, showToc, longPressIndex], scheduleBarAutoHide);
 watch(() => eff.value.immersiveMode, (on) => {
   if (on) {
     barsVisible.value = false;
@@ -1660,20 +1696,6 @@ watch(showSettings, (open) => {
 
 function turnPage(delta: number) {
   turnDirection.value = delta >= 0 ? 1 : -1;
-  // 分镜：先逐格走完本页，再翻页；往回翻进上一页落到最后一格
-  if (currentPanel.value) {
-    if (delta > 0 && panelIndex.value < panelList.value.length - 1) {
-      panelIndex.value++;
-      window.scrollTo(0, 0);
-      return;
-    }
-    if (delta < 0 && panelIndex.value > 0) {
-      panelIndex.value--;
-      window.scrollTo(0, 0);
-      return;
-    }
-    if (delta < 0 && pageIndex.value > 0) pendingPanelLast = true;
-  }
   // 拆分双页：宽图先翻另一半，再翻到下一页
   if (splitActive.value) {
     if (delta > 0 && splitHalf.value === 0) { splitHalf.value = 1; window.scrollTo(0, 0); return; }
@@ -1724,10 +1746,13 @@ function turnPage(delta: number) {
 let pendingTapTimer: number | undefined;
 let lastTapAt = 0;
 function toggleZoom(e: MouseEvent) {
-  if (zoomScale.value > 1) { resetZoom(); return; }
-  zoomOrigin.value = `${(e.clientX / window.innerWidth) * 100}% ${(e.clientY / window.innerHeight) * 100}%`;
-  zoomX.value = 0; zoomY.value = 0;
-  zoomScale.value = 2.5;
+  if (zoomScale.value > 1) { resetZoom(true); return; }
+  // 缩放中心=点击点（按 wrap 实际矩形换算 px，图片留黑边时也准）
+  const rect = zoomWrapEl.value?.getBoundingClientRect();
+  zoomOrigin.value = rect
+    ? `${e.clientX - rect.left}px ${e.clientY - rect.top}px`
+    : `${(e.clientX / window.innerWidth) * 100}% ${(e.clientY / window.innerHeight) * 100}%`;
+  animateZoomTo(2.5, 0, 0);
 }
 /**
  * 点按区域判定（单页式）。坐标先按阅读方向镜像（右到左时左右互换），
@@ -1777,11 +1802,18 @@ function doTap(e: MouseEvent) {
   barsVisible.value = !barsVisible.value;
 }
 function handleReaderTap(e: MouseEvent) {
-  if (showSettings.value || showToc.value || showThumbs.value || longPressIndex.value !== null) return;
+  if (showSettings.value || showToc.value || longPressIndex.value !== null) return;
   if (Date.now() < suppressClickUntil) return;
   if (mode.value === "page" && eff.value.doubleTapZoom && !eff.value.disableZoom) {
     // 翻页区点按立即翻页，不等双击判定（旧实现每下都延迟 280ms，是翻页发卡的主因）；
     // 只有中间区（工具栏/缩放）才等双击。连点侧边就是连翻，符合预期。
+    if (zoomScale.value > 1) {
+      // 已放大：任意位置双击复位，单击不翻页不切栏
+      const now = Date.now();
+      if (now - lastTapAt < 300) { lastTapAt = 0; toggleZoom(e); }
+      else lastTapAt = now;
+      return;
+    }
     if (eff.value.tapZoneLayout !== "off" && tapAction(e) !== 0) {
       window.clearTimeout(pendingTapTimer);
       lastTapAt = 0;
@@ -1803,50 +1835,11 @@ function handleReaderTap(e: MouseEvent) {
   doTap(e);
 }
 
-/**
- * 气泡放大开启时点按先判气泡：点中对话气泡弹放大层，
- * 没点中（或检测失败/超时）走原来的翻页/工具栏逻辑，不堵正常阅读。
- * 坐标按被点图片的实际渲染矩形换算，分镜裁剪下 img 是整图平移，
- * getBoundingClientRect 仍是整图位置，换算天然对齐原图。
- */
-async function onReaderClick(e: MouseEvent) {
-  if (bubble.value) return;
-  if (!eff.value.bubbleZoom || zoomScale.value > 1 || showSettings.value || showToc.value ||
-      showThumbs.value || longPressIndex.value !== null || Date.now() < suppressClickUntil) {
-    handleReaderTap(e);
-    return;
-  }
-  const img = (e.target as HTMLElement).closest("img");
-  const idx = img ? Number(img.dataset.index ?? pageIndex.value) : -1;
-  const chapterId = img?.dataset.chapter;
-  const raw = idx >= 0 ? segmentRaw(chapterId, idx) : undefined;
-  if (!img || !raw) { handleReaderTap(e); return; }
-  const rect = img.getBoundingClientRect();
-  const nx = (e.clientX - rect.left) / rect.width;
-  const ny = (e.clientY - rect.top) / rect.height;
-  if (nx < 0 || nx > 1 || ny < 0 || ny > 1) { handleReaderTap(e); return; }
-  const pageAtTap = pageIndex.value;
-  const chapterAtTap = activeChapter.value.id;
-  const found = await Promise.race([
-    findBubbleAt(raw.url, raw.headers ?? {}, nx, ny),
-    new Promise<null>((r) => window.setTimeout(() => r(null), 700)),
-  ]);
-  if (found && pageIndex.value === pageAtTap && activeChapter.value.id === chapterAtTap &&
-      !showSettings.value && !showToc.value) {
-    bubble.value = { rect: found, page: idx, chapterId };
-    barsVisible.value = false;
-    return;
-  }
-  handleReaderTap(e);
-}
-
 function seekTo(value: number) {
   if (!pageUrls.value.length) return;
   const idx = Math.min(Math.max(value - 1, 0), pageUrls.value.length - 1);
   pageIndex.value = idx;
   splitHalf.value = 0;
-  panelIndex.value = 0;
-  pendingPanelLast = false;
   if (mode.value === "scroll") scrollToPage(idx);
 }
 
@@ -1881,18 +1874,17 @@ function onKeydown(e: KeyboardEvent) {
   if (key === "]") { if (nextChapter.value) goToChapter(nextChapter.value); return; }
   if (lower === "m") { toggleModeWithToast(); return; }
   if (lower === "c") { showToc.value ? (showToc.value = false) : openToc(); return; }
-  if (lower === "g") { showThumbs.value ? (showThumbs.value = false) : openThumbs(); return; }
   if (lower === "s") { showSettings.value = !showSettings.value; return; }
   if (lower === "b") { toggleBookmark(); return; }
   if (key === "+" || key === "=") {
-    zoomScale.value = Math.min(4, +(zoomScale.value + 0.25).toFixed(2)); return;
+    animateZoomTo(Math.min(4, +(zoomScale.value + 0.25).toFixed(2))); return;
   }
   if (key === "-" || key === "_") {
-    zoomScale.value = Math.max(1, +(zoomScale.value - 0.25).toFixed(2));
-    if (zoomScale.value === 1) resetZoom();
+    const next = Math.max(1, +(zoomScale.value - 0.25).toFixed(2));
+    if (next === 1) resetZoom(true); else animateZoomTo(next);
     return;
   }
-  if (key === "0") { resetZoom(); return; }
+  if (key === "0") { resetZoom(true); return; }
   if (mode.value === "scroll") {
     if (key === "ArrowDown" || key === " " || key === "PageDown") {
       e.preventDefault();
@@ -2110,7 +2102,6 @@ onBeforeUnmount(() => {
   wakeLock = null;
   unregisterSettings?.();
   unregisterToc?.();
-  unregisterThumbs?.();
   unregisterAi?.();
 });
 </script>
@@ -2170,13 +2161,25 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
+    <div v-else-if="!pageUrls.length" class="reader-state">
+      <p>这一话没有页面图片（源返回了空列表，可能需登录、章节已下架或源站限流）</p>
+      <button class="btn-tonal" @click="load(activeChapter)">重试</button>
+      <button
+        v-if="props.sourceId !== LOCAL_SOURCE_ID"
+        class="btn-tonal"
+        @click="showSwitch = true"
+      >
+        <Icon name="swap" :size="17" />换个源看
+      </button>
+    </div>
+
     <template v-else>
       <div
         v-if="mode === 'scroll'"
         ref="scrollRoot"
         class="reader-scroll"
         :style="{ gap: `${eff.pageGap}px` }"
-        @click="onReaderClick"
+        @click="handleReaderTap"
         @pointerdown="onPointerDown"
         @pointermove="onPointerMove"
         @pointerup="onPointerUp"
@@ -2198,19 +2201,39 @@ onBeforeUnmount(() => {
             <span class="reader-chapter-divider-line"></span>
           </div>
           <template v-if="seg.status === 'ready'">
-            <img
-              v-for="(url, i) in seg.urls"
-              :key="i"
-              :src="segDisplayUrl(seg, i)"
-              :data-index="i"
-              :data-chapter="seg.chapter.id"
-              alt=""
-              draggable="false"
-              :loading="imgLoading(seg, i)"
-              :class="{ 'reader-page-pending': url.startsWith('data:image/gif') }"
-              :style="{ width: `${eff.readerImageWidth}%`, margin: '0 auto', filter: pageFilter(seg.chapter.id, i) }"
-              @load="recordDims(i, $event.target as HTMLImageElement, seg.chapter.id)"
-            />
+            <template v-for="(url, i) in seg.urls" :key="i">
+              <div
+                v-if="failedPages[`${seg.chapter.id}:${i}`]"
+                class="reader-page-failed"
+                :data-index="i"
+                :data-chapter="seg.chapter.id"
+                :style="{ width: `${eff.readerImageWidth}%`, margin: '0 auto' }"
+              >
+                <p>第 {{ i + 1 }} 页加载失败</p>
+                <p class="reader-page-failed-reason">{{ failedPages[`${seg.chapter.id}:${i}`] }}</p>
+                <button class="btn-tonal" @click.stop="retryPage(seg, i)">重试这一页</button>
+                <button
+                  v-if="props.sourceId !== LOCAL_SOURCE_ID"
+                  class="btn-tonal"
+                  @click.stop="showSwitch = true"
+                >
+                  <Icon name="swap" :size="17" />换个源看
+                </button>
+              </div>
+              <img
+                v-else
+                :src="segDisplayUrl(seg, i)"
+                :data-index="i"
+                :data-chapter="seg.chapter.id"
+                alt=""
+                draggable="false"
+                :loading="imgLoading(seg, i)"
+                :class="{ 'reader-page-pending': url.startsWith('data:image/gif') }"
+                :style="{ width: `${eff.readerImageWidth}%`, margin: '0 auto', filter: pageFilter(seg.chapter.id, i) }"
+                @load="recordDims(i, $event.target as HTMLImageElement, seg.chapter.id)"
+                @error="onImgError(seg.chapter.id, i, $event)"
+              />
+            </template>
           </template>
           <div v-else-if="seg.status === 'loading'" class="reader-next-state">
             <div class="spinner" style="margin: 0 auto 12px"></div>
@@ -2229,7 +2252,7 @@ onBeforeUnmount(() => {
         v-else
         class="reader-page"
         :class="[`reader-zoom-${eff.zoomMode}`, { 'reader-zoomed': zoomScale > 1, 'reader-swiping': swipeDragging, 'reader-track-mode': plainTrack }]"
-        @click="onReaderClick"
+        @click="handleReaderTap"
         @pointerdown="onPointerDown"
         @pointermove="onPointerMove"
         @pointerup="onPointerUp"
@@ -2237,9 +2260,11 @@ onBeforeUnmount(() => {
         @contextmenu.prevent
       >
         <div
+          ref="zoomWrapEl"
           class="reader-zoom-wrap"
+          :class="{ 'zoom-animating': zoomAnimating }"
           :style="{
-            transform: `translate(${zoomX}px, ${zoomY}px) scale(${zoomScale})`,
+            transform: `translate3d(${zoomX}px, ${zoomY}px, 0) scale(${zoomScale})`,
             transformOrigin: zoomOrigin,
           }"
         >
@@ -2251,38 +2276,33 @@ onBeforeUnmount(() => {
               ? (turnDirection >= 0 ? 'reader-anim-next' : 'reader-anim-prev')
               : ''"
           >
-            <div v-if="currentPanel" class="reader-panel-wrap" :style="cropWrapStyle(currentPanel, pageIndex)">
-              <img :src="activeDisplayUrl(pageIndex, true)" :data-index="pageIndex" :data-chapter="activeChapter.id" alt="" draggable="false" decoding="async"
-                class="reader-panel-img"
-                :style="cropImgStyle(currentPanel, activeChapter.id, pageIndex)"
-                @load="recordDims(pageIndex, $event.target as HTMLImageElement)" />
-            </div>
-            <img v-else-if="guidedActive" :src="activeDisplayUrl(pageIndex, true)" :data-index="pageIndex" :data-chapter="activeChapter.id" alt="" draggable="false" decoding="async" fetchpriority="high"
-              :style="{ filter: pageFilter(activeChapter.id, pageIndex) }"
-              @load="recordDims(pageIndex, $event.target as HTMLImageElement)" />
             <div
-              v-else-if="effectiveDouble"
+              v-if="effectiveDouble"
               class="reader-spread"
               :class="{ rtl: spreadReversed }"
             >
               <img :src="activeDisplayUrl(pageIndex)" :data-index="pageIndex" :data-chapter="activeChapter.id" alt="" draggable="false" decoding="async"
                 :style="{ filter: pageFilter(activeChapter.id, pageIndex) }"
-                @load="recordDims(pageIndex, $event.target as HTMLImageElement)" />
+                @load="recordDims(pageIndex, $event.target as HTMLImageElement)"
+                @error="onImgError(activeChapter.id, pageIndex, $event)" />
               <img v-if="pageUrls[pageIndex + 1]" :src="activeDisplayUrl(pageIndex + 1)" :data-index="pageIndex + 1" :data-chapter="activeChapter.id" alt="" draggable="false" decoding="async"
                 :style="{ filter: pageFilter(activeChapter.id, pageIndex + 1) }"
-                @load="recordDims(pageIndex + 1, $event.target as HTMLImageElement)" />
+                @load="recordDims(pageIndex + 1, $event.target as HTMLImageElement)"
+                @error="onImgError(activeChapter.id, pageIndex + 1, $event)" />
             </div>
             <div v-else-if="splitActive" class="reader-split-wrap" :style="splitWrapStyle">
               <img :src="activeDisplayUrl(pageIndex)" :data-index="pageIndex" :data-chapter="activeChapter.id" alt="" draggable="false"
                 class="reader-split-img"
                 :style="{ filter: pageFilter(activeChapter.id, pageIndex), transform: splitShowsRight ? 'translateX(-50%)' : 'none' }"
-                @load="recordDims(pageIndex, $event.target as HTMLImageElement)" />
+                @load="recordDims(pageIndex, $event.target as HTMLImageElement)"
+                @error="onImgError(activeChapter.id, pageIndex, $event)" />
             </div>
             <div v-else-if="rotateActive" class="reader-rotate-wrap" :style="rotateWrapStyle">
               <img :src="activeDisplayUrl(pageIndex)" :data-index="pageIndex" :data-chapter="activeChapter.id" alt="" draggable="false"
                 class="reader-rotate-img"
                 :style="{ ...rotateImgStyle, filter: pageFilter(activeChapter.id, pageIndex) }"
-                @load="recordDims(pageIndex, $event.target as HTMLImageElement)" />
+                @load="recordDims(pageIndex, $event.target as HTMLImageElement)"
+                @error="onImgError(activeChapter.id, pageIndex, $event)" />
             </div>
             <div v-else-if="plainTrack" class="reader-track">
               <div
@@ -2294,14 +2314,36 @@ onBeforeUnmount(() => {
                 <img :src="activeDisplayUrl(i)" :data-index="i" :data-chapter="activeChapter.id" alt="" draggable="false" decoding="async"
                   :fetchpriority="i === pageIndex ? 'high' : 'low'"
                   :style="{ filter: pageFilter(activeChapter.id, i) }"
-                  @load="recordDims(i, $event.target as HTMLImageElement)" />
+                  @load="recordDims(i, $event.target as HTMLImageElement)"
+                @error="onImgError(activeChapter.id, i, $event)" />
               </div>
             </div>
             <img v-else :src="activeDisplayUrl(pageIndex)" :data-index="pageIndex" :data-chapter="activeChapter.id" alt="" draggable="false" decoding="async" fetchpriority="high"
               :style="{ filter: pageFilter(activeChapter.id, pageIndex) }"
-              @load="recordDims(pageIndex, $event.target as HTMLImageElement)" />
+              @load="recordDims(pageIndex, $event.target as HTMLImageElement)"
+                @error="onImgError(activeChapter.id, pageIndex, $event)" />
           </div>
         </div>
+      </div>
+
+      <!-- 翻页模式当前页状态：解析中转圈 / 失败重试，永不纯黑屏 -->
+      <div v-if="mode === 'page' && (activePagePending || activePageFailed)" class="reader-page-state">
+        <template v-if="activePageFailed">
+          <p>第 {{ pageIndex + 1 }} 页加载失败</p>
+          <p class="reader-page-failed-reason">{{ activePageFailed }}</p>
+          <button class="btn-tonal" @click.stop="retryActivePage(pageIndex)">重试这一页</button>
+          <button
+            v-if="props.sourceId !== LOCAL_SOURCE_ID"
+            class="btn-tonal"
+            @click.stop="showSwitch = true"
+          >
+            <Icon name="swap" :size="17" />换个源看
+          </button>
+        </template>
+        <template v-else>
+          <div class="spinner" style="margin: 0 auto 14px"></div>
+          <p>第 {{ pageIndex + 1 }} 页加载中…</p>
+        </template>
       </div>
 
       <div class="reader-bar bottom" :class="{ 'hidden-bottom': !barsVisible }">
@@ -2356,9 +2398,6 @@ onBeforeUnmount(() => {
         <div class="reader-icon-row">
           <button class="reader-icon-btn" aria-label="目录" title="目录" @click="openToc">
             <Icon name="toc" :size="23" />
-          </button>
-          <button class="reader-icon-btn" aria-label="页面缩略图" title="页面缩略图" @click="openThumbs">
-            <Icon name="grid" :size="22" />
           </button>
           <button
             class="reader-icon-btn"
@@ -2417,20 +2456,7 @@ onBeforeUnmount(() => {
     >
       {{ pageIndex + 1 }} / {{ pageUrls.length }}
     </div>
-    <div v-if="guidedActive && !loading && !error && pageUrls.length" class="reader-panel-badge">
-      {{ panelDetecting ? "分镜检测中…" : currentPanel ? `分镜 ${panelIndex + 1} / ${panelList.length}` : "分镜：整页" }}
-    </div>
     <div v-if="toast" class="app-toast">{{ toast }}</div>
-
-    <Transition name="reader-fade">
-      <div v-if="bubble" class="reader-bubble-mask" role="button" aria-label="关闭气泡放大" @click="bubble = null">
-        <div class="reader-panel-wrap reader-bubble-wrap" :style="cropWrapStyle(bubble.rect, bubble.page, bubble.chapterId)">
-          <img :src="enhancedUrls[`${bubble.chapterId ?? activeChapter.id}:${bubble.page}`] || segmentOriginal(bubble.chapterId, bubble.page)" alt="" draggable="false"
-            class="reader-panel-img" :style="cropImgStyle(bubble.rect, bubble.chapterId, bubble.page)" />
-        </div>
-        <div class="reader-bubble-hint">点按任意处关闭</div>
-      </div>
-    </Transition>
 
     <div v-if="longPressIndex !== null" class="reader-settings-mask" @click="longPressIndex = null">
       <div class="reader-settings-panel reader-longpress-panel" @click.stop>
@@ -2528,56 +2554,6 @@ onBeforeUnmount(() => {
 
     </Transition>
 
-    <Transition name="reader-sheet">
-    <div v-if="showThumbs" class="reader-toc-mask" @click="showThumbs = false">
-      <div
-        class="reader-thumbs-panel"
-        :style="tocPanelStyle"
-        @click.stop
-      >
-        <div
-          class="reader-toc-grip-zone"
-          @touchstart.passive="onTocDragStart"
-          @touchmove.passive="onTocDragMove"
-          @touchend="onTocDragEnd"
-          @touchcancel="onTocDragEnd"
-        >
-          <div class="reader-toc-grip" aria-hidden="true"></div>
-          <div class="reader-toc-head">
-            <span class="reader-toc-title">页面缩略图</span>
-            <span class="reader-toc-count">第 {{ pageIndex + 1 }} / {{ pageUrls.length }} 页</span>
-            <span style="flex: 1"></span>
-            <button class="reader-toc-close" aria-label="关闭缩略图" @click="showThumbs = false">
-              <Icon name="x" :size="17" />
-            </button>
-          </div>
-        </div>
-        <div ref="thumbsListEl" class="reader-thumbs-grid">
-          <button
-            v-for="(url, i) in pageUrls"
-            :key="i"
-            class="reader-thumb"
-            :class="{ current: i === pageIndex }"
-            :data-thumb-current="i === pageIndex ? '1' : undefined"
-            :aria-label="`跳到第 ${i + 1} 页`"
-            :aria-current="i === pageIndex ? 'page' : undefined"
-            @click="jumpToPage(i)"
-          >
-            <img
-              v-if="!url.startsWith('data:image/gif')"
-              :src="url"
-              :alt="`第 ${i + 1} 页`"
-              loading="lazy"
-              decoding="async"
-              draggable="false"
-            />
-            <span v-else class="reader-thumb-pending">加载中</span>
-            <span class="reader-thumb-num">{{ i + 1 }}</span>
-          </button>
-        </div>
-      </div>
-    </div>
-    </Transition>
 
     <Transition name="reader-sheet">
     <div v-if="showSettings" class="reader-settings-mask" @click="showSettings = false">
@@ -2588,7 +2564,9 @@ onBeforeUnmount(() => {
           :source-id="sourceId"
           :manga-id="mangaId"
           :manga-title="mangaTitle"
+          :enhance-state="enhanceState"
           @close="showSettings = false"
+          @compare-original="compareOriginal = $event"
         />
       </div>
     </div>

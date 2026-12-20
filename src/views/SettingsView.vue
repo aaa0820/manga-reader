@@ -97,6 +97,7 @@ import {
 } from "../appLock";
 import {
   APP_BUILD_ID,
+  APP_BUILD_NUMBER,
   APP_COMMIT,
   APP_VERSION,
   appUpdateState,
@@ -671,11 +672,11 @@ const updateStatusLabel = computed(() => {
   if (!info) return appUpdateState.lastCheckAt ? t("update.latest") : "还没检查过";
   if (info.isNewer) {
     return info.kind === "release"
-      ? t("update.available", { v: `v${info.label}` })
+      ? t("update.available", { v: info.label.startsWith("#") ? `Build ${info.label}` : `v${info.label}` })
       : t("update.newBuild", { n: info.label });
   }
   return info.kind === "release"
-    ? `最新正式版 v${info.label}，${t("update.latest")}`
+    ? `最新版 ${info.label.startsWith("#") ? `Build ${info.label}` : `v${info.label}`}，${t("update.latest")}`
     : `最新构建 Build #${info.label}${APP_BUILD_ID ? `，${t("update.latest")}` : "（当前为本地构建，无法比新旧）"}`;
 });
 async function runAppUpdateCheck() {
@@ -2042,7 +2043,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <span class="set-title">漫读（暂定）</span>
               <small>开源跨平台漫画阅读器</small>
             </span>
-            <span class="set-value">v{{ APP_VERSION }}{{ APP_BUILD_ID ? ` · Build #${APP_BUILD_ID}` : "" }}{{ APP_COMMIT ? ` · ${APP_COMMIT}` : "" }}</span>
+            <span class="set-value">v{{ APP_VERSION }}{{ APP_BUILD_NUMBER ? ` · Build #${APP_BUILD_NUMBER}` : "" }}{{ APP_COMMIT ? ` · ${APP_COMMIT}` : "" }}</span>
           </div>
           <p class="set-note">
             Tauri 2 + Rust + Vue 3。软件本身不带漫画内容，漫画源为用户自行添加的
@@ -2057,7 +2058,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-main">
               <span class="set-title">{{ updateStatusLabel }}</span>
               <small v-if="updateInfo?.publishedAt">发布于 {{ new Date(updateInfo.publishedAt).toLocaleString() }} · 只提示，不自动安装</small>
-              <small v-else>查 GitHub Release，没有正式版时查 Actions 最新构建</small>
+              <small v-else>查 GitHub Release 最新版，APK 直链下载免登录</small>
             </span>
             <button class="btn-tonal" :disabled="appUpdateState.checking" @click="runAppUpdateCheck">
               {{ appUpdateState.checking ? t("update.checking") : "检查" }}
@@ -2081,7 +2082,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <span class="switch-thumb"></span>
             </button>
           </div>
-          <p class="set-note">桌面快捷键：按 ? 查看全部（Ctrl/⌘+1–4 切页、Ctrl/⌘+K 搜索、阅读器 ←→/空格翻页、[ ] 换话、M/C/G/S 模式/目录/缩略图/设置）。</p>
+          <p class="set-note">桌面快捷键：按 ? 查看全部（Ctrl/⌘+1–4 切页、Ctrl/⌘+K 搜索、阅读器 ←→/空格翻页、[ ] 换话、M/C/S 模式/目录/设置）。</p>
         </section>
 
         <section class="set-menu-card set-menu-card-gap">
