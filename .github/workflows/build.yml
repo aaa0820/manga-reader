@@ -204,62 +204,12 @@ jobs:
           path: dist-release/manga-reader-arm64.apk
           if-no-files-found: error
 
-  windows:
-    name: Windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Install JS dependencies
-        run: npm ci
-
-      - name: Generate icons
-        run: npx tauri icon app-icon.svg
-
-      - name: Build Windows app (NSIS only)
-        run: npx tauri build --bundles nsis
-        env:
-          VITE_APP_BUILD_ID: ${{ github.run_id }}
-          VITE_APP_BUILD_NUMBER: ${{ github.run_number }}
-          VITE_APP_COMMIT: ${{ github.sha }}
-
-      - name: Collect installer
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p dist-release
-          EXE=$(find src-tauri/target/release/bundle/nsis -name "*-setup.exe" | head -1)
-          if [ -z "$EXE" ]; then echo "找不到 NSIS 安装包"; exit 1; fi
-          cp "$EXE" dist-release/manga-reader-windows-setup.exe
-          ls -lh dist-release/
-
-      - name: Upload Windows build
-        uses: actions/upload-artifact@v4
-        with:
-          name: manga-reader-windows
-          path: dist-release/manga-reader-windows-setup.exe
-          if-no-files-found: error
-
-  # 安卓 + Windows 都成功才发 Release：滚动更新固定 tag「latest」，
+  # 安卓 都成功才发 Release：滚动更新固定 tag「latest」，
   # 下载直链永远不变、免登录、不用解压：
   # https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-arm64.apk
   release:
     name: Publish Release (latest)
-    needs: [android, windows]
+    needs: [android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -275,20 +225,18 @@ jobs:
         run: |
           set -euo pipefail
           APK=$(find artifacts -name "manga-reader-arm64.apk" | head -1)
-          EXE=$(find artifacts -name "manga-reader-windows-setup.exe" | head -1)
-          if [ -z "$APK" ] || [ -z "$EXE" ]; then echo "产物缺失"; find artifacts -type f; exit 1; fi
-          ls -lh "$APK" "$EXE"
+          if [ -z "$APK" ]; then echo "产物缺失"; find artifacts -type f; exit 1; fi
+          ls -lh "$APK"
           {
             echo "Build #${{ github.run_number }} · commit ${{ github.sha }}"
             echo "run_id: ${{ github.run_id }}"
             echo ""
             echo "安卓：下载 manga-reader-arm64.apk 直接安装（arm64 release 小包，覆盖安装别卸载，数据保留）。"
-            echo "Windows：manga-reader-windows-setup.exe"
             echo ""
             echo "固定直链（永远是最新版）：https://github.com/${{ github.repository }}/releases/download/latest/manga-reader-arm64.apk"
           } > notes.md
           gh release delete latest --repo "${{ github.repository }}" --cleanup-tag --yes || true
-          gh release create latest "$APK" "$EXE" \
+          gh release create latest "$APK" \
             --repo "${{ github.repository }}" \
             --title "Build #${{ github.run_number }}" \
             --notes-file notes.md \
