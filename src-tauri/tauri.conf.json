@@ -16,7 +16,7 @@
         "height": 800,
         "minHeight": 560,
         "minWidth": 360,
-        "title": "漫读（暂定）",
+        "title": "漫读",
         "width": 1100
       }
     ]
@@ -40,6 +40,6 @@
     "targets": "all"
   },
   "identifier": "io.github.aaa0820.mangareader",
-  "productName": "MangaReader",
-  "version": "0.1.0"
+  "productName": "漫读",
+  "version": "1.0.0"
 }
