@@ -6,6 +6,8 @@
  * 普通 fetch / 直连图片 URL。
  */
 
+import { lookupImageConfig } from "./imageConfig";
+
 interface TauriWindow extends Window {
   __TAURI_INTERNALS__?: unknown;
 }
@@ -197,6 +199,24 @@ function withImageUa(url: string, h: Record<string, string>): Record<string, str
   return h;
 }
 
+/**
+ * 查源注册的图片配置（onThumbnailLoad 的防盗链头/改写 URL）。
+ * 调用方自带 headers 时以调用方为准（阅读页已带 onImageLoad 的头），
+ * 只在没带时补注册表里的；改写 URL 始终生效。
+ * 协议相对 URL（//host/...）补 https，源站 HTML 里很常见。
+ */
+function withRegisteredConfig(
+  url: string,
+  headers: Record<string, unknown>,
+): { url: string; headers: Record<string, unknown> } {
+  let u = url.startsWith("//") ? `https:${url}` : url;
+  const cfg = lookupImageConfig(url) ?? lookupImageConfig(u);
+  if (!cfg) return { url: u, headers };
+  if (cfg.url) u = cfg.url.startsWith("//") ? `https:${cfg.url}` : cfg.url;
+  const hasOwn = Object.keys(headers ?? {}).length > 0;
+  return { url: u, headers: hasOwn ? headers : (cfg.headers ?? headers) };
+}
+
 export function resolveImageUrl(
   url: string,
   headers: Record<string, unknown> = {},
@@ -221,7 +241,11 @@ export function resolveImageUrl(
       }
     })();
   }
-  if (!isTauri || url.startsWith("data:")) return Promise.resolve(url);
+  if (url.startsWith("data:")) return Promise.resolve(url);
+  const reg = withRegisteredConfig(url, headers);
+  url = reg.url;
+  headers = reg.headers;
+  if (!isTauri) return Promise.resolve(url);
   const task = (async () => {
     const h = withImageUa(url, await normalizeHeaders(headers));
     // 去重键带请求头：同一 URL 不同防盗链头不能串结果
@@ -265,6 +289,9 @@ export async function imageDataUrl(
   if (isTauri && isLocalUrl(url)) {
     return invoke<string>("local_image_data_url", { rel: localRel(url) });
   }
+  const reg = withRegisteredConfig(url, headers);
+  url = reg.url;
+  headers = reg.headers;
   if (isTauri) {
     const h = withImageUa(url, await normalizeHeaders(headers));
     return invoke<string>("image_data_url", { url, headers: h });
