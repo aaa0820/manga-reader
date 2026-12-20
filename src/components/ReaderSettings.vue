@@ -339,7 +339,7 @@ function resetFilters() {
       <div v-if="grouped" class="set-pref-group-title">常规</div>
 
       <div class="set-row set-row-stack">
-        <span class="set-icon"><Icon name="layers" :size="20" /></span>
+        <span class="set-icon"><Icon name="layers" :size="18" /></span>
         <span class="set-main">
           <span class="set-title">页间间距</span>
           <small>条漫时图片之间的空隙</small>
@@ -352,7 +352,7 @@ function resetFilters() {
       </div>
 
       <div class="set-row set-row-stack">
-        <span class="set-icon"><Icon name="layers" :size="20" /></span>
+        <span class="set-icon"><Icon name="layers" :size="18" /></span>
         <span class="set-main">
           <span class="set-title">图片宽度</span>
           <small>条漫时图片占屏宽比例</small>
@@ -365,7 +365,7 @@ function resetFilters() {
       </div>
 
       <div class="set-row set-row-stack">
-        <span class="set-icon"><Icon name="refresh" :size="20" /></span>
+        <span class="set-icon"><Icon name="refresh" :size="18" /></span>
         <span class="set-main">
           <span class="set-title">图片预加载</span>
           <small>提前加载后面的页数</small>
@@ -378,7 +378,7 @@ function resetFilters() {
       </div>
 
       <div class="set-row set-row-stack">
-        <span class="set-icon"><Icon name="image" :size="20" /></span>
+        <span class="set-icon"><Icon name="image" :size="18" /></span>
         <span class="set-main">
           <span class="set-title">阅读器背景</span>
           <small>图片周围的底色</small>
@@ -394,22 +394,22 @@ function resetFilters() {
       </div>
 
       <div class="set-row">
-        <span class="set-icon"><Icon name="info" :size="20" /></span>
+        <span class="set-icon"><Icon name="info" :size="18" /></span>
         <span class="set-main"><span class="set-title">显示页码</span><small>阅读器右下角显示当前页 / 总页数</small></span>
         <button class="switch" :class="{ on: eff.showPageNumber }" role="switch" :aria-checked="eff.showPageNumber" aria-label="显示页码" @click="update({ showPageNumber: !eff.showPageNumber })"><span class="switch-thumb"></span></button>
       </div>
       <div class="set-row">
-        <span class="set-icon"><Icon name="layers" :size="20" /></span>
+        <span class="set-icon"><Icon name="layers" :size="18" /></span>
         <span class="set-main"><span class="set-title">阅读进度条</span><small>底栏显示可拖动的进度滑杆</small></span>
         <button class="switch" :class="{ on: eff.showProgressBar }" role="switch" :aria-checked="eff.showProgressBar" aria-label="阅读进度条" @click="update({ showProgressBar: !eff.showProgressBar })"><span class="switch-thumb"></span></button>
       </div>
       <div class="set-row">
-        <span class="set-icon"><Icon name="grid" :size="20" /></span>
+        <span class="set-icon"><Icon name="grid" :size="18" /></span>
         <span class="set-main"><span class="set-title">全屏沉浸</span><small>点中间唤出工具栏</small></span>
         <button class="switch" :class="{ on: eff.immersiveMode }" role="switch" :aria-checked="eff.immersiveMode" aria-label="全屏沉浸" @click="update({ immersiveMode: !eff.immersiveMode })"><span class="switch-thumb"></span></button>
       </div>
       <div class="set-row">
-        <span class="set-icon"><Icon name="sun" :size="20" /></span>
+        <span class="set-icon"><Icon name="sun" :size="18" /></span>
         <span class="set-main">
           <span class="set-title">保持屏幕常亮</span>
           <small>阅读时不自动息屏</small>
@@ -421,7 +421,7 @@ function resetFilters() {
         </button>
       </div>
       <div class="set-row">
-        <span class="set-icon"><Icon name="chevronUp" :size="20" /></span>
+        <span class="set-icon"><Icon name="chevronUp" :size="18" /></span>
         <span class="set-main">
           <span class="set-title">音量键翻页</span>
           <small>部分机型会被系统拦截</small>
@@ -433,31 +433,31 @@ function resetFilters() {
         </button>
       </div>
       <div class="set-row">
-        <span class="set-icon"><Icon name="download" :size="20" /></span>
+        <span class="set-icon"><Icon name="download" :size="18" /></span>
         <span class="set-main"><span class="set-title">长按保存图片</span><small>长按当前页可保存图片或复制链接</small></span>
         <button class="switch" :class="{ on: eff.longPressSave }" role="switch" :aria-checked="eff.longPressSave" aria-label="长按保存图片" @click="update({ longPressSave: !eff.longPressSave })"><span class="switch-thumb"></span></button>
       </div>
 
       <div v-if="grouped" class="set-pref-group-title">自动滚动与章节</div>
       <div class="set-row">
-        <span class="set-icon"><Icon name="play" :size="20" /></span>
+        <span class="set-icon"><Icon name="play" :size="18" /></span>
         <span class="set-main"><span class="set-title">自动滚动</span><small>条漫模式自动慢滚，触摸时暂停</small></span>
         <button class="switch" :class="{ on: eff.autoScroll }" role="switch" :aria-checked="eff.autoScroll" aria-label="自动滚动" @click="update({ autoScroll: !eff.autoScroll })"><span class="switch-thumb"></span></button>
       </div>
       <div class="set-row set-row-stack">
-        <span class="set-icon"><Icon name="clock" :size="20" /></span>
+        <span class="set-icon"><Icon name="clock" :size="18" /></span>
         <span class="set-main"><span class="set-title">自动滚动速度</span><small>每秒滚动的像素数</small></span>
         <div class="segmented">
           <button v-for="v in SPEED_OPTIONS" :key="v" :class="{ active: eff.autoScrollSpeed === v }" @click="update({ autoScrollSpeed: v })">{{ v }}</button>
         </div>
       </div>
       <div class="set-row">
-        <span class="set-icon"><Icon name="next" :size="20" /></span>
+        <span class="set-icon"><Icon name="next" :size="18" /></span>
         <span class="set-main"><span class="set-title">读完自动下一话</span><small>翻过最后一页或滚到底部时进入下一话</small></span>
         <button class="switch" :class="{ on: eff.autoNextChapter }" role="switch" :aria-checked="eff.autoNextChapter" aria-label="读完自动下一话" @click="update({ autoNextChapter: !eff.autoNextChapter })"><span class="switch-thumb"></span></button>
       </div>
       <div class="set-row">
-        <span class="set-icon"><Icon name="layers" :size="20" /></span>
+        <span class="set-icon"><Icon name="layers" :size="18" /></span>
         <span class="set-main">
           <span class="set-title">跨话瀑布流</span>
           <small>{{ eff.autoNextChapter
@@ -467,7 +467,7 @@ function resetFilters() {
         <button class="switch" :class="{ on: eff.crossChapterScroll }" role="switch" :aria-checked="eff.crossChapterScroll" aria-label="跨话瀑布流" @click="update({ crossChapterScroll: !eff.crossChapterScroll })"><span class="switch-thumb"></span></button>
       </div>
       <div class="set-row">
-        <span class="set-icon"><Icon name="check" :size="20" /></span>
+        <span class="set-icon"><Icon name="check" :size="18" /></span>
         <span class="set-main"><span class="set-title">跳过已读章节</span><small>自动下一话时跳过已经读完的章节</small></span>
         <button class="switch" :class="{ on: eff.skipReadChapters }" role="switch" :aria-checked="eff.skipReadChapters" aria-label="跳过已读章节" @click="update({ skipReadChapters: !eff.skipReadChapters })"><span class="switch-thumb"></span></button>
       </div>

@@ -44,6 +44,18 @@ const menuId = ref<string | null>(null);
 /** 展开设置编辑的源 key，及该源的设置项（定义+当前值） */
 const expandedKey = ref<string | null>(null);
 const expandedSettings = ref<{ def: SourceSettingDef; value: unknown }[]>([]);
+/** 自定义下拉展开的设置 key（原生 select 在安卓 WebView 点不开，改自绘菜单） */
+const openSelectKey = ref<string | null>(null);
+function settingOptionText(def: SourceSettingDef, value: unknown) {
+  const cur = String(value ?? def.default ?? "");
+  return def.options?.find((o) => o.value === cur)?.text ?? cur ?? "请选择";
+}
+function pickSetting(card: SourceCard, def: SourceSettingDef, value: string) {
+  openSelectKey.value = null;
+  const item = expandedSettings.value.find((x) => x.def.key === def.key);
+  if (item) item.value = value;
+  saveSetting(card.stored, def, value);
+}
 
 function refresh() {
   storedList.value = [...loadStoredSources()];
@@ -170,16 +182,18 @@ async function runCallback(s: StoredSource, def: SourceSettingDef) {
 /** 点菜单外关闭 ⋮ 菜单 */
 function onDocClick(e: MouseEvent) {
   if (!(e.target as HTMLElement).closest(".src-menu-wrap")) menuId.value = null;
+  if (!(e.target as HTMLElement).closest(".src-select-wrap")) openSelectKey.value = null;
 }
 onMounted(() => document.addEventListener("click", onDocClick));
 onActivated(() => refresh()); // KeepAlive 缓存：从插件仓库装完回来同步列表
 onDeactivated(() => { addOpen.value = false; menuId.value = null; confirmRemoveId.value = null; });
 let unregisterOverlay: (() => void) | undefined;
-watch([addOpen, menuId], ([add, menu]) => {
+watch([addOpen, menuId, openSelectKey], ([add, menu, sel]) => {
   unregisterOverlay?.();
-  unregisterOverlay = add || menu
+  unregisterOverlay = add || menu || sel
     ? registerBackHandler(() => {
-        if (menuId.value) menuId.value = null;
+        if (openSelectKey.value) openSelectKey.value = null;
+        else if (menuId.value) menuId.value = null;
         else addOpen.value = false;
         confirmRemoveId.value = null;
         return true;
@@ -277,21 +291,33 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
           >
             <div v-for="{ def, value } in expandedSettings" :key="def.key" class="manager-setting-row">
               <label class="manager-setting-label">{{ def.title }}</label>
-              <select
-                v-if="def.type === 'select'"
-                class="manager-setting-control"
-                :value="String(value ?? def.default ?? '')"
-                @change="saveSetting(card.stored, def, ($event.target as HTMLSelectElement).value)"
-              >
-                <option v-for="o in def.options ?? []" :key="o.value" :value="o.value">{{ o.text }}</option>
-              </select>
-              <input
+              <span v-if="def.type === 'select'" class="src-select-wrap">
+                <button
+                  class="src-select-btn" type="button"
+                  :aria-expanded="openSelectKey === def.key" :aria-label="def.title"
+                  @click="openSelectKey = openSelectKey === def.key ? null : def.key"
+                >
+                  <span>{{ settingOptionText(def, value) }}</span>
+                  <Icon name="chevronDown" :size="16" />
+                </button>
+                <span v-if="openSelectKey === def.key" class="src-select-menu" role="listbox">
+                  <button
+                    v-for="o in def.options ?? []" :key="o.value" type="button" role="option"
+                    :aria-selected="String(value ?? def.default ?? '') === o.value"
+                    :class="{ active: String(value ?? def.default ?? '') === o.value }"
+                    @click="pickSetting(card, def, o.value)"
+                  >
+                    <span>{{ o.text }}</span>
+                    <Icon v-if="String(value ?? def.default ?? '') === o.value" name="check" :size="15" />
+                  </button>
+                </span>
+              </span>
+              <button
                 v-else-if="def.type === 'switch'"
-                class="manager-setting-switch"
-                type="checkbox"
-                :checked="value === true"
-                @change="saveSetting(card.stored, def, ($event.target as HTMLInputElement).checked)"
-              />
+                class="switch" :class="{ on: value === true }" role="switch"
+                :aria-checked="value === true" :aria-label="def.title"
+                @click="saveSetting(card.stored, def, value !== true); expandedSettings = getSourceSettings(card.stored)"
+              ><span class="switch-thumb" /></button>
               <button
                 v-else-if="def.type === 'callback'"
                 class="btn-tonal"
