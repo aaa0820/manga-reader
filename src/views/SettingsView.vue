@@ -1060,6 +1060,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         <section class="set-card">
           <div class="set-row set-row-col">
             <div class="set-row-head">
+              <span class="set-icon"><Icon name="layers" :size="18" /></span>
               <span class="set-main"><span class="set-title">模糊半径</span>
                 <small>底栏、快捷面板、弹层的毛玻璃模糊</small></span>
               <span class="set-value">{{ settings.glassBlur }}px</span>
@@ -1070,6 +1071,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
           <div class="set-row set-row-col">
             <div class="set-row-head">
+              <span class="set-icon"><Icon name="eyeOff" :size="18" /></span>
               <span class="set-main"><span class="set-title">玻璃透明度</span>
                 <small>数值越小越透，封面/内容透出越多</small></span>
               <span class="set-value">{{ settings.glassOpacity }}%</span>
@@ -1080,6 +1082,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
           <div class="set-row set-row-col">
             <div class="set-row-head">
+              <span class="set-icon"><Icon name="palette" :size="18" /></span>
               <span class="set-main"><span class="set-title">透色饱和度</span>
                 <small>透出的颜色鲜艳程度</small></span>
               <span class="set-value">{{ settings.glassSaturation }}%</span>
@@ -1090,6 +1093,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
           <div class="set-row set-row-col">
             <div class="set-row-head">
+              <span class="set-icon"><Icon name="sparkles" :size="18" /></span>
               <span class="set-main"><span class="set-title">边缘高光</span>
                 <small>玻璃顶部反光强度</small></span>
               <span class="set-value">{{ settings.glassHighlight }}%</span>
@@ -1100,6 +1104,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
           <div class="set-row set-row-col">
             <div class="set-row-head">
+              <span class="set-icon"><Icon name="grid" :size="18" /></span>
               <span class="set-main"><span class="set-title">卡片圆角</span>
                 <small>全局卡片圆润程度</small></span>
               <span class="set-value">{{ settings.cornerRadius }}px</span>
@@ -1544,14 +1549,14 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <button v-if="lockState.enabled" class="btn-tonal" @click="lockNow">立即锁定</button>
           </div>
           <div v-if="lockState.enabled" class="set-row set-row-col">
-            <span class="set-main"><span class="set-title">当前密码</span>
-              <small>改密码或关闭前先验证</small></span>
+            <div class="set-row-head"><span class="set-icon"><Icon name="shield" :size="18" /></span><span class="set-main"><span class="set-title">当前密码</span>
+              <small>改密码或关闭前先验证</small></span></div>
             <input v-model="lockCurrentInput" class="set-inline-input lock-pw-input"
               type="password" autocomplete="current-password" placeholder="输入当前密码" aria-label="当前密码" />
           </div>
           <div class="set-row set-row-col">
-            <span class="set-main"><span class="set-title">{{ lockState.enabled ? "新密码" : "设置密码" }}</span>
-              <small>至少 4 位，建议用数字+字母</small></span>
+            <div class="set-row-head"><span class="set-icon"><Icon name="shield" :size="18" /></span><span class="set-main"><span class="set-title">{{ lockState.enabled ? "新密码" : "设置密码" }}</span>
+              <small>至少 4 位，建议用数字+字母</small></span></div>
             <input v-model="lockPasswordInput" class="set-inline-input lock-pw-input"
               type="password" autocomplete="new-password" placeholder="输入密码" aria-label="新密码" />
             <input v-model="lockPasswordConfirm" class="set-inline-input lock-pw-input"
@@ -1559,7 +1564,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               @keyup.enter="enableOrChangeLock" />
           </div>
           <div class="set-row">
-            <span class="set-main"><small>密码只存加盐哈希在本机，不进备份；忘记只能清除应用数据。</small></span>
+            <span class="set-icon"><Icon name="info" :size="18" /></span><span class="set-main"><small>密码只存加盐哈希在本机，不进备份；忘记只能清除应用数据。</small></span>
             <button v-if="lockState.enabled" class="btn-tonal set-danger-btn" @click="askDisableLock">关闭</button>
             <button class="btn-primary" @click="enableOrChangeLock">{{ lockState.enabled ? "改密码" : "开启" }}</button>
           </div>
@@ -1599,6 +1604,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           <div class="set-row">
             <span class="set-icon"><Icon name="eyeOff" :size="18" /></span>
             <span class="set-main">
+              <span class="set-title">屏蔽词</span>
               <input
                 v-model="newBlockedKeyword" class="set-inline-input"
                 placeholder="输入要屏蔽的词，如某个题材/作者" aria-label="屏蔽词"
@@ -1642,10 +1648,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
       <template v-else-if="sub === 'aiTranslate'">
         <section class="set-card">
           <div class="set-row set-row-col">
-            <span class="set-main">
+            <div class="set-row-head"><span class="set-icon"><Icon name="globe" :size="18" /></span><span class="set-main">
               <span class="set-title">接口地址</span>
               <small>填到 /v1 为止</small>
-            </span>
+            </span></div>
             <input
               v-model="aiUrl" class="set-inline-input" type="url"
               placeholder="https://api.openai.com/v1" autocomplete="url"
@@ -1654,10 +1660,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             />
           </div>
           <div class="set-row set-row-col">
-            <span class="set-main">
+            <div class="set-row-head"><span class="set-icon"><Icon name="shield" :size="18" /></span><span class="set-main">
               <span class="set-title">API Key</span>
               <small>只存本机，不进备份</small>
-            </span>
+            </span></div>
             <span class="dav-password-row">
               <input
                 v-model="aiKey" class="set-inline-input"
@@ -1672,10 +1678,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </span>
           </div>
           <div class="set-row set-row-col">
-            <span class="set-main">
+            <div class="set-row-head"><span class="set-icon"><Icon name="sparkles" :size="18" /></span><span class="set-main">
               <span class="set-title">模型</span>
               <small>须是视觉模型，如 gpt-4o-mini</small>
-            </span>
+            </span></div>
             <input
               v-model="aiModel" class="set-inline-input" type="text"
               placeholder="gpt-4o-mini" autocomplete="off"
@@ -1692,10 +1698,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
         <section class="set-card">
           <div class="set-row set-row-col">
-            <span class="set-main">
+            <div class="set-row-head"><span class="set-icon"><Icon name="globe" :size="18" /></span><span class="set-main">
               <span class="set-title">目标语言</span>
               <small>换语言后按新语言重译</small>
-            </span>
+            </span></div>
             <div class="segmented">
               <button
                 v-for="lang in ['简体中文', '繁体中文', 'English', '日本語']" :key="lang"
@@ -1710,10 +1716,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             />
           </div>
           <div class="set-row set-row-col">
-            <span class="set-main">
+            <div class="set-row-head"><span class="set-icon"><Icon name="globe" :size="18" /></span><span class="set-main">
               <span class="set-title">源语言</span>
               <small>自动检测即可；写死（如日语）识别更稳</small>
-            </span>
+            </span></div>
             <input
               v-model="aiSourceLang" class="set-inline-input" type="text"
               placeholder="自动检测" aria-label="源语言"
@@ -1764,10 +1770,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         <div class="set-group-title">WebDAV 同步</div>
         <section class="set-card">
           <div class="set-row set-row-col">
-            <span class="set-main">
+            <div class="set-row-head"><span class="set-icon"><Icon name="cloud" :size="18" /></span><span class="set-main">
               <span class="set-title">服务器地址</span>
               <small>填目录地址即可</small>
-            </span>
+            </span></div>
             <input
               v-model="davUrl" class="set-inline-input" type="url"
               placeholder="https://dav.example.com/dav/" autocomplete="url"
@@ -1776,7 +1782,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             />
           </div>
           <div class="set-row set-row-col">
-            <span class="set-main"><span class="set-title">账号</span></span>
+            <div class="set-row-head"><span class="set-icon"><Icon name="info" :size="18" /></span><span class="set-main"><span class="set-title">账号</span></span></div>
             <input
               v-model="davUsername" class="set-inline-input" type="text"
               placeholder="WebDAV 账号" autocomplete="username"
@@ -1785,10 +1791,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             />
           </div>
           <div class="set-row set-row-col">
-            <span class="set-main">
+            <div class="set-row-head"><span class="set-icon"><Icon name="shield" :size="18" /></span><span class="set-main">
               <span class="set-title">密码</span>
               <small>只存本机；坚果云用应用密码</small>
-            </span>
+            </span></div>
             <span class="dav-password-row">
               <input
                 v-model="davPassword" class="set-inline-input"
