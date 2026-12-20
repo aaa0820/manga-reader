@@ -4144,72 +4144,6 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 .latest-source-main small.latest-source-error { color: var(--error); }
 .latest-note { font-size: 12px; color: var(--muted); margin: 4px 0 10px; }
 
-/* ---------- 源迁移 ---------- */
-.migration-card {
-  background: var(--surface); box-shadow: var(--card-shadow);
-  border-radius: var(--radius-xl); padding: 18px; margin-bottom: 14px;
-  display: flex; flex-direction: column; gap: 10px;
-}
-.migration-head { display: flex; align-items: center; gap: 12px; }
-.migration-icon {
-  width: 40px; height: 40px; border-radius: 13px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center;
-  background: var(--primary-container); color: var(--primary);
-}
-.migration-head-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.migration-title { font-size: 16px; font-weight: 650; color: var(--text); }
-.migration-head-main small { font-size: 12px; color: var(--muted); line-height: 1.45; }
-.migration-label { font-size: 12.5px; font-weight: 650; color: var(--text-2); margin-top: 4px; }
-.migration-note {
-  display: flex; align-items: center; gap: 8px;
-  font-size: 12.5px; color: var(--muted); line-height: 1.55; margin: 0;
-}
-.migration-error { font-size: 13px; color: var(--error); margin: 0; }
-.migration-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
-.migration-actions .btn-tonal { margin-top: 0; }
-.migration-go { background: var(--primary); color: var(--on-primary); }
-.migration-go:disabled { opacity: 0.45; }
-.migration-list { display: flex; flex-direction: column; }
-.migration-item {
-  display: flex; align-items: center; gap: 11px; padding: 9px 0;
-}
-.migration-item + .migration-item { border-top: 1px solid var(--divider); }
-.migration-check {
-  width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
-  border: 1.8px solid var(--divider); color: var(--on-primary);
-  display: flex; align-items: center; justify-content: center;
-}
-.migration-check.on { background: var(--primary); border-color: var(--primary); }
-.migration-check:disabled { opacity: 0.35; }
-.migration-result {
-  width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: center;
-  background: var(--surface-3); color: var(--error);
-}
-.migration-result.ok { background: var(--primary-container); color: var(--primary); }
-.migration-cover {
-  position: relative; width: 38px; height: 52px; border-radius: 8px;
-  overflow: hidden; flex-shrink: 0; background: var(--surface-3);
-}
-.migration-cover img {
-  position: absolute; inset: 0; width: 100%; height: 100%;
-  object-fit: cover; display: block;
-}
-.migration-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.migration-book {
-  font-size: 14px; font-weight: 600; color: var(--text);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.migration-main small {
-  font-size: 12px; color: var(--muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.migration-main small.migration-miss { color: var(--error); }
-.migration-side {
-  display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0;
-}
-.migration-alt { font-size: 12px; font-weight: 600; color: var(--primary); padding: 2px 4px; }
-
 /* ---------- AI 翻译覆盖层 ---------- */
 .reader-ai-mask {
   position: fixed; inset: 0; z-index: 65;
@@ -4316,10 +4250,10 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 .glass-slider { width: 100%; accent-color: var(--primary); margin: 6px 0 2px; }
 .lock-pw-input { margin-top: 8px; }
 .segmented-wrap { flex-wrap: wrap; }
-.set-url-ellipsis {
-  display: block; max-width: 52vw; overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap;
-}
+.about-card { border-radius: 28px; padding: 4px 16px; }
+.about-card .set-row { padding: 11px 0; }
+.about-repo { cursor: pointer; }
+.settings-page .about-repo-icon { background: #333333; color: #fff; }
 
 .lock-screen {
   position: fixed; inset: 0; z-index: 200;
@@ -4489,3 +4423,46 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 .local-import-menu button { padding: 16px 8px; font-size: 17px; gap: 16px; border-radius: 16px; }
 .local-import-menu button + button { border-top: 1px solid var(--divider); border-radius: 0 0 16px 16px; }
 .local-import-menu small { font-size: 13.5px; margin-top: 3px; line-height: 1.45; }
+
+/* ---------- 设置整理：紧凑 + 折叠低频项 ---------- */
+.settings-page .set-menu-group-title { margin: 16px 6px 8px; }
+.settings-page .set-group-title { margin: 16px 6px 8px; }
+.settings-page .set-menu-card { border-radius: 26px; padding: 2px 16px; }
+.settings-page .set-menu-row { padding: 11px 0; }
+.settings-page .set-card { padding: 2px 16px 6px; }
+.settings-page .set-row { padding: 11px 0; }
+.set-details { margin-top: 16px; }
+.set-details > summary, .set-details-inline > summary {
+  list-style: none; cursor: pointer; color: var(--muted);
+  font-size: 12.5px; font-weight: 700; letter-spacing: .3px;
+  margin: 0 6px 8px; display: flex; align-items: center; gap: 8px;
+  -webkit-tap-highlight-color: transparent;
+}
+.set-details > summary::-webkit-details-marker,
+.set-details-inline > summary::-webkit-details-marker { display: none; }
+.set-details > summary::after, .set-details-inline > summary::after {
+  content: "›"; margin-left: auto; font-size: 16px; transition: transform .15s ease;
+}
+.set-details[open] > summary::after,
+.set-details-inline[open] > summary::after { transform: rotate(90deg); }
+.set-details > summary span { font-weight: 500; }
+.set-details-inline { padding: 10px 0 4px; border-top: 1px solid var(--divider); }
+.set-details-inline > summary { margin: 0; }
+
+/* ---------- 快捷面板紧凑版 ---------- */
+.quick-panel { border-radius: 26px; padding: 12px 14px 14px; }
+.quick-head { font-size: 12.5px; padding: 0 2px 8px; }
+.quick-head .sheet-round-btn { width: 30px; height: 30px; }
+.quick-source-card { gap: 10px; border-radius: 16px; padding: 9px 12px; }
+.quick-source-card .home-source-icon { width: 36px; height: 36px; }
+.quick-source-main { gap: 1px; }
+.quick-source-name { font-size: 15px; }
+.quick-source-main small { font-size: 11.5px; }
+.quick-grid { gap: 2px; row-gap: 10px; padding: 12px 0 0; }
+.quick-item { gap: 5px; font-size: 11.5px; }
+.quick-circle { width: 44px; }
+.quick-style-label { font-size: 12px; padding: 10px 2px 6px; }
+.quick-panel .quick-styles { gap: 10px; padding: 3px 2px 0; }
+.quick-panel .quick-style { gap: 5px; }
+.quick-panel .quick-style-dot { width: 36px; height: 36px; }
+.quick-panel .quick-style-name { font-size: 11px; }

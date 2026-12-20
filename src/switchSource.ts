@@ -154,24 +154,6 @@ listSources().filter((s) => s.id!== excludeSourceId),
 );
 }
 
-/**
-* 只在指定目标源里找同名书（源迁移批量匹配用）；
-* 目标源未启用/不存在时返回空结果并带失败原因。
-*/
-export async function findCandidatesInSource(
-title: string,
-targetSourceId: string,
-): Promise<SwitchSearchResult> {
-const target = listSources().find((s) => s.id === targetSourceId);
-if (!target) {
-return {
-candidates: [],
-failures: [{ sourceName: targetSourceId, error: "目标源未启用或已被删除"}],
-searchedSources: 0,
-};
-}
-return findCandidatesIn(title, [target]);
-}
 
 async function findCandidatesIn(
 title: string,

@@ -30,7 +30,6 @@ export interface AppUpdateInfo {
   publishedAt: string;
   /** 是否确认比当前新（本地开发构建无法确认时为 false） */
   isNewer: boolean;
-  notes?: string;
 }
 
 interface Persisted {
@@ -119,7 +118,6 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo> {
           isNewer: runId
             ? APP_BUILD_ID > 0 && runId > APP_BUILD_ID
             : compareVersions(tag, APP_VERSION) > 0,
-          notes: body ? body.slice(0, 500) : undefined,
         };
         appUpdateState.latest = info;
         appUpdateState.lastCheckAt = Date.now();

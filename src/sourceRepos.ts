@@ -2,12 +2,9 @@
  * 源库地址持久化：保存多个源配置库（index.json）地址与当前选中的一个，
  * 并缓存每个源库上次加载到的条目，进添加面板先显示缓存再后台刷新，
  * 不用每次重新粘贴地址。单个源 .js 的上次输入也一并记住。
- * 首次使用（从未保存过）默认预填官方源库；用户删光后尊重空列表，不再塞回。
+ * 软件不内置任何源库地址：首次使用为空，由用户自己添加；已保存的地址原样保留。
  */
 import type { RepoEntry } from "./sources/venera";
-
-export const OFFICIAL_SOURCE_REPO_URL =
-  "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json";
 
 const STORAGE_KEY = "manga-reader:source-repos.v1";
 
@@ -31,12 +28,8 @@ function loadState(): SourceRepoState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw === null) {
-      // 从未保存过：默认官方源库
-      cache = {
-        repos: [{ url: OFFICIAL_SOURCE_REPO_URL }],
-        currentUrl: OFFICIAL_SOURCE_REPO_URL,
-        lastSourceUrl: "",
-      };
+      // 从未保存过：空列表，不预填任何源库，等用户自己添加
+      cache = { repos: [], currentUrl: "", lastSourceUrl: "" };
       return cache;
     }
     const parsed = JSON.parse(raw) as Partial<SourceRepoState>;
@@ -57,7 +50,7 @@ function loadState(): SourceRepoState {
       lastSourceUrl: typeof parsed.lastSourceUrl === "string" ? parsed.lastSourceUrl : "",
     };
   } catch {
-    cache = { repos: [{ url: OFFICIAL_SOURCE_REPO_URL }], currentUrl: OFFICIAL_SOURCE_REPO_URL, lastSourceUrl: "" };
+    cache = { repos: [], currentUrl: "", lastSourceUrl: "" };
   }
   return cache;
 }
