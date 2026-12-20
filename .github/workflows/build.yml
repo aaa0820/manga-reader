@@ -5,9 +5,15 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# 网页分目录上传会连推多组提交：只保留最新一轮，旧轮自动取消，
+# 避免中间状态的代码被发成 Release，用户下到的永远是最后一组。
+concurrency:
+  group: build-main
+  cancel-in-progress: true
+
 jobs:
   android:
-    name: Android APK (debug)
+    name: Android APK (arm64 release)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +43,8 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          # 只打 arm64：现在手机基本都是 arm64，包小很多、构建也快
+          targets: aarch64-linux-android
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -56,24 +63,103 @@ jobs:
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
 
-      - name: Build APK (debug, universal)
-        run: npx tauri android build --apk --debug
+      # 签名：优先用仓库 secret 里的固定 release 密钥（签名稳定，可覆盖安装）；
+      # 没设置 secret 时退回 debug 签名保证能装，但每轮签名可能不同、覆盖安装会失败。
+      # 需要的 secrets：ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
+      # ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD（key 密码与 store 密码相同可不设最后一个）
+      - name: Prepare signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          GEN=src-tauri/gen/android
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$GEN/release.p12"
+            {
+              echo "password=$KEYSTORE_PASSWORD"
+              echo "keyAlias=${KEY_ALIAS:-manga-reader}"
+              echo "storeFile=../release.p12"
+              echo "keyPassword=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            } > "$GEN/keystore.properties"
+            echo "使用固定 release 签名"
+          else
+            echo "::warning::未设置 ANDROID_KEYSTORE_BASE64 secret，退回 debug 签名：签名不稳定，覆盖安装可能失败需卸载重装。请尽快设置签名 secrets。"
+            KS="$HOME/.android/debug.keystore"
+            mkdir -p "$HOME/.android"
+            if [ ! -f "$KS" ]; then
+              keytool -genkeypair -keystore "$KS" -storepass android \
+                -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+                -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            {
+              echo "password=android"
+              echo "keyAlias=androiddebugkey"
+              echo "storeFile=$KS"
+              echo "keyPassword=android"
+            } > "$GEN/keystore.properties"
+          fi
+
+      - name: Build APK (release, arm64 only)
+        run: npx tauri android build --apk --target aarch64
         env:
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           CI: true
           # 应用内更新检查靠这两个比新旧（见 src/appUpdate.ts）
           VITE_APP_BUILD_ID: ${{ github.run_id }}
+          VITE_APP_BUILD_NUMBER: ${{ github.run_number }}
           VITE_APP_COMMIT: ${{ github.sha }}
 
-      - name: Locate APK
-        run: find src-tauri/gen/android/app/build/outputs/apk -type f -name "*.apk"
+      # Gradle 模板若已按 keystore.properties 签名则直接用；
+      # 若产出 unsigned，则用同一把密钥 apksigner 补签。两种情况签名一致。
+      - name: Sign / collect APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          OUT=src-tauri/gen/android/app/build/outputs/apk
+          find "$OUT" -name "*.apk"
+          mkdir -p dist-release
+          UNSIGNED=$(find "$OUT" -name "*-release-unsigned.apk" | head -1)
+          SIGNED=$(find "$OUT" -name "*-release.apk" ! -name "*-unsigned.apk" | head -1)
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+          BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $BT"
+          if [ -n "$UNSIGNED" ]; then
+            "$BT/zipalign" -p -f 4 "$UNSIGNED" dist-release/aligned.apk
+            if [ -n "${KEYSTORE_BASE64:-}" ]; then
+              KS=src-tauri/gen/android/release.p12
+              "$BT/apksigner" sign --ks "$KS" --ks-type PKCS12 \
+                --ks-pass "pass:$KEYSTORE_PASSWORD" \
+                --ks-key-alias "${KEY_ALIAS:-manga-reader}" \
+                --key-pass "pass:${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
+                --out dist-release/manga-reader-arm64.apk dist-release/aligned.apk
+            else
+              "$BT/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-type JKS \
+                --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android \
+                --out dist-release/manga-reader-arm64.apk dist-release/aligned.apk
+            fi
+            rm -f dist-release/aligned.apk
+          elif [ -n "$SIGNED" ]; then
+            cp "$SIGNED" dist-release/manga-reader-arm64.apk
+          else
+            echo "找不到 release APK"; exit 1
+          fi
+          "$BT/apksigner" verify --verbose dist-release/manga-reader-arm64.apk
+          rm -f src-tauri/gen/android/release.p12 src-tauri/gen/android/keystore.properties
+          ls -lh dist-release/
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: manga-reader-android-apk
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: dist-release/manga-reader-arm64.apk
           if-no-files-found: error
 
   windows:
@@ -102,17 +188,67 @@ jobs:
       - name: Generate icons
         run: npx tauri icon app-icon.svg
 
-      - name: Build Windows app
-        run: npx tauri build
+      - name: Build Windows app (NSIS only)
+        run: npx tauri build --bundles nsis
         env:
           VITE_APP_BUILD_ID: ${{ github.run_id }}
+          VITE_APP_BUILD_NUMBER: ${{ github.run_number }}
           VITE_APP_COMMIT: ${{ github.sha }}
+
+      - name: Collect installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          EXE=$(find src-tauri/target/release/bundle/nsis -name "*-setup.exe" | head -1)
+          if [ -z "$EXE" ]; then echo "找不到 NSIS 安装包"; exit 1; fi
+          cp "$EXE" dist-release/manga-reader-windows-setup.exe
+          ls -lh dist-release/
 
       - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
           name: manga-reader-windows
-          path: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
-          if-no-files-found: warn
+          path: dist-release/manga-reader-windows-setup.exe
+          if-no-files-found: error
+
+  # 安卓 + Windows 都成功才发 Release：滚动更新固定 tag「latest」，
+  # 下载直链永远不变、免登录、不用解压：
+  # https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-arm64.apk
+  release:
+    name: Publish Release (latest)
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish rolling latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK=$(find artifacts -name "manga-reader-arm64.apk" | head -1)
+          EXE=$(find artifacts -name "manga-reader-windows-setup.exe" | head -1)
+          if [ -z "$APK" ] || [ -z "$EXE" ]; then echo "产物缺失"; find artifacts -type f; exit 1; fi
+          ls -lh "$APK" "$EXE"
+          {
+            echo "Build #${{ github.run_number }} · commit ${{ github.sha }}"
+            echo "run_id: ${{ github.run_id }}"
+            echo ""
+            echo "安卓：下载 manga-reader-arm64.apk 直接安装（arm64 release 小包，覆盖安装别卸载，数据保留）。"
+            echo "Windows：manga-reader-windows-setup.exe"
+            echo ""
+            echo "固定直链（永远是最新版）：https://github.com/${{ github.repository }}/releases/download/latest/manga-reader-arm64.apk"
+          } > notes.md
+          gh release delete latest --repo "${{ github.repository }}" --cleanup-tag --yes || true
+          gh release create latest "$APK" "$EXE" \
+            --repo "${{ github.repository }}" \
+            --title "Build #${{ github.run_number }}" \
+            --notes-file notes.md \
+            --target "${{ github.sha }}"
+          echo "已发布：https://github.com/${{ github.repository }}/releases/tag/latest"
