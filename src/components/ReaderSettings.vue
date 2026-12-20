@@ -405,14 +405,14 @@ function resetFilters() {
       </div>
       <div class="set-row">
         <span class="set-icon"><Icon name="grid" :size="20" /></span>
-        <span class="set-main"><span class="set-title">全屏沉浸</span><small>默认隐藏工具栏，点中间唤出，几秒后自动隐藏</small></span>
+        <span class="set-main"><span class="set-title">全屏沉浸</span><small>点中间唤出工具栏</small></span>
         <button class="switch" :class="{ on: eff.immersiveMode }" role="switch" :aria-checked="eff.immersiveMode" aria-label="全屏沉浸" @click="update({ immersiveMode: !eff.immersiveMode })"><span class="switch-thumb"></span></button>
       </div>
       <div class="set-row">
         <span class="set-icon"><Icon name="sun" :size="20" /></span>
         <span class="set-main">
           <span class="set-title">保持屏幕常亮</span>
-          <small>阅读时不自动息屏（系统不支持时自动失效）</small>
+          <small>阅读时不自动息屏</small>
         </span>
         <button class="switch" :class="{ on: eff.keepScreenOn }" role="switch"
           :aria-checked="eff.keepScreenOn" aria-label="保持屏幕常亮"
@@ -424,7 +424,7 @@ function resetFilters() {
         <span class="set-icon"><Icon name="chevronUp" :size="20" /></span>
         <span class="set-main">
           <span class="set-title">音量键翻页</span>
-          <small>音量 + / − 上下翻页（部分安卓机型会被系统拦截）</small>
+          <small>部分机型会被系统拦截</small>
         </span>
         <button class="switch" :class="{ on: eff.volumeKeyTurn }" role="switch"
           :aria-checked="eff.volumeKeyTurn" aria-label="音量键翻页"
@@ -499,7 +499,7 @@ function resetFilters() {
           @input="update({ nightShade: Number(($event.target as HTMLInputElement).value) })" />
         <span class="rs-slider-value">{{ eff.nightShade === 0 ? "关" : `${eff.nightShade}%` }}</span>
       </div>
-      <div class="rs-note">在页面上盖一层黑色遮罩压暗亮度，系统亮度最低还刺眼时用；工具栏不受影响。</div>
+      <div class="rs-note">盖黑遮罩压暗，工具栏不受影响。</div>
 
       <div class="rs-checks">
         <button class="rs-check" role="checkbox" :aria-checked="eff.readerGrayscale"
@@ -527,7 +527,7 @@ function resetFilters() {
           </span>智能暗色<span class="rs-label-note">白底页自动反色，黑底/彩页不动</span>
         </button>
       </div>
-      <div v-if="eff.smartDark" class="rs-note">逐页检测底色：白底页反色适配深色，黑底页和整页铺色的彩页保持原样；与「反色」同时开时以反色为准（全部反色，不重复反）。</div>
+      <div v-if="eff.smartDark" class="rs-note">白底页反色，彩页保持原样。</div>
 
       <div class="rs-label">画质增强<span class="rs-label-note">非 AI 模型超分</span></div>
       <div class="rs-chips" role="group" aria-label="画质增强">
@@ -538,7 +538,7 @@ function resetFilters() {
         <button class="rs-chip" :class="{ active: eff.imageEnhance === 'strong' }"
           @click="update({ imageEnhance: 'strong' })">强力</button>
       </div>
-      <div class="rs-note">从原图高质量放大（低清页最多 2 倍）+ 保边降噪 + 反锐化 + 对比拉伸，改善低清/糊页；不是 AI 模型超分，不会生成原图没有的细节。当前页优先处理，翻页后逐页生效；与裁剪边缘同时开时优先增强。</div>
+      <div class="rs-note">放大+锐化改善糊页，非 AI 超分。</div>
       <template v-if="enhanceState && enhanceState !== 'off'">
         <div class="rs-note">{{ enhanceState === 'ready' ? '当前页已增强生效' : enhanceState === 'failed' ? '当前页增强失败，显示的是原图（动图不增强）' : '当前页增强处理中…' }}</div>
         <button class="rs-compare" :disabled="enhanceState !== 'ready'"
