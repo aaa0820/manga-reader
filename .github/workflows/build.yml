@@ -63,6 +63,48 @@ jobs:
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
 
+      # 图标：tauri android init 生成的 gen/android 自带默认 mipmap，
+      # 不会把 src-tauri/icons/android 同步进 gen 工程（Build #118 真机还是旧图标
+      # 就是这个原因：本地图标已是新版，但 APK 打的是 gen 里的旧图）。
+      # Gradle 只认 gen/android/app/src/main/res，所以必须在 init 之后、
+      # build 之前把新图标逐目录覆盖进去，mipmap-* 与 values 都要。
+      - name: Apply app icon to Android project
+        run: |
+          set -euo pipefail
+          SRC=src-tauri/icons/android
+          RES=src-tauri/gen/android/app/src/main/res
+          test -d "$SRC" || { echo "找不到图标源目录 $SRC"; exit 1; }
+          test -d "$RES" || { echo "找不到 gen res 目录 $RES（android init 没成功？）"; exit 1; }
+          count=0
+          for dir in "$SRC"/*/; do
+            name=$(basename "$dir")
+            mkdir -p "$RES/$name"
+            for file in "$dir"*; do
+              [ -f "$file" ] || continue
+              base=$(basename "$file")
+              stem="${base%.*}"
+              # 同名资源若 gen 里是别的扩展名（如 .webp），先删掉，
+              # 否则 AAPT 会报 duplicate resource，或旧图仍被优先取用。
+              for old in "$RES/$name/$stem".*; do
+                [ -e "$old" ] || continue
+                if [ "$old" != "$RES/$name/$base" ]; then rm -f "$old"; fi
+              done
+              cp -f "$file" "$RES/$name/$base"
+              # 逐个校验覆盖真的生效，哈希不一致直接让构建失败，别再悄悄发旧图标
+              cmp -s "$file" "$RES/$name/$base" || { echo "图标覆盖校验失败：$name/$base"; exit 1; }
+              count=$((count + 1))
+            done
+          done
+          # 圆形自适应图标：源目录只有 ic_launcher.xml，gen 里若残留旧的
+          # ic_launcher_round.xml 可能仍指向旧前景图，强制与方形版一致。
+          if [ -f "$RES/mipmap-anydpi-v26/ic_launcher.xml" ]; then
+            cp -f "$RES/mipmap-anydpi-v26/ic_launcher.xml" \
+                  "$RES/mipmap-anydpi-v26/ic_launcher_round.xml"
+          fi
+          echo "已覆盖 $count 个图标文件到 $RES"
+          if [ "$count" -lt 17 ]; then echo "图标文件数异常（应为 17）：$count"; exit 1; fi
+          find "$RES" \( -path '*/mipmap-*/*' -o -name 'ic_launcher_background.xml' \) | sort
+
       # 签名：优先用仓库 secret 里的固定 release 密钥（签名稳定，可覆盖安装）；
       # 没设置 secret 时退回 debug 签名保证能装，但每轮签名可能不同、覆盖安装会失败。
       # 需要的 secrets：ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
