@@ -606,10 +606,9 @@ onDeactivated(() => {
       <EmptyState
         icon="heart"
         title="还没有收藏"
-        desc="在详情页点按爱心，或点右上角 + 导入本机的 CBZ/ZIP/EPUB/7Z/PDF/图片漫画"
+        desc="在详情页点按爱心收藏，或点右上角 + 导入本地漫画"
       />
       <div class="shelf-empty-actions">
-        <LocalImport variant="primary" />
         <button class="btn-tonal" @click="emit('goSearch')">
           <Icon name="compass" :size="19" />去发现漫画
         </button>
