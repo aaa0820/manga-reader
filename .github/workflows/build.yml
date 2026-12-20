@@ -54,6 +54,45 @@ jobs:
       - name: Install JS dependencies
         run: npm ci
 
+
+      # 版本号自动递增：versionName=1.0.<run_number>，versionCode=1000000+run_number。
+      # 此前版本写死 1.0.0、versionCode 恒为 1000000，部分机型安装器不让同版本覆盖，
+      # 只能删了重装（数据全丢）。run_number 每轮严格递增，覆盖安装不再需要卸载。
+      # 只改 CI 工作区、不回写仓库；仓库静态版本为 1.0.1 / 1000001。
+      # 注意：patch 直接等于 run_number，所以版本号会从 1.0.1 跳到 1.0.<下一轮Build号>。
+      - name: Set version from run number
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("fs");
+          const run = Number(process.env.RUN_NUMBER);
+          if (!Number.isInteger(run) || run <= 0) throw new Error(`run_number 异常: ${process.env.RUN_NUMBER}`);
+          const version = `1.0.${run}`;
+          const versionCode = 1000000 + run;
+          const editJson = (path, fn) => {
+            const data = JSON.parse(fs.readFileSync(path, "utf8"));
+            fn(data);
+            fs.writeFileSync(path, JSON.stringify(data, null, 2) + "\n");
+          };
+          editJson("package.json", (d) => { d.version = version; });
+          editJson("package-lock.json", (d) => { d.version = version; if (d.packages?.[""]) d.packages[""].version = version; });
+          editJson("src-tauri/tauri.conf.json", (d) => {
+            d.version = version;
+            d.bundle = d.bundle ?? {};
+            d.bundle.android = { ...(d.bundle.android ?? {}), versionCode };
+          });
+          const cargoToml = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+          fs.writeFileSync("src-tauri/Cargo.toml", cargoToml.replace(/^version = ".*"$/m, `version = "${version}"`));
+          const cargoLock = fs.readFileSync("src-tauri/Cargo.lock", "utf8");
+          fs.writeFileSync("src-tauri/Cargo.lock",
+            cargoLock.replace(/(name = "manga-reader"\nversion = ")[^"]+(")/, `$1${version}$2`));
+          console.log(`versionName=${version} versionCode=${versionCode}`);
+          NODE
+          grep -n '"version"' src-tauri/tauri.conf.json
+          grep -n 'versionCode' src-tauri/tauri.conf.json
+
       - name: Generate icons
         run: npx tauri icon app-icon.svg
 
@@ -153,12 +192,14 @@ jobs:
           # 应用内更新检查靠这两个比新旧（见 src/appUpdate.ts）
           VITE_APP_BUILD_ID: ${{ github.run_id }}
           VITE_APP_BUILD_NUMBER: ${{ github.run_number }}
+          VITE_APP_VERSION: 1.0.${{ github.run_number }}
           VITE_APP_COMMIT: ${{ github.sha }}
 
       # Gradle 模板若已按 keystore.properties 签名则直接用；
       # 若产出 unsigned，则用同一把密钥 apksigner 补签。两种情况签名一致。
       - name: Sign / collect APK
         env:
+          RUN_NUMBER: ${{ github.run_number }}
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -194,6 +235,13 @@ jobs:
             echo "找不到 release APK"; exit 1
           fi
           "$BT/apksigner" verify --verbose dist-release/manga-reader-arm64.apk
+          # 校验 APK 里真的是本轮递增版本号，写错就让构建失败，别再发同版本包
+          BADGING=$("$BT/aapt" dump badging dist-release/manga-reader-arm64.apk | head -1)
+          echo "$BADGING"
+          EXPECTED_CODE=$((1000000 + RUN_NUMBER))
+          echo "$BADGING" | grep -q "versionCode='$EXPECTED_CODE'" || { echo "versionCode 不符，期望 $EXPECTED_CODE"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='1.0.$RUN_NUMBER'" || { echo "versionName 不符，期望 1.0.$RUN_NUMBER"; exit 1; }
+          echo "版本号校验通过：1.0.$RUN_NUMBER (versionCode $EXPECTED_CODE)，可覆盖安装"
           rm -f src-tauri/gen/android/release.p12 src-tauri/gen/android/keystore.properties
           ls -lh dist-release/
 
@@ -228,7 +276,7 @@ jobs:
           if [ -z "$APK" ]; then echo "产物缺失"; find artifacts -type f; exit 1; fi
           ls -lh "$APK"
           {
-            echo "Build #${{ github.run_number }} · commit ${{ github.sha }}"
+            echo "漫读 v1.0.${{ github.run_number }} · Build #${{ github.run_number }} · commit ${{ github.sha }}"
             echo "run_id: ${{ github.run_id }}"
             echo ""
             echo "安卓：下载 manga-reader-arm64.apk 直接安装（arm64 release 小包，覆盖安装别卸载，数据保留）。"
