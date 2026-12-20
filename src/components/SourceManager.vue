@@ -229,7 +229,7 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
         <Icon name="globe" :size="18" />去插件仓库浏览安装
         <Icon name="chevronRight" :size="16" />
       </button>
-      <p class="manager-note">只添加可信来源的源：源代码会在本机运行并联网请求漫画站点。软件本身不带漫画内容。</p>
+      <p class="manager-note">只添加可信来源的源。</p>
     </div>
 
     <p v-if="msg" class="manager-msg">{{ msg }}</p>
