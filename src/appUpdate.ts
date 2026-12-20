@@ -3,16 +3,18 @@ import { httpGet } from "./platform";
 import { settings } from "./store";
 
 /**
- * 应用内更新检查：查 GitHub 仓库的 Release（有正式版时比版本号），
- * 没有 Release 时退到 Actions 最新一次成功构建（比构建 run id）。
- * 当前构建的 run id 由 CI 在打包时注入 VITE_APP_BUILD_ID
- * （见 .github/workflows/build.yml），本地开发为 0：
- * 此时只报告最新构建信息，不误报「有新版」。
- * 只提示 + 给下载页链接，不在应用内下载安装（安卓需用户确认安装，
- * 且当前是 debug 包签名，覆盖安装由系统处理）。
+ * 应用内更新检查：查 GitHub 仓库的滚动 Release「latest」
+ * （CI 每轮成功构建自动发布，见 .github/workflows/build.yml），
+ * 用 Release 说明里的 run_id 与当前构建比新旧，下载链接直接给
+ * APK 资产直链（免登录、不用解压）。没有 Release 时退到
+ * Actions 最新一次成功构建。
+ * 当前构建的 run id 由 CI 在打包时注入 VITE_APP_BUILD_ID，
+ * 本地开发为 0：此时只报告最新构建信息，不误报「有新版」。
+ * 只提示 + 给直链，不在应用内下载安装（安卓需用户确认安装）。
  */
 export const APP_VERSION = "0.1.0";
 export const APP_BUILD_ID = Number(import.meta.env.VITE_APP_BUILD_ID ?? 0) || 0;
+export const APP_BUILD_NUMBER = Number(import.meta.env.VITE_APP_BUILD_NUMBER ?? 0) || 0;
 export const APP_COMMIT = String(import.meta.env.VITE_APP_COMMIT ?? "").slice(0, 7);
 const REPO = "aaa0820/manga-reader";
 export const REPO_URL = `https://github.com/${REPO}`;
@@ -95,19 +97,29 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo> {
   appUpdateState.checking = true;
   appUpdateState.error = "";
   try {
-    // 1) 正式 Release 优先
+    // 1) 滚动 Release「latest」优先（CI 自动发布，APK 直链下载）
     const rel = await getJson(`https://api.github.com/repos/${REPO}/releases/latest`);
     if (rel.status === 200 && rel.data && typeof rel.data === "object") {
       const r = rel.data as Record<string, unknown>;
       const tag = String(r.tag_name ?? "");
       if (tag) {
+        const body = typeof r.body === "string" ? r.body : "";
+        const name = String(r.name ?? "");
+        // CI 在说明里写 run_id / Build #N，用它比新旧；正式版 tag 则比版本号
+        const runId = Number(body.match(/run_id:\s*(\d+)/)?.[1] ?? 0) || 0;
+        const buildNo = name.match(/Build #(\d+)/)?.[1] ?? body.match(/Build #(\d+)/)?.[1];
+        const assets = Array.isArray(r.assets) ? (r.assets as Record<string, unknown>[]) : [];
+        const apk = assets.find((a) => String(a.name ?? "").endsWith(".apk"));
         const info: AppUpdateInfo = {
           kind: "release",
-          label: tag.replace(/^v/i, ""),
-          url: String(r.html_url ?? `${REPO_URL}/releases`),
+          label: buildNo ? `#${buildNo}` : tag.replace(/^v/i, ""),
+          // 直达 APK 文件，免登录不用解压；没有资产时退回 Release 页
+          url: String(apk?.browser_download_url ?? r.html_url ?? `${REPO_URL}/releases`),
           publishedAt: String(r.published_at ?? ""),
-          isNewer: compareVersions(tag, APP_VERSION) > 0,
-          notes: typeof r.body === "string" ? r.body.slice(0, 500) : undefined,
+          isNewer: runId
+            ? APP_BUILD_ID > 0 && runId > APP_BUILD_ID
+            : compareVersions(tag, APP_VERSION) > 0,
+          notes: body ? body.slice(0, 500) : undefined,
         };
         appUpdateState.latest = info;
         appUpdateState.lastCheckAt = Date.now();
@@ -179,6 +191,6 @@ export async function maybeAutoCheckAppUpdate(notify: (msg: string) => void) {
 
 export function updateMessage(info: AppUpdateInfo): string {
   return info.kind === "release"
-    ? `有新版本 v${info.label}，到设置→关于打开下载页`
+    ? `有新版 Build ${info.label}，到设置→关于复制 APK 直链下载`
     : `有新构建 Build #${info.label}，到设置→关于打开下载页`;
 }

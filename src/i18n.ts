@@ -55,7 +55,7 @@ const zh = {
   "update.latest": "已是最新版本",
   "update.available": "有新版本 {v}",
   "update.newBuild": "有新构建 Build #{n}",
-  "update.open": "打开下载页",
+  "update.open": "APK 下载直链（复制到浏览器下载）",
   "update.failed": "检查失败：{e}",
   "shortcuts.title": "桌面快捷键",
 } as const;
@@ -109,7 +109,7 @@ const en: Record<I18nKey, string> = {
   "update.latest": "You're on the latest version",
   "update.available": "New version {v} available",
   "update.newBuild": "New build #{n} available",
-  "update.open": "Open download page",
+  "update.open": "APK direct link (copy to browser)",
   "update.failed": "Check failed: {e}",
   "shortcuts.title": "Keyboard Shortcuts",
 };
