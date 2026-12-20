@@ -6,6 +6,14 @@
 > 由用户在插件仓库/源管理里自行添加（兼容 Venera 的 JS 源格式）。
 > 项目名与图标均为占位，正式名称待定。
 
+## 下载（最新版，固定直链免登录）
+
+- 安卓（arm64）：https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-arm64.apk
+- Windows：https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-windows-setup.exe
+
+每次推送 main 成功构建后自动更新到 Release「latest」，链接永远指向最新版。
+安卓覆盖安装即可（别卸载，书架/源数据保留）。
+
 ## 技术栈
 
 - **Tauri 2**：一套代码出安卓 + 桌面，体积小
