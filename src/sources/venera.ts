@@ -1090,17 +1090,42 @@ export function adaptSource(stored: StoredSource): MangaSource {
       const images: string[] = (Array.isArray(r?.images) ? r.images : [])
         .map((x: AnyObj) => (typeof x === "string" ? x : x?.url))
         .filter((x: unknown): x is string => typeof x === "string" && !!x);
-      let headers: Record<string, string> | undefined;
-      if (typeof inst.comic.onImageLoad === "function" && images.length) {
-        try {
-          const cfg = await inst.comic.onImageLoad(images[0], mangaId ?? "", chapterId || null);
-          if (cfg?.headers) headers = cfg.headers;
-          if (cfg?.modifyImage || cfg?.onResponse) {
-            console.warn(`[源:${stored.name}] onImageLoad 的图片改写暂不支持，已忽略`);
-          }
-        } catch (e) { console.warn(`[源:${stored.name}] onImageLoad 失败`, e); }
+      // 逐图调 onImageLoad：防盗链头可能逐图不同，图片改写
+      // （modifyImage 脚本 / descrambleNum 条带解扰）更是逐图声明
+      // （禁漫条带数按图名算），只取第一张会让其余页乱序。
+      // 并发调用、单图失败只丢该图配置不拖垮整话。
+      if (typeof inst.comic.onImageLoad !== "function" || !images.length) {
+        return images.map((url): PageImage => ({ url }));
       }
-      return images.map((url): PageImage => ({ url, headers }));
+      let warnedOnResponse = false;
+      return Promise.all(images.map(async (url): Promise<PageImage> => {
+        try {
+          const cfg = await inst.comic.onImageLoad(url, mangaId ?? "", chapterId || null);
+          if (!cfg || typeof cfg !== "object") return { url };
+          if (cfg.onResponse && !warnedOnResponse) {
+            warnedOnResponse = true;
+            console.warn(`[源:${stored.name}] onImageLoad 的 onResponse 暂不支持，已忽略`);
+          }
+          const headers = cfg.headers && typeof cfg.headers === "object"
+            ? Object.fromEntries(
+                Object.entries(cfg.headers as Record<string, unknown>)
+                  .filter(([, v]) => v != null)
+                  .map(([k, v]) => [k, String(v)]))
+            : undefined;
+          const num = Math.floor(Number(cfg.descrambleNum));
+          return {
+            url: typeof cfg.url === "string" && cfg.url ? cfg.url : url,
+            headers: headers && Object.keys(headers).length ? headers : undefined,
+            modifyImage: typeof cfg.modifyImage === "string" && cfg.modifyImage.trim()
+              ? cfg.modifyImage
+              : undefined,
+            descrambleNum: Number.isFinite(num) && num > 1 ? num : undefined,
+          };
+        } catch (e) {
+          console.warn(`[源:${stored.name}] onImageLoad 失败`, e);
+          return { url };
+        }
+      }));
     },
   };
 }
