@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { listSources } from "../sources";
 import { ACCENTS, settings, setAccent, setHomeSource, setTheme } from "../store";
 import type { MangaSummary } from "../types";
@@ -9,6 +9,7 @@ import Icon from "../components/Icon.vue";
 import { registerBackHandler } from "../back";
 import { coverBlurred, filterByPrivacy } from "../privacy";
 import { unreadFeedCount } from "../updates";
+import { getPageCache, setPageCache } from "../pageCache";
 
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
@@ -87,6 +88,32 @@ function quickAction(fn: () => void) {
 }
 let loadSeq = 0;
 
+/* 返回秒开：分区数据+滚动位置会话缓存（详情返回首页不重新请求） */
+interface HomeCache {
+  items: MangaSummary[]; parts: { title: string; items: MangaSummary[] }[];
+  page: number; maxPage?: number; hasMore: boolean; scrollY: number;
+}
+const homeKey = () => `home:${current.value?.id ?? ""}:${sectionIdx.value}:${categoryIdx.value}`;
+let savedScrollY = 0;
+function saveHomeCache() {
+  if (!current.value || (!items.value.length && !parts.value.length)) return;
+  setPageCache(homeKey(), {
+    items: items.value, parts: parts.value, page: page.value,
+    maxPage: maxPage.value, hasMore: hasMore.value, scrollY: savedScrollY,
+  } satisfies HomeCache);
+  setPageCache("home:last", { sourceId: current.value.id, sectionIdx: sectionIdx.value, categoryIdx: categoryIdx.value });
+}
+function restoreHomeCache(): boolean {
+  const c = getPageCache<HomeCache>(homeKey());
+  if (!c) return false;
+  items.value = c.items; parts.value = c.parts; page.value = c.page;
+  maxPage.value = c.maxPage; hasMore.value = c.hasMore; error.value = "";
+  savedScrollY = c.scrollY;
+  void nextTick(() => window.scrollTo(0, c.scrollY));
+  return true;
+}
+function onHomeScroll() { savedScrollY = window.scrollY; }
+
 /* 屏蔽与隐私：关键词命中/成人隐藏的先过滤，轮播与网格共用过滤结果 */
 const visibleItems = computed(() => filterByPrivacy(items.value, current.value?.adult));
 const visibleParts = computed(() =>
@@ -118,7 +145,7 @@ const heroMode = computed(
       carouselItems.value.filter((m) => m.coverUrl).slice(0, 5).length >= 2),
 );
 
-async function loadFirst() {
+async function loadFirst(force = false) {
   const sec = section.value;
   items.value = [];
   parts.value = [];
@@ -127,6 +154,7 @@ async function loadFirst() {
   hasMore.value = false;
   error.value = "";
   if (!sec) return;
+  if (!force && restoreHomeCache()) return;
   const seq = ++loadSeq;
   loading.value = true;
   try {
@@ -137,6 +165,8 @@ async function loadFirst() {
     page.value = 1;
     maxPage.value = r.maxPage;
     hasMore.value = r.hasMore ?? (r.maxPage != null ? page.value < r.maxPage : false);
+    savedScrollY = 0;
+    saveHomeCache();
   } catch (e) {
     if (seq !== loadSeq) return;
     error.value = e instanceof Error ? e.message : String(e);
@@ -164,6 +194,7 @@ async function loadMore() {
     hasMore.value = r.hasMore ??
       (maxPage.value != null ? page.value < maxPage.value : (r.items?.length ?? 0) > 0);
     if (!r.items?.length && !r.parts?.length) hasMore.value = false;
+    saveHomeCache();
   } catch (e) {
     if (seq === loadSeq) error.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -187,6 +218,7 @@ function pickSource(id: string) {
 
 function pickSection(i: number) {
   if (sectionIdx.value === i) return;
+  saveHomeCache();
   sectionIdx.value = i;
   categoryIdx.value = 0;
   loadFirst();
@@ -194,11 +226,19 @@ function pickSection(i: number) {
 
 function pickCategory(i: number) {
   if (categoryIdx.value === i) return;
+  saveHomeCache();
   categoryIdx.value = i;
   loadFirst();
 }
 
-watch(() => current.value?.id, () => {
+watch(() => current.value?.id, (id, old) => {
+  if (!old || id === old) return;
+  if (items.value.length || parts.value.length) {
+    setPageCache(`home:${old}:${sectionIdx.value}:${categoryIdx.value}`, {
+      items: items.value, parts: parts.value, page: page.value,
+      maxPage: maxPage.value, hasMore: hasMore.value, scrollY: savedScrollY,
+    } satisfies HomeCache);
+  }
   sectionIdx.value = 0;
   categoryIdx.value = 0;
   loadFirst();
@@ -208,8 +248,18 @@ watch(() => current.value?.id, () => {
 onActivated(() => {
   if (!items.value.length && !parts.value.length && !loading.value) loadFirst();
 });
-onDeactivated(() => { showQuick.value = false; showPicker.value = false; });
-onMounted(loadFirst);
+onDeactivated(() => { showQuick.value = false; showPicker.value = false; saveHomeCache(); });
+onBeforeUnmount(() => { saveHomeCache(); window.removeEventListener("scroll", onHomeScroll); });
+onMounted(() => {
+  window.addEventListener("scroll", onHomeScroll, { passive: true });
+  // 返回首页：恢复上次源/分区/分类，再走缓存（无缓存才请求）
+  const last = getPageCache<{ sourceId: string; sectionIdx: number; categoryIdx: number }>("home:last");
+  if (last && last.sourceId === current.value?.id) {
+    sectionIdx.value = Math.min(last.sectionIdx, Math.max(0, sections.value.length - 1));
+    categoryIdx.value = last.categoryIdx;
+  }
+  void loadFirst();
+});
 </script>
 
 <template>
@@ -275,7 +325,7 @@ onMounted(loadFirst);
       <div class="empty-icon"><Icon name="alert" :size="34" /></div>
       <div class="empty-title">加载失败</div>
       <p>{{ error }}</p>
-      <button class="btn-tonal" @click="loadFirst">重试</button>
+      <button class="btn-tonal" @click="loadFirst(true)">重试</button>
     </div>
 
     <div v-else-if="!sections.length" class="empty-state">
@@ -323,7 +373,7 @@ onMounted(loadFirst);
           「{{ current?.name }}」的「{{ section?.title }}」分区返回了空列表，
           可能是源站暂时无数据、接口变化，或当前网络出口被源站拦截。
         </p>
-        <button class="btn-tonal" :disabled="loading" @click="loadFirst">重试</button>
+        <button class="btn-tonal" :disabled="loading" @click="loadFirst(true)">重试</button>
       </div>
 
       <p v-if="privacyHiddenCount && (visibleItems.visible.length || visibleParts.some((p) => p.visible.length))" class="privacy-hidden-note">
@@ -427,7 +477,7 @@ onMounted(loadFirst);
           <button class="quick-item" @click="goCategories">
             <span class="quick-circle"><Icon name="grid" :size="16" /></span>全部分类
           </button>
-          <button class="quick-item" @click="quickAction(loadFirst)">
+          <button class="quick-item" @click="quickAction(() => loadFirst(true))">
             <span class="quick-circle"><Icon name="refresh" :size="19" /></span>刷新
           </button>
           <button

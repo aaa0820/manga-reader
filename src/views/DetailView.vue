@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { getSource } from "../sources";
 import {
   getProgress, isOnShelf, patchProgress, shelfItem, store,
@@ -18,6 +18,7 @@ import Icon from "../components/Icon.vue";
 import SourceSwitchSheet from "../components/SourceSwitchSheet.vue";
 import type { ChapterHint, SwitchOutcome } from "../switchSource";
 import { registerBackHandler } from "../back";
+import { getPageCache, setPageCache } from "../pageCache";
 
 const props = defineProps<{ sourceId: string; mangaId: string }>();
 const emit = defineEmits<{
@@ -60,6 +61,8 @@ watch(menuOpen, (open) => {
     : undefined;
 });
 onBeforeUnmount(() => {
+  saveDetailCache();
+  window.removeEventListener("scroll", onDetailScroll);
   unregisterMenu?.();
   unregisterSelect?.();
   clearTimeout(toastTimer);
@@ -169,10 +172,38 @@ const sourceWebUrl = computed<string | undefined>(() => {
   }
 });
 
-async function load() {
+/* 返回秒开：详情+章节+推荐+滚动位置会话缓存（阅读器返回不重新请求） */
+interface DetailCache {
+  detail: MangaDetail; chapters: Chapter[]; coverRgb: string;
+  recommendations: MangaSummary[]; recommendSection: string; scrollY: number;
+}
+const detailKey = () => `detail:${props.sourceId}:${props.mangaId}`;
+let savedScrollY = 0;
+function onDetailScroll() { savedScrollY = window.scrollY; }
+function saveDetailCache() {
+  if (!detail.value) return;
+  setPageCache(detailKey(), {
+    detail: detail.value, chapters: chapters.value, coverRgb: coverRgb.value,
+    recommendations: recommendations.value, recommendSection: recommendSection.value,
+    scrollY: savedScrollY,
+  } satisfies DetailCache);
+}
+
+async function load(force = false) {
+  menuOpen.value = false;
+  if (!force) {
+    const c = getPageCache<DetailCache>(detailKey());
+    if (c) {
+      detail.value = c.detail; chapters.value = c.chapters;
+      coverRgb.value = c.coverRgb; recommendations.value = c.recommendations;
+      recommendSection.value = c.recommendSection; savedScrollY = c.scrollY;
+      error.value = ""; loading.value = false;
+      void nextTick(() => window.scrollTo(0, c.scrollY));
+      return;
+    }
+  }
   loading.value = true;
   error.value = "";
-  menuOpen.value = false;
   try {
     const source = getSource(props.sourceId);
     const [d, ch] = await Promise.all([
@@ -189,6 +220,8 @@ async function load() {
         chapterTotal: ch.length || undefined,
       });
     }
+    savedScrollY = 0;
+    saveDetailCache();
     void loadCoverColor(d.coverUrl);
     void loadRecommendations();
   } catch (e) {
@@ -200,6 +233,7 @@ async function load() {
 
 async function loadCoverColor(coverUrl?: string) {
   coverRgb.value = await extractCoverRgb(coverUrl);
+  saveDetailCache();
 }
 
 /**
@@ -223,6 +257,7 @@ async function loadRecommendations() {
       })
       .slice(0, 12);
     if (recommendations.value.length) recommendSection.value = section.title;
+    saveDetailCache();
   } catch {
     recommendations.value = [];
   }
@@ -434,7 +469,10 @@ function onSwitched(outcome: SwitchOutcome) {
   emit("switchSource", outcome);
 }
 
-onMounted(load);
+onMounted(() => {
+  window.addEventListener("scroll", onDetailScroll, { passive: true });
+  void load();
+});
 </script>
 
 <template>
@@ -473,7 +511,7 @@ onMounted(load);
             <Icon name="moreVertical" :size="22" />
           </button>
           <div v-if="menuOpen" class="detail-menu" @click.stop>
-            <button @click="load"><Icon name="refresh" :size="18" />刷新详情</button>
+            <button @click="load(true)"><Icon name="refresh" :size="18" />刷新详情</button>
             <button v-if="!isLocal" @click="menuOpen = false; showSwitch = true">
               <Icon name="swap" :size="18" />智能换源
             </button>
@@ -513,7 +551,7 @@ onMounted(load);
       <div class="empty-icon"><Icon name="alert" :size="34" /></div>
       <div class="empty-title">加载失败</div>
       <p>{{ error }}</p>
-      <button class="btn-tonal" @click="load">重试</button>
+      <button class="btn-tonal" @click="load(true)">重试</button>
       <button v-if="!isLocal" class="btn-tonal" @click="showSwitch = true">
         <Icon name="swap" :size="17" />换个源看
       </button>
