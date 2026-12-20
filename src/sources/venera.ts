@@ -692,7 +692,7 @@ function defaultOptions(
 
 /**
  * 把 Venera 的 explore / category / ranking 适配成首页分区。
- * 结构依据官方文档 doc/comic_source.md 与官方源库实际写法：
+ * 结构依据官方文档 doc/comic_source.md 与源库实际写法：
  * - explore[]: {title, type, load(page), loadNext?(next)}，type 有
  *   multiPartPage（返回 {title,comics}[]）、multiPageComicList（返回
  *   {comics,maxPage}）、mixed（返回 {data:[Comic[]|{title,comics}],maxPage}）、
