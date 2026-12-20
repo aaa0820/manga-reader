@@ -201,6 +201,7 @@ export function resolveImageUrl(
   url: string,
   headers: Record<string, unknown> = {},
   maxWidth?: number,
+  strict = false,
 ): Promise<string> {
   if (isLocalUrl(url)) {
     if (!isTauri) return Promise.resolve(url);
@@ -212,7 +213,10 @@ export function resolveImageUrl(
         });
         const { convertFileSrc } = await import("@tauri-apps/api/core");
         return convertFileSrc(localPath);
-      } catch {
+      } catch (e) {
+        // strict（阅读页）：失败必须抛给调用方显示占位重试，
+        // 不能把 local:// 原样塞给 img——WebView 显示不了就是黑屏。
+        if (strict) throw e instanceof Error ? e : new Error(String(e));
         return url;
       }
     })();
@@ -221,7 +225,7 @@ export function resolveImageUrl(
   const task = (async () => {
     const h = withImageUa(url, await normalizeHeaders(headers));
     // 去重键带请求头：同一 URL 不同防盗链头不能串结果
-    const key = `${url}|${maxWidth ?? 0}|${JSON.stringify(h)}`;
+    const key = `${url}|${maxWidth ?? 0}|${strict ? 1 : 0}|${JSON.stringify(h)}`;
     const existing = inflight.get(key);
     if (existing) return existing;
     const inner = (async () => {
@@ -229,7 +233,12 @@ export function resolveImageUrl(
         const localPath = await invoke<string>("cache_image", { url, headers: h, maxWidth: maxWidth ?? null });
         const { convertFileSrc } = await import("@tauri-apps/api/core");
         return convertFileSrc(localPath);
-      } catch {
+      } catch (e) {
+        // strict（阅读页）：缓存抓图失败（403/限流/拦截页）抛错，
+        // 调用方显示失败占位+重试。非 strict（封面等）回退直连原 URL，
+        // CachedImage 有自己的 error 兜底。以前阅读页也回退原 URL，
+        // 防盗链图在 WebView 里加载失败又没 @error 处理，就是整页黑屏。
+        if (strict) throw e instanceof Error ? e : new Error(String(e));
         return url;
       } finally {
         inflight.delete(key);

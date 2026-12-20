@@ -551,7 +551,7 @@ function openReaderFromHistory(
         <div><dt>↑ ↓</dt><dd>条漫滚动一屏</dd></div>
         <div><dt>Home / End</dt><dd>本话第一页 / 最后一页</dd></div>
         <div><dt>[ ]</dt><dd>上一话 / 下一话</dd></div>
-        <div><dt>M / C / G / S</dt><dd>切换阅读模式 / 目录 / 缩略图 / 阅读设置</dd></div>
+        <div><dt>M / C / S</dt><dd>切换阅读模式 / 目录 / 阅读设置</dd></div>
         <div><dt>+ − 0</dt><dd>放大 / 缩小 / 还原缩放</dd></div>
         <div><dt>B</dt><dd>加入/移出书架</dd></div>
         <div><dt>?</dt><dd>{{ t("shortcuts.title") }}</dd></div>

@@ -150,12 +150,12 @@ export function detectLightPage(
 /* ---------- 画质增强：插值 + 保边降噪 + 反锐化 ---------- */
 
 const PARAMS: Record<EnhanceLevel, { denoise: number; sharpen: number }> = {
-  light: { denoise: 0.45, sharpen: 0.35 },
-  strong: { denoise: 0.7, sharpen: 0.75 },
+  light: { denoise: 0.55, sharpen: 0.9 },
+  strong: { denoise: 0.8, sharpen: 1.7 },
 };
 /** 处理后像素上限：条漫长图/超大页不整页进内存逐像素算 */
-const MAX_PIXELS = 3_000_000;
-const MAX_HEIGHT = 4096;
+const MAX_PIXELS = 6_000_000;
+const MAX_HEIGHT = 6144;
 
 const enhanceCache = new Map<string, Promise<string | null>>();
 const ENHANCE_CACHE_MAX = 40;
@@ -202,7 +202,10 @@ export function denoiseSharpen(
       // 保边权重：diff≈0 时最强降噪，diff 超过 ~16 迅速衰减转为锐化
       const edge = 1 / (1 + (diff / 16) * (diff / 16));
       const gain = 1 - denoise * edge + sharpen * (1 - edge);
-      data[i + c] = blur[i + c] + diff * gain;
+      // 轻微对比拉伸（S 曲线近似）：黑更黑白更白，糊页立刻可感知
+      const v = blur[i + c] + diff * gain;
+      const contrast = level === "strong" ? 0.14 : 0.07;
+      data[i + c] = v + (v - 128) * contrast;
     }
   }
 }
@@ -289,7 +292,7 @@ export function enhancePageImage(
       }
       ctx.putImageData(imageData, 0, 0);
       const blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, "image/jpeg", 0.92),
+        canvas.toBlob(resolve, "image/jpeg", 0.95),
       );
       if (!blob) return null;
       return URL.createObjectURL(blob);

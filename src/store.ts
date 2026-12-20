@@ -327,10 +327,6 @@ export interface AppSettings {
   readerEyeCare: boolean;
   /** 反色（夜间看白底漫画） */
   readerInvert: boolean;
-  /** 分镜阅读：自动检测格子逐格放大（单页式，检测失败回退整页） */
-  guidedView: boolean;
-  /** 气泡放大：点按对话气泡放大看字 */
-  bubbleZoom: boolean;
   /** 夜间遮罩调光：黑色遮罩不透明度 %（0 = 关，上限 80），压暗页面亮度 */
   nightShade: number;
   /** 画质增强：高质量插值+保边降噪+反锐化（非 AI 模型超分） */
@@ -409,7 +405,7 @@ export function sanitizeSettings(raw: Partial<AppSettings>): Partial<AppSettings
     "autoNextChapter", "crossChapterScroll", "skipReadChapters", "showProgressBar", "doubleTapZoom",
     "pageTurnAnimation", "reverseDoublePage", "disableZoom",
     "splitWidePages", "rotateWidePages", "readerGrayscale", "readerEyeCare",
-    "readerInvert", "guidedView", "bubbleZoom", "smartDark", "autoCheckAppUpdate",
+    "readerInvert", "smartDark", "autoCheckAppUpdate",
   ];
   for (const [k, allowed] of Object.entries(enums)) {
     if (typeof src[k] === "string" && allowed.includes(src[k] as string)) out[k] = src[k];
@@ -488,8 +484,6 @@ export const settings = reactive<AppSettings>({
   readerGrayscale: false,
   readerEyeCare: false,
   readerInvert: false,
-  guidedView: false,
-  bubbleZoom: false,
   nightShade: 0,
   imageEnhance: "off",
   smartDark: false,
