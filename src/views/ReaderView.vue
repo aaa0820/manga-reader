@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { imageDataUrl, isTauri, resolveImageUrl, saveImageFile, shareImageFile } from "../platform";
+import { isTauri, resolveImageUrl, saveImageBlob, saveImageFile, shareImageBlob, shareImageFile } from "../platform";
+import { needsImageModify, pageImageBlob, pageImageDataUrl, resolvePageImageUrl } from "../imageModify";
 import {
   aiConfig,
   aiConfigured,
@@ -504,7 +505,7 @@ async function scheduleTone() {
     if (key in lightPages.value) continue;
     const raw = rawPages.value[i];
     if (!raw) continue;
-    const light = await detectLightPage(raw.url, raw.headers ?? {});
+    const light = await detectLightPage(raw);
     if (token !== toneToken) return;
     if (light !== null) lightPages.value[key] = light;
   }
@@ -525,7 +526,7 @@ async function scheduleEnhance() {
     if (!raw) continue;
     // 目标宽=显示宽 2 倍（放大看也清晰）：以前与降采样同宽，增强完和原图一样糊
     const target = Math.min(2400, readerMaxWidth() * 2);
-    const url = await enhancePageImage(raw.url, raw.headers ?? {}, level, target);
+    const url = await enhancePageImage(raw, level, target);
     if (token !== enhanceToken || eff.value.imageEnhance !== level) return;
     if (url) { enhancedUrls.value[key] = url; delete enhanceFailed.value[key]; }
     else enhanceFailed.value[key] = true;
@@ -616,6 +617,35 @@ function readerMaxWidth(): number {
 }
 
 /**
+ * 解析一页显示图：源声明改写（解扰）时走改写管线，改写失败
+ * 回退原图并提示一次（不崩、不黑屏，图可能是乱序的）；
+ * 原图也拿不到才抛错落失败占位。
+ */
+let modifyWarnedFor = "";
+async function resolveDisplayPage(page: PageImage, maxWidth: number): Promise<string> {
+  const withTimeout = (p: Promise<string>) =>
+    Promise.race([
+      p,
+      new Promise<never>((_, reject) =>
+        window.setTimeout(() => reject(new Error("图片加载超时（源站无响应或被限流）")), 45000),
+      ),
+    ]);
+  if (!needsImageModify(page)) {
+    return withTimeout(resolveImageUrl(page.url, page.headers, maxWidth, true));
+  }
+  try {
+    return await withTimeout(resolvePageImageUrl(page, maxWidth, true));
+  } catch (e) {
+    const warnKey = `${props.sourceId}:${props.mangaId}`;
+    if (modifyWarnedFor !== warnKey) {
+      modifyWarnedFor = warnKey;
+      showToast(`图片解扰失败，已显示原图：${e instanceof Error ? e.message : String(e)}`);
+    }
+    return withTimeout(resolveImageUrl(page.url, page.headers, maxWidth, true));
+  }
+}
+
+/**
  * 渐进解析一段：先解析 priorityStart 附近几页就返回（打开/接续不等待整话），
  * 其余后台并发 3 补齐。段被修剪/换书后自动停。
  */
@@ -636,12 +666,7 @@ async function resolveSegment(
       // strict + 45 秒超时：抓图失败/挂死都落到失败占位可重试。
       // 以前失败回退原 URL 直连（防盗链必裂）且 img 无 @error，
       // 挂死则整话停在 loading——两种都是用户看到的黑屏。
-      const resolved = await Promise.race([
-        resolveImageUrl(pages[i].url, pages[i].headers, maxWidth, true),
-        new Promise<never>((_, reject) =>
-          window.setTimeout(() => reject(new Error("图片加载超时（源站无响应或被限流）")), 45000),
-        ),
-      ]);
+      const resolved = await resolveDisplayPage(pages[i], maxWidth);
       if (!isAlive() || !segments.value.includes(seg)) return;
       seg.originals[i] = resolved;
       if (seg.urls[i] === PAGE_PLACEHOLDER) seg.urls[i] = resolved;
@@ -685,12 +710,7 @@ async function retryPage(seg: ReaderSegment, i: number) {
   seg.urls[i] = PAGE_PLACEHOLDER;
   seg.originals[i] = PAGE_PLACEHOLDER;
   try {
-    const resolved = await Promise.race([
-      resolveImageUrl(raw.url, raw.headers, readerMaxWidth(), true),
-      new Promise<never>((_, reject) =>
-        window.setTimeout(() => reject(new Error("图片加载超时（源站无响应或被限流）")), 45000),
-      ),
-    ]);
+    const resolved = await resolveDisplayPage(raw, readerMaxWidth());
     if (!segments.value.includes(seg)) return;
     seg.originals[i] = resolved;
     seg.urls[i] = resolved;
@@ -1347,7 +1367,11 @@ async function saveLongPressed() {
   try {
     const segChapter = segments.value.find((x) => x.chapter.id === longPressChapterId.value)?.chapter;
     const name = `${props.mangaTitle}-${chapterLabel(segChapter ?? activeChapter.value)}-p${idx + 1}`;
-    const path = await saveImageFile(raw.url, raw.headers ?? {}, name);
+    // 解扰页保存解扰后的图：有条带数走 Rust 同算法，
+    // 只有 modifyImage 脚本的前端改写成 Blob 落盘
+    const path = needsImageModify(raw) && !(raw.descrambleNum && raw.descrambleNum > 1)
+      ? await saveImageBlob(await pageImageBlob(raw), name)
+      : await saveImageFile(raw.url, raw.headers ?? {}, name, raw.descrambleNum);
     showToast(`已保存：${path}`);
     longPressIndex.value = null;
   } catch (e) {
@@ -1382,10 +1406,11 @@ async function doSharePage(raw: PageImage, idx: number, chapter: Chapter) {
   sharing.value = true;
   try {
     const name = `${props.mangaTitle}-${chapterLabel(chapter)}-p${idx + 1}`;
-    const result = await shareImageFile(
-      raw.url, raw.headers ?? {}, name,
-      `《${props.mangaTitle}》${chapterLabel(chapter)} 第 ${idx + 1} 页`,
-    );
+    const text = `《${props.mangaTitle}》${chapterLabel(chapter)} 第 ${idx + 1} 页`;
+    // 解扰页分享解扰后的图，不分享乱序原图/原链接
+    const result = needsImageModify(raw)
+      ? await shareImageBlob(await pageImageBlob(raw), name, text)
+      : await shareImageFile(raw.url, raw.headers ?? {}, name, text);
     if (result === "shared-link") showToast("此环境不支持分享图片，已分享图片链接");
     else if (result === "saved") showToast("此环境不支持系统分享，图片已保存到本地，可从下载目录分享");
     // shared / cancelled 不打扰
@@ -1529,7 +1554,7 @@ async function runAiTranslate(force: boolean) {
   aiLoading.value = true;
   aiError.value = "";
   try {
-    const dataUrl = await imageDataUrl(snap.raw.url, snap.raw.headers ?? {});
+    const dataUrl = await pageImageDataUrl(snap.raw);
     const jpeg = await prepareAiImage(dataUrl);
     const result = await translateAiImage(jpeg, false);
     setAiTranslation(snap.cacheKey, {
@@ -1607,7 +1632,7 @@ async function onAiPointerUp() {
   aiLoading.value = true;
   aiError.value = "";
   try {
-    const dataUrl = await imageDataUrl(snap.raw.url, snap.raw.headers ?? {});
+    const dataUrl = await pageImageDataUrl(snap.raw);
     const jpeg = await prepareAiImage(dataUrl, rect);
     const result = await translateAiImage(jpeg, true);
     const mapped = result.blocks.map((b) => ({

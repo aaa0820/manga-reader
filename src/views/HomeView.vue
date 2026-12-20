@@ -452,9 +452,7 @@ onMounted(() => {
           <span class="home-source-icon"><Icon name="grid" :size="16" /></span>
           <span class="quick-source-main">
             <span class="quick-source-name">{{ current?.name ?? "未添加源" }}</span>
-            <small>
-              {{ sections.length ? `${sections.length} 个分区 · ` : "" }}轻点切换漫画源
-            </small>
+            <small>{{ sources.length }} 个源 · 轻点切换漫画源</small>
           </span>
           <Icon name="chevronRight" :size="18" class="quick-source-chev" />
         </button>
