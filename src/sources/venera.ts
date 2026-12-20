@@ -14,6 +14,7 @@
  * 通过原型链逃逸），只添加可信来源的源。
  */
 import { httpGet, httpRequest } from "../platform";
+import { registerImageConfig } from "../imageConfig";
 import { hashBytes, hmacBytes } from "./convert";
 import type { Chapter, ExploreSection, MangaDetail, MangaSource, MangaSummary, PageImage } from "../types";
 
@@ -785,6 +786,69 @@ async function loadOr403Hint<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * 注册封面图片配置：源的 comic.onThumbnailLoad(url) 给封面附带防盗链头
+ * （如 jcomic.net 必须带 Referer，否则图床 403、封面全空白）或改写 URL。
+ * 没实现 onThumbnailLoad 时退回 onImageLoad（不少源只写了后者，头通用）。
+ * 配置进 imageConfig 注册表，platform 图片通道自动补头，
+ * 首页/搜索/详情/书架/历史的封面都受益。相对封面 URL 用 Referer 的
+ * origin 补全为绝对地址（源站 HTML 里 img src 可能是相对路径）。
+ */
+async function registerCoverConfigs(
+  stored: StoredSource,
+  coverUrls: (string | undefined)[],
+): Promise<void> {
+  const urls = [...new Set(coverUrls.filter((u): u is string => !!u))];
+  if (!urls.length) return;
+  let inst: AnyObj;
+  try { inst = instance(stored); } catch { return; }
+  const fn = typeof inst.comic?.onThumbnailLoad === "function"
+    ? (u: string) => inst.comic.onThumbnailLoad(u)
+    : typeof inst.comic?.onImageLoad === "function"
+      ? (u: string) => inst.comic.onImageLoad(u, "", null)
+      : null;
+  if (!fn) return;
+  await Promise.all(urls.map(async (url) => {
+    try {
+      const cfg = await fn(url);
+      if (!cfg || typeof cfg !== "object") return;
+      const headers = cfg.headers && typeof cfg.headers === "object"
+        ? Object.fromEntries(
+            Object.entries(cfg.headers as Record<string, unknown>)
+              .filter(([, v]) => v != null)
+              .map(([k, v]) => [k, String(v)]))
+        : undefined;
+      let resolved = typeof cfg.url === "string" && cfg.url ? cfg.url : undefined;
+      // 相对 URL：拿 Referer（或源主页）当基准补全
+      const base = headers?.referer ?? headers?.Referer;
+      const absolutize = (u: string) => {
+        if (/^https?:\/\//i.test(u) || u.startsWith("data:") || u.startsWith("local://")) return u;
+        if (u.startsWith("//")) return `https:${u}`;
+        if (base) { try { return new URL(u, base).href; } catch { /* 落到下面 */ } }
+        return u;
+      };
+      resolved = resolved ? absolutize(resolved) : undefined;
+      const self = absolutize(url);
+      if (self !== url && !resolved) resolved = self;
+      if (headers && Object.keys(headers).length || (resolved && resolved !== url)) {
+        registerImageConfig(url, {
+          url: resolved && resolved !== url ? resolved : undefined,
+          headers: headers && Object.keys(headers).length ? headers : undefined,
+        });
+      }
+    } catch { /* 单张封面配置失败不拖垮整页列表 */ }
+  }));
+}
+
+/** 给一批摘要注册封面配置后原样返回（列表/搜索/推荐共用）。 */
+async function withCoverConfigs<T extends { coverUrl?: string }>(
+  stored: StoredSource,
+  items: T[],
+): Promise<T[]> {
+  await registerCoverConfigs(stored, items.map((i) => i.coverUrl));
+  return items;
+}
+
 function buildExplore(stored: StoredSource, id: string): ExploreSection[] {
   const inst = instance(stored);
   const sections: ExploreSection[] = [];
@@ -860,11 +924,20 @@ function buildExplore(stored: StoredSource, id: string): ExploreSection[] {
       },
     });
   }
-  // 所有分区（发现/分类/排行榜）统一补 403 地区封锁提示
+  // 所有分区（发现/分类/排行榜）统一补 403 地区封锁提示，
+  // 并注册封面防盗链配置（onThumbnailLoad），否则封面全空白
   return sections.map((s) => ({
     ...s,
     load: (page: number, category?: number) =>
-      loadOr403Hint(() => s.load(page, category)),
+      loadOr403Hint(async () => {
+        const out = await s.load(page, category);
+        const items = [
+          ...(out.items ?? []),
+          ...(out.parts ?? []).flatMap((p) => p.items),
+        ];
+        await withCoverConfigs(stored, items);
+        return out;
+      }),
   }));
 }
 
@@ -964,7 +1037,7 @@ export function adaptSource(stored: StoredSource): MangaSource {
       if (keyword.trim()) {
         if (typeof inst.search?.load !== "function") throw new Error(`源「${stored.name}」不支持搜索`);
         const r = await inst.search.load(keyword.trim(), defaultOptions(inst.search.optionList), page);
-        return normalizeExploreResult(id, r, "search", page).items ?? [];
+        return withCoverConfigs(stored, normalizeExploreResult(id, r, "search", page).items ?? []);
       }
       const explore = Array.isArray(inst.explore) ? inst.explore[0] : null;
       if (!explore?.load) throw new Error(`源「${stored.name}」没有发现页，请输入关键词搜索`);
@@ -972,7 +1045,7 @@ export function adaptSource(stored: StoredSource): MangaSource {
         : explore.type === "mixed" ? page - 1 : null;
       const r = await explore.load(arg);
       const out = normalizeExploreResult(id, r, explore.type, page);
-      return out.items ?? (out.parts ?? []).flatMap((part) => part.items);
+      return withCoverConfigs(stored, out.items ?? (out.parts ?? []).flatMap((part) => part.items));
     },
     async detail(mangaId) {
       const d = await loadInfo(mangaId);
@@ -991,6 +1064,7 @@ export function adaptSource(stored: StoredSource): MangaSource {
         description: d.description ?? undefined,
         tags: tags.slice(0, 24),
       };
+      await registerCoverConfigs(stored, [detail.coverUrl]);
       return detail;
     },
     async chapters(mangaId) {
