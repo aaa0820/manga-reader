@@ -247,6 +247,23 @@ watch(
 
 const cfCurrent = computed(() => filteredEntries.value[cfIndex.value]);
 
+/** 大封面主角：最近阅读的那本（系列取最近读的卷所在合集），没读过取第一本 */
+const heroEntry = computed<ShelfEntry | undefined>(() => {
+  let best: ShelfEntry | undefined;
+  let bestAt = -1;
+  for (const entry of filteredEntries.value) {
+    for (const item of entry.items) {
+      const at = getProgress(item.sourceId, item.mangaId)?.updatedAt ?? -1;
+      if (at > bestAt) { bestAt = at; best = entry; }
+    }
+  }
+  return best ?? filteredEntries.value[0];
+});
+/** 当前大封面展示的书：3D 布局跟随滑动居中，其余布局固定最近阅读 */
+const displayEntry = computed(() =>
+  settings.shelfLayout === "coverflow" ? cfCurrent.value : heroEntry.value,
+);
+
 /* 当前封面主色 -> 整页背景晕染；取色失败回退风格色（--primary-rgb） */
 const cfRgb = ref<string>("");
 const cfRgbPrev = ref<string>("");
@@ -264,7 +281,7 @@ async function extractCoverColor(item: { coverUrl?: string } | undefined) {
     if (mine === colorToken) cfRgbPrev.value = "";
   }, 650);
 }
-watch(cfCurrent, (item) => void extractCoverColor(item), { immediate: true });
+watch(displayEntry, (item) => void extractCoverColor(item), { immediate: true });
 function cfBgStyle(rgb: string) {
   const c = rgb || "var(--primary-rgb)";
   return {
@@ -301,18 +318,20 @@ watch(
 function pickLayout(id: "grid" | "coverflow" | "flow") {
   updateSettings({ shelfLayout: id });
   openMenu.value = "";
+  // 切到网格/双排时展开全部藏书，立刻能看到所选布局
+  if (id !== "coverflow") cfListOpen.value = true;
 }
 function pickSort(id: "added" | "recent" | "title") {
   updateSettings({ shelfSort: id });
   openMenu.value = "";
 }
 function removeCurrent() {
-  const entry = cfCurrent.value;
+  const entry = displayEntry.value;
   openMenu.value = "";
   if (entry?.item) toggleShelf(entry.item);
 }
 function dissolveCurrent() {
-  const entry = cfCurrent.value;
+  const entry = displayEntry.value;
   openMenu.value = "";
   if (entry?.series) dissolveLocalSeries(entry.series.id);
 }
@@ -535,17 +554,14 @@ onDeactivated(() => {
 </script>
 
 <template>
-  <div class="page shelf-page" :class="{ 'shelf-page-cf': settings.shelfLayout === 'coverflow' && visibleShelf.length, 'shelf-anim-paused': cfAnimPaused }">
-    <!-- 3D 布局：当前封面主色晕染整页，切换书籍交叉淡入 -->
-    <template v-if="settings.shelfLayout === 'coverflow' && visibleShelf.length">
+  <div class="page shelf-page" :class="{ 'shelf-page-cf': visibleShelf.length, 'shelf-anim-paused': cfAnimPaused }">
+    <!-- 大封面主色晕染整页，切换书籍交叉淡入 -->
+    <template v-if="visibleShelf.length">
       <div v-if="cfRgbPrev" class="shelf-cf-bg" :style="cfBgStyle(cfRgbPrev)"></div>
       <div :key="cfRgb" class="shelf-cf-bg shelf-cf-bg-in" :style="cfBgStyle(cfRgb)"></div>
     </template>
 
-    <div
-      v-if="settings.shelfLayout === 'coverflow' && visibleShelf.length"
-      class="shelf-cf-head"
-    >
+    <div class="shelf-cf-head">
       <h1>{{ t("page.shelfShort") }}</h1>
       <div class="shelf-cf-head-actions">
         <LocalImport variant="round" />
@@ -560,34 +576,37 @@ onDeactivated(() => {
             <Icon name="moreVertical" :size="23" />
           </button>
           <div v-if="openMenu === 'top'" class="shelf-menu">
-            <button @click="pickLayout('grid')">网格布局</button>
-            <button @click="pickLayout('coverflow')">3D 立体</button>
-            <button @click="pickLayout('flow')">双排流动</button>
+            <button
+              v-for="l in layouts" :key="l.id"
+              class="shelf-menu-check"
+              @click="pickLayout(l.id)"
+            >
+              <span>{{ l.label }}布局</span>
+              <Icon v-if="settings.shelfLayout === l.id" name="check" :size="16" />
+            </button>
             <div class="shelf-menu-sep"></div>
-            <button @click="pickSort('added')">按最近添加</button>
-            <button @click="pickSort('recent')">按最近阅读</button>
-            <button @click="pickSort('title')">按名称</button>
+            <button class="shelf-menu-check" @click="pickSort('added')">
+              <span>按最近添加</span>
+              <Icon v-if="settings.shelfSort === 'added'" name="check" :size="16" />
+            </button>
+            <button class="shelf-menu-check" @click="pickSort('recent')">
+              <span>按最近阅读</span>
+              <Icon v-if="settings.shelfSort === 'recent'" name="check" :size="16" />
+            </button>
+            <button class="shelf-menu-check" @click="pickSort('title')">
+              <span>按名称</span>
+              <Icon v-if="settings.shelfSort === 'title'" name="check" :size="16" />
+            </button>
           </div>
         </div>
       </div>
-    </div>
-
-    <div v-else class="page-head-lg">
-      <h1>{{ t("page.shelf") }}</h1>
-      <p>
-        {{
-          visibleShelf.length
-            ? `共 ${visibleEntries.length} 部${visibleEntries.length !== visibleShelf.length ? `（含合集，共 ${visibleShelf.length} 卷/部）` : ""} · 在详情页点爱心，喜欢的漫画会出现在这里`
-            : "在详情页点爱心，喜欢的漫画会出现在这里"
-        }}
-      </p>
     </div>
 
     <template v-if="store.shelf.length === 0">
       <EmptyState
         icon="heart"
         title="还没有收藏"
-        desc="在详情页点按爱心，或导入本机的 CBZ/ZIP/EPUB/7Z/PDF/图片漫画"
+        desc="在详情页点按爱心，或点右上角 + 导入本机的 CBZ/ZIP/EPUB/7Z/PDF/图片漫画"
       />
       <div class="shelf-empty-actions">
         <LocalImport variant="primary" />
@@ -598,20 +617,6 @@ onDeactivated(() => {
     </template>
 
     <template v-else>
-      <div v-if="settings.shelfLayout !== 'coverflow'" class="shelf-toolbar">
-        <LocalImport />
-        <div class="segmented shelf-layout-switch" role="tablist" aria-label="书架布局">
-          <button
-            v-for="l in layouts"
-            :key="l.id"
-            role="tab"
-            :aria-selected="settings.shelfLayout === l.id"
-            :class="{ active: settings.shelfLayout === l.id }"
-            @click="updateSettings({ shelfLayout: l.id })"
-          >{{ l.label }}</button>
-        </div>
-      </div>
-
       <div v-if="store.categories.length" class="chip-row shelf-cat-row">
         <button class="chip" :class="{ active: activeCategory === 'all' }"
           @click="activeCategory = 'all'">全部 {{ categoryCount('all') }}</button>
@@ -640,25 +645,9 @@ onDeactivated(() => {
           : '在漫画详情页可以把已收藏的漫画归到分类里'"
       />
 
-      <!-- 网格 -->
-      <div
-        v-else-if="settings.shelfLayout === 'grid'"
-        class="manga-grid"
-        :style="settings.shelfColumns ? { gridTemplateColumns: `repeat(${settings.shelfColumns}, 1fr)` } : undefined"
-      >
-        <MangaCard
-          v-for="entry in filteredEntries"
-          :key="entry.key"
-          :title="entry.title"
-          :cover-url="entry.coverUrl"
-          :sub="entrySub(entry)"
-          :badge="settings.shelfShowProgress || entry.series ? entryBadge(entry) : undefined"
-          @open="openEntry(entry)"
-        />
-      </div>
-
-      <!-- 3D 立体 -->
-      <div v-else-if="settings.shelfLayout === 'coverflow'" class="shelf-cf">
+      <template v-else>
+        <!-- 大封面：3D 布局可滑动切换，其余布局固定最近阅读一本 -->
+        <div v-if="settings.shelfLayout === 'coverflow'" class="shelf-cf">
         <div
           class="shelf-cf-stage"
           tabindex="0"
@@ -702,107 +691,133 @@ onDeactivated(() => {
           </div>
         </div>
 
-        <div v-if="cfCurrent" class="shelf-cf-info">
-          <h2 :key="`t-${cfIndex}`" class="shelf-cf-info-in">{{ cfCurrent.title }}</h2>
-          <p :key="`p-${cfIndex}`" class="shelf-cf-info-in shelf-cf-info-in-delay">
-            {{ entrySub(cfCurrent) }} ·
-            {{ entryProgressPercent(cfCurrent) !== undefined
-              ? `已读 ${entryProgressPercent(cfCurrent)}%`
-              : entryProgressText(cfCurrent) }}
-          </p>
-          <div class="shelf-cf-actions">
-            <button
-              class="shelf-cf-read"
-              :disabled="busyKey !== ''"
-              @click="continueRead(cfCurrent)"
-            >
-              <Icon name="bookOpen" :size="20" />
-              {{ busyKey ? "加载中…" : entryHasProgress(cfCurrent) ? "继续阅读" : "开始阅读" }}
-            </button>
-            <div class="shelf-menu-wrap">
-              <button
-                class="shelf-round-btn" aria-label="这本书的更多操作"
-                @click="openMenu = openMenu === 'book' ? '' : 'book'"
-              >
-                <Icon name="moreHorizontal" :size="23" />
-              </button>
-              <div v-if="openMenu === 'book'" class="shelf-menu shelf-menu-up">
-                <template v-if="cfCurrent.series">
-                  <button @click="openMenu = ''; openEntry(cfCurrent)">查看各卷</button>
-                  <button class="danger" @click="dissolveCurrent">解散合集</button>
-                </template>
-                <template v-else>
-                  <button @click="openMenu = ''; openEntry(cfCurrent)">查看详情</button>
-                  <button class="danger" @click="removeCurrent">移出书架</button>
-                </template>
-              </div>
-            </div>
-          </div>
-          <p v-if="readError" class="shelf-read-error">{{ readError }}</p>
-          <div class="shelf-cf-dots" aria-hidden="true">
-            <span
-              v-for="i in cfDots" :key="i"
-              :class="{ active: i === cfIndex }"
-            ></span>
-          </div>
+        </div>
+        <div v-else-if="displayEntry" class="shelf-hero">
+          <button class="shelf-hero-cover" :aria-label="displayEntry.title" @click="openEntry(displayEntry)">
+            <CachedImage :src="displayEntry.coverUrl" :alt="displayEntry.title" loading="eager" />
+            <span v-if="!displayEntry.coverUrl" class="shelf-cover-fallback">
+              <Icon name="book" :size="40" />
+            </span>
+            <span v-if="displayEntry.series" class="shelf-series-badge">
+              <Icon name="layers" :size="13" />{{ displayEntry.items.length }} 卷
+            </span>
+            <span class="shelf-cf-shine" aria-hidden="true"></span>
+          </button>
         </div>
 
-        <!-- 全部藏书：上滑/点展开露出列表，页面滚动浏览 -->
-        <div class="shelf-cf-all">
+      <div v-if="displayEntry" class="shelf-cf-info">
+        <h2 :key="`t-${cfIndex}`" class="shelf-cf-info-in">{{ displayEntry.title }}</h2>
+        <p :key="`p-${cfIndex}`" class="shelf-cf-info-in shelf-cf-info-in-delay">
+          {{ entrySub(displayEntry) }} ·
+          {{ entryProgressPercent(displayEntry) !== undefined
+            ? `已读 ${entryProgressPercent(displayEntry)}%`
+            : entryProgressText(displayEntry) }}
+        </p>
+        <div class="shelf-cf-actions">
           <button
-            class="shelf-cf-all-head"
-            :aria-expanded="cfListOpen"
-            @click="cfListOpen = !cfListOpen"
-            @touchstart.passive="onCfListTouchStart"
-            @touchend.passive="onCfListTouchEnd"
+            class="shelf-cf-read"
+            :disabled="busyKey !== ''"
+            @click="continueRead(displayEntry)"
           >
-            <Icon name="bookOpen" :size="21" />
-            <span>全部藏书</span>
-            <span class="shelf-cf-all-count">{{ filteredEntries.length }}</span>
-            <Icon :name="cfListOpen ? 'chevronDown' : 'chevronUp'" :size="20" />
+            <Icon name="bookOpen" :size="20" />
+            {{ busyKey ? "加载中…" : entryHasProgress(displayEntry) ? "继续阅读" : "开始阅读" }}
           </button>
-          <div class="shelf-cf-all-body" :class="{ open: cfListOpen }">
-            <div class="shelf-cf-all-inner">
-              <div class="shelf-list">
-                <button
-                  v-for="(item, i) in filteredEntries"
-                  :key="item.key"
-                  class="shelf-list-row"
-                  :class="{ current: i === cfIndex }"
-                  @click="openEntry(item)"
-                >
-                  <span class="shelf-list-cover">
-                    <CachedImage :src="item.coverUrl" :alt="item.title" />
-                    <span v-if="!item.coverUrl" class="shelf-cover-fallback">
-                      <Icon name="book" :size="22" />
-                    </span>
-                  </span>
-                  <span class="shelf-list-main">
-                    <span class="shelf-list-title">{{ item.title }}</span>
-                    <small>
-                      {{ entrySub(item) }} ·
-                      {{ entryProgressPercent(item) !== undefined
-                        ? `已读 ${entryProgressPercent(item)}%`
-                        : entryProgressText(item) }}
-                    </small>
-                    <span
-                      v-if="settings.shelfShowProgress && entryProgressPercent(item) !== undefined"
-                      class="shelf-progress-bar"
-                    >
-                      <span :style="{ width: `${entryProgressPercent(item)}%` }"></span>
-                    </span>
-                  </span>
-                  <span v-if="i === cfIndex" class="shelf-list-current">正在看</span>
-                  <Icon v-else name="chevronRight" :size="18" />
-                </button>
-              </div>
+          <div class="shelf-menu-wrap">
+            <button
+              class="shelf-round-btn" aria-label="这本书的更多操作"
+              @click="openMenu = openMenu === 'book' ? '' : 'book'"
+            >
+              <Icon name="moreHorizontal" :size="23" />
+            </button>
+            <div v-if="openMenu === 'book'" class="shelf-menu shelf-menu-up">
+              <template v-if="displayEntry.series">
+                <button @click="openMenu = ''; openEntry(displayEntry)">查看各卷</button>
+                <button class="danger" @click="dissolveCurrent">解散合集</button>
+              </template>
+              <template v-else>
+                <button @click="openMenu = ''; openEntry(displayEntry)">查看详情</button>
+                <button class="danger" @click="removeCurrent">移出书架</button>
+              </template>
             </div>
           </div>
+        </div>
+        <p v-if="readError" class="shelf-read-error">{{ readError }}</p>
+        <div v-if="settings.shelfLayout === 'coverflow'" class="shelf-cf-dots" aria-hidden="true">
+          <span
+            v-for="i in cfDots" :key="i"
+            :class="{ active: i === cfIndex }"
+          ></span>
         </div>
       </div>
 
+      <!-- 全部藏书：上滑/点展开露出列表，页面滚动浏览 -->
+      <div class="shelf-cf-all">
+        <button
+          class="shelf-cf-all-head"
+          :aria-expanded="cfListOpen"
+          @click="cfListOpen = !cfListOpen"
+          @touchstart.passive="onCfListTouchStart"
+          @touchend.passive="onCfListTouchEnd"
+        >
+          <Icon name="bookOpen" :size="21" />
+          <span>全部藏书</span>
+          <span class="shelf-cf-all-count">{{ filteredEntries.length }}</span>
+          <Icon :name="cfListOpen ? 'chevronDown' : 'chevronUp'" :size="20" />
+        </button>
+        <div class="shelf-cf-all-body" :class="{ open: cfListOpen }">
+          <div class="shelf-cf-all-inner">
+      <!-- 网格 -->
+      <div
+        v-if="settings.shelfLayout === 'grid'"
+        class="manga-grid"
+        :style="settings.shelfColumns ? { gridTemplateColumns: `repeat(${settings.shelfColumns}, 1fr)` } : undefined"
+      >
+        <MangaCard
+          v-for="entry in filteredEntries"
+          :key="entry.key"
+          :title="entry.title"
+          :cover-url="entry.coverUrl"
+          :sub="entrySub(entry)"
+          :badge="settings.shelfShowProgress || entry.series ? entryBadge(entry) : undefined"
+          @open="openEntry(entry)"
+        />
+      </div>
+
+            <div v-else-if="settings.shelfLayout === 'coverflow'" class="shelf-list">
+              <button
+                v-for="(item, i) in filteredEntries"
+                :key="item.key"
+                class="shelf-list-row"
+                :class="{ current: i === cfIndex }"
+                @click="openEntry(item)"
+              >
+                <span class="shelf-list-cover">
+                  <CachedImage :src="item.coverUrl" :alt="item.title" />
+                  <span v-if="!item.coverUrl" class="shelf-cover-fallback">
+                    <Icon name="book" :size="22" />
+                  </span>
+                </span>
+                <span class="shelf-list-main">
+                  <span class="shelf-list-title">{{ item.title }}</span>
+                  <small>
+                    {{ entrySub(item) }} ·
+                    {{ entryProgressPercent(item) !== undefined
+                      ? `已读 ${entryProgressPercent(item)}%`
+                      : entryProgressText(item) }}
+                  </small>
+                  <span
+                    v-if="settings.shelfShowProgress && entryProgressPercent(item) !== undefined"
+                    class="shelf-progress-bar"
+                  >
+                    <span :style="{ width: `${entryProgressPercent(item)}%` }"></span>
+                  </span>
+                </span>
+                <span v-if="i === cfIndex" class="shelf-list-current">正在看</span>
+                <Icon v-else name="chevronRight" :size="18" />
+              </button>
+            </div>
       <!-- 双排流动 + 书目列表 -->
-      <div v-else class="shelf-flow-wrap">
+      <div v-else-if="settings.shelfLayout === 'flow'" class="shelf-flow-wrap">
         <div
           class="shelf-flow"
           :class="{ paused: flowPaused }"
@@ -883,8 +898,12 @@ onDeactivated(() => {
           </button>
         </div>
       </div>
+          </div>
+        </div>
+      </div>
+      </template>
     </template>
-  
+
     <!-- 系列展开：各卷列表，可排序/移出/解散 -->
     <div
       v-if="expandedSeries"

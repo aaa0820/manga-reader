@@ -11,8 +11,6 @@ import {
   setCategoryHidden,
   settings,
   setAccent,
-  setWallpaperImage,
-  wallpaperImage,
   setHomeSource,
   setTheme,
   store,
@@ -579,44 +577,7 @@ async function copyRepoUrl() {
   }
 }
 
-/* ---------- 壁纸 / 液态玻璃 ---------- */
-const WALLPAPERS = [
-  { id: "none", name: "无" },
-  { id: "aurora", name: "极光" },
-  { id: "sunset", name: "晚霞" },
-  { id: "ocean", name: "深海" },
-  { id: "forest", name: "森野" },
-  { id: "custom", name: "自定义" },
-] as const;
-const wallpaperInput = ref<HTMLInputElement | null>(null);
-async function onWallpaperFile(ev: Event) {
-  const input = ev.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file) return;
-  try {
-    // 压到长边 1600 的 JPEG 再存，避免原图撑爆 localStorage
-    const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(bitmap.width * scale);
-    canvas.height = Math.round(bitmap.height * scale);
-    canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    setWallpaperImage(canvas.toDataURL("image/jpeg", 0.82));
-    updateSettings({ wallpaper: "custom" });
-    showToast("自定义壁纸已设置（只存本机，不进备份）");
-  } catch {
-    showToast("这张图片读不了，换一张试试");
-  }
-}
-function pickWallpaper(id: (typeof WALLPAPERS)[number]["id"]) {
-  if (id === "custom" && !wallpaperImage.value) {
-    wallpaperInput.value?.click();
-    return;
-  }
-  updateSettings({ wallpaper: id });
-}
+/* ---------- 液态玻璃 ---------- */
 function resetGlass() {
   updateSettings({
     glassBlur: 18, glassOpacity: 36, glassSaturation: 160,
@@ -1111,38 +1072,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
         </section>
 
-        <div class="set-group-title">背景壁纸</div>
-        <section class="set-card">
-          <div class="wallpaper-grid">
-            <button
-              v-for="w in WALLPAPERS" :key="w.id"
-              class="wallpaper-item" :class="{ active: settings.wallpaper === w.id }"
-              @click="pickWallpaper(w.id)"
-            >
-              <span class="wallpaper-thumb" :class="`wallpaper-${w.id}`"
-                :style="w.id === 'custom' && wallpaperImage ? { backgroundImage: `url(${wallpaperImage})` } : {}"></span>
-              <span>{{ w.name }}</span>
-            </button>
-          </div>
-          <input ref="wallpaperInput" type="file" accept="image/*" hidden @change="onWallpaperFile" />
-          <div v-if="settings.wallpaper === 'custom'" class="set-row">
-            <span class="set-main"><span class="set-title">自定义图片</span>
-              <small>只存本机、不进备份，换设备需重新选</small></span>
-            <button class="btn-tonal" @click="wallpaperInput?.click()">换一张</button>
-            <button class="btn-tonal" @click="setWallpaperImage(''); updateSettings({ wallpaper: 'none' })">移除</button>
-          </div>
-          <div v-if="settings.wallpaper !== 'none'" class="set-row set-row-col">
-            <div class="set-row-head">
-              <span class="set-main"><span class="set-title">壁纸压暗</span>
-                <small>压暗背景保证文字可读</small></span>
-              <span class="set-value">{{ settings.wallpaperDim }}%</span>
-            </div>
-            <input class="glass-slider" type="range" min="0" max="70" step="1"
-              :value="settings.wallpaperDim" aria-label="壁纸压暗"
-              @input="updateSettings({ wallpaperDim: Number(($event.target as HTMLInputElement).value) })" />
-          </div>
-        </section>
-
         <div class="set-group-title">液态玻璃</div>
         <section class="set-card">
           <div class="set-row set-row-col">
@@ -1158,7 +1087,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           <div class="set-row set-row-col">
             <div class="set-row-head">
               <span class="set-main"><span class="set-title">玻璃透明度</span>
-                <small>数值越小越透，壁纸/封面透出越多</small></span>
+                <small>数值越小越透，封面/内容透出越多</small></span>
               <span class="set-value">{{ settings.glassOpacity }}%</span>
             </div>
             <input class="glass-slider" type="range" min="8" max="92" step="1"
@@ -2040,7 +1969,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           <div class="set-row">
             <span class="set-icon set-icon-solid"><Icon name="book" :size="18" /></span>
             <span class="set-main">
-              <span class="set-title">漫读（暂定）</span>
+              <span class="set-title">漫读</span>
               <small>开源跨平台漫画阅读器</small>
             </span>
             <span class="set-value">v{{ APP_VERSION }}{{ APP_BUILD_NUMBER ? ` · Build #${APP_BUILD_NUMBER}` : "" }}{{ APP_COMMIT ? ` · ${APP_COMMIT}` : "" }}</span>
