@@ -1,4 +1,5 @@
-import { isTauri, tauriInvoke } from "./platform";
+import { isTauri, saveBinaryFile, tauriInvoke } from "./platform";
+import { needsImageModify, pageImageBlob } from "./imageModify";
 import type { DownloadedChapter } from "./downloads";
 
 /**
@@ -124,30 +125,40 @@ async function exportInBrowser(rec: DownloadedChapter): Promise<string> {
   ];
   const width = String(rec.pages.length).length;
   for (const [i, page] of rec.pages.entries()) {
-    const res = await fetch(page.url);
-    if (!res.ok) throw new Error(`第 ${i + 1} 页下载失败（HTTP ${res.status}）`);
-    const blob = await res.blob();
+    // 解扰页打包改写后的图（pageImageBlob 内含改写）
+    const blob = needsImageModify(page) || isTauri
+      ? await pageImageBlob(page)
+      : await (async () => {
+          const res = await fetch(page.url);
+          if (!res.ok) throw new Error(`第 ${i + 1} 页下载失败（HTTP ${res.status}）`);
+          return res.blob();
+        })();
     files.push({
       name: `${String(i + 1).padStart(Math.max(4, width), "0")}.${extOf(page.url, blob.type)}`,
       data: new Uint8Array(await blob.arrayBuffer()),
     });
   }
   const name = cbzFileName(rec);
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(buildStoredZip(files));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  return name;
+  return saveBinaryFile(name, buildStoredZip(files));
 }
 
 /** 导出一话为 CBZ，返回落盘路径（浏览器预览为文件名）。 */
 export async function exportChapterCbz(rec: DownloadedChapter): Promise<string> {
   if (!rec.pages.length) throw new Error("这一话没有已下载的页面");
   if (!isTauri) return exportInBrowser(rec);
+  // 只有 modifyImage 脚本、没有条带数的页 Rust 改不了，
+  // 前端逐页改写后打包落盘；条带数页走 Rust 同算法重排
+  const scriptOnly = rec.pages.some(
+    (p) => needsImageModify(p) && !(p.descrambleNum && p.descrambleNum > 1),
+  );
+  if (scriptOnly) return exportInBrowser(rec);
   return tauriInvoke<string>("export_cbz", {
     filename: cbzFileName(rec),
     comicInfo: comicInfoXml(rec),
-    pages: rec.pages.map((p) => ({ url: p.url, headers: p.headers ?? {} })),
+    pages: rec.pages.map((p) => ({
+      url: p.url,
+      headers: p.headers ?? {},
+      descrambleNum: p.descrambleNum && p.descrambleNum > 1 ? p.descrambleNum : null,
+    })),
   });
 }

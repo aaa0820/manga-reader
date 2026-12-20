@@ -4075,7 +4075,7 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 .reader-fade-enter-active, .reader-fade-leave-active { transition: opacity 0.18s ease; }
 .reader-fade-enter-from, .reader-fade-leave-to { opacity: 0; }
 
-/* ---------- 分享 / 阅读预设 / 夜间遮罩 ---------- */
+/* ---------- 分享 / 夜间遮罩 ---------- */
 /* 夜间遮罩：固定盖住页面内容（z 40 在工具栏 50/弹层 60 之下），不挡点按 */
 .reader-night-shade {
   position: fixed; inset: 0; z-index: 40;
@@ -4084,12 +4084,6 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 }
 /* 底栏图标行加到 6 个后收窄单钮，窄屏不溢出 */
 .reader-icon-btn { width: 48px; }
-/* 阅读预设 chips：名称 + 小字说明 */
-.rs-preset {
-  display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px;
-  text-align: left;
-}
-.rs-preset small { font-size: 11px; font-weight: 500; opacity: 0.72; }
 /* 滤镜页说明小字 + 四字滑杆标签 */
 .rs-note { font-size: 12px; color: var(--muted); line-height: 1.5; padding: 0 2px 4px; }
 .reader-settings-panel .rs-note { color: var(--muted); }
@@ -4699,8 +4693,6 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
   background: var(--primary); border-color: var(--primary); color: var(--on-primary);
   box-shadow: 0 4px 12px rgba(var(--primary-rgb), 0.28);
 }
-.reader-settings .rs-preset { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 7px 13px; border-radius: 16px; }
-.reader-settings .rs-preset small { font-size: 11px; }
 .reader-settings .rs-checks { margin-top: 2px; display: flex; flex-direction: column; }
 .reader-settings .rs-check {
   display: flex; align-items: center; gap: 10px; width: 100%;
@@ -4784,3 +4776,75 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
   font-size: 13.5px; font-weight: 500; color: var(--text); text-align: left;
 }
 .src-select-menu button.active { background: var(--primary-container); color: var(--primary); font-weight: 700; }
+
+/* ---------- 设置去小字（2026-12-20）：只留标题+控件，行高收紧 ---------- */
+.settings-page .page-head-lg { padding-bottom: 2px; }
+.settings-page .set-menu-group-title,
+.settings-page .set-group-title { margin: 10px 6px 5px; }
+.settings-page .set-menu-row { min-height: 46px; padding: 5px 8px; }
+.settings-page .set-row,
+.reader-settings .set-row { min-height: 44px; padding: 5px 0; }
+.settings-page .set-row-col { gap: 7px; padding: 7px 0; }
+.settings-page .set-main,
+.reader-settings .set-main { justify-content: center; }
+.settings-page .set-cat-row { padding: 6px 0; }
+.settings-page .set-card,
+.settings-page .set-menu-card { padding: 2px 12px 4px; }
+.settings-page .set-card + .set-card,
+.settings-page .set-menu-card + .set-card,
+.settings-page .set-card + .set-menu-card,
+.settings-page .set-menu-card + .set-menu-card { margin-top: 8px; }
+.settings-page .dav-actions { padding: 8px 0 4px; }
+.reader-settings .rs-label { padding: 10px 0 6px; }
+.reader-settings .rs-check,
+.reader-settings .rs-slider-row { min-height: 44px; padding: 5px 0; }
+.reader-settings .rs-book-scope { min-height: 44px; }
+.manager-setting-row { min-height: 44px; padding: 5px 0; }
+
+/* ---------- 设置字体加大（2026-12-20）：字号+一档、字重提高、未选中加深 ---------- */
+.settings-page .set-menu-title,
+.settings-page .set-title,
+.reader-settings .set-title,
+.reader-settings .rs-label,
+.reader-settings .rs-check,
+.reader-settings .rs-slider-label,
+.reader-settings .rs-book-scope-title,
+.manager-setting-label { font-size: 15.5px; font-weight: 650; color: var(--text); }
+.settings-page .set-group-title,
+.settings-page .set-menu-group-title,
+.reader-settings .set-pref-group-title { font-size: 13.5px; font-weight: 700; color: var(--text-2); }
+.settings-page .set-value { font-size: 13.5px; font-weight: 600; color: var(--text-2); }
+.settings-page .set-inline-input,
+.manager-setting-control,
+.src-select-btn { font-size: 14.5px; font-weight: 600; color: var(--text); }
+.settings-page .btn-primary,
+.settings-page .btn-tonal,
+.manager-settings .btn-tonal,
+.reader-settings .rs-reset,
+.reader-settings .rs-compare { font-size: 14px; font-weight: 700; }
+.settings-page .quick-style-name { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+/* 未选中选项：字大一档 + 由 muted 加深到 text-2，选中态不变 */
+.settings-page .segmented button,
+.reader-settings .segmented button,
+.settings-page .set-row .segmented button,
+.settings-page .set-row-stack .segmented button,
+.reader-settings .set-row-stack .segmented button {
+  font-size: 13.5px; font-weight: 650; color: var(--text-2);
+}
+.settings-page .segmented button.active,
+.reader-settings .segmented button.active { color: var(--on-primary); font-weight: 700; }
+.reader-settings .rs-chip {
+  font-size: 14px; font-weight: 650; color: var(--text-2);
+  min-height: 36px; padding: 6px 15px;
+}
+.reader-settings .rs-chip.active { color: var(--on-primary); font-weight: 700; }
+.reader-settings .rs-slider-value { font-size: 13.5px; }
+.reader-settings .rs-note,
+.settings-page .set-note { font-size: 12.5px; font-weight: 550; color: var(--text-2); }
+.src-select-menu button { font-size: 14.5px; font-weight: 600; }
+@media (max-width: 360px) {
+  .settings-page .set-title,
+  .reader-settings .set-title { font-size: 14.5px; }
+  .settings-page .set-row-stack .segmented button,
+  .reader-settings .set-row-stack .segmented button { font-size: 12.5px; padding: 5px 8px; }
+}

@@ -347,13 +347,18 @@ export async function saveImageFile(
   url: string,
   headers: Record<string, unknown>,
   filename: string,
+  descrambleNum?: number,
 ): Promise<string> {
   if (isTauri && isLocalUrl(url)) {
     return invoke<string>("local_save_image", { rel: localRel(url), filename });
   }
   if (isTauri) {
     const h = withImageUa(url, await normalizeHeaders(headers));
-    return invoke<string>("save_image_file", { url, headers: h, filename });
+    // 条带解扰在 Rust 侧同算法重排后落盘，保存的不是乱序原图
+    return invoke<string>("save_image_file", {
+      url, headers: h, filename,
+      descrambleNum: descrambleNum && descrambleNum > 1 ? Math.floor(descrambleNum) : null,
+    });
   }
   const res = await fetch(url);
   if (!res.ok) throw new Error(`下载图片失败（HTTP ${res.status}）`);
@@ -415,5 +420,73 @@ export async function shareImageFile(
     }
   }
   await saveImageFile(url, headers, filename);
+  return "saved";
+}
+
+/* ---------- 前端改写后图片的落盘/分享 ----------
+ * 只有 modifyImage 脚本、没有 descrambleNum 的源，Rust 不会改写，
+ * 前端 canvas 改写成 Blob 后经这里落盘/分享；CBZ 前端打包同理。 */
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < buf.length; i += CHUNK) {
+    bin += String.fromCharCode(...buf.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
+}
+
+/** 把前端生成的二进制文件（改写图/CBZ）写到下载目录，返回落盘路径。 */
+export async function saveBinaryFile(filename: string, blob: Blob): Promise<string> {
+  if (isTauri) {
+    return invoke<string>("save_binary_file", {
+      filename,
+      dataBase64: await blobToBase64(blob),
+    });
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  return filename;
+}
+
+function blobFileName(filename: string, blob: Blob): string {
+  if (filename.includes(".")) return filename;
+  const ext = (blob.type.split("/")[1] || "jpg").replace("jpeg", "jpg");
+  return `${filename}.${ext}`;
+}
+
+/** 保存前端改写后的图片 Blob（脚本型 modifyImage 源用）。 */
+export async function saveImageBlob(blob: Blob, filename: string): Promise<string> {
+  return saveBinaryFile(blobFileName(filename, blob), blob);
+}
+
+/** 分享前端改写后的图片 Blob；不支持文件分享时退到保存本地。 */
+export async function shareImageBlob(
+  blob: Blob,
+  filename: string,
+  text: string,
+): Promise<ShareImageResult> {
+  const nav = navigator as Navigator & {
+    share?: (data: { title?: string; text?: string; files?: File[] }) => Promise<void>;
+    canShare?: (data: { files?: File[] }) => boolean;
+  };
+  if (nav.share) {
+    try {
+      const file = new File([blob], blobFileName(filename, blob), {
+        type: blob.type || "image/jpeg",
+      });
+      if (!nav.canShare || nav.canShare({ files: [file] })) {
+        await nav.share({ title: filename, text, files: [file] });
+        return "shared";
+      }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return "cancelled";
+    }
+  }
+  await saveImageBlob(blob, filename);
   return "saved";
 }

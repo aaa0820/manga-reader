@@ -20,7 +20,8 @@
  * 像素读取走 platform.imageDataUrl（Rust 读缓存转 data URL），
  * asset 协议无 CORS 头、直接画 <img> 会污染 canvas，这是唯一可读通道。
  */
-import { imageDataUrl } from "./platform";
+import { pageImageDataUrl } from "./imageModify";
+import type { PageImage } from "./types";
 
 export type EnhanceLevel = "light" | "strong";
 
@@ -107,15 +108,13 @@ const toneCache = new Map<string, Promise<boolean | null>>();
 const TONE_CACHE_MAX = 300;
 
 /** 检测一页是否浅色底；失败返回 null（调用方不反色）。按原图 URL 缓存。 */
-export function detectLightPage(
-  url: string,
-  headers: Record<string, unknown> = {},
-): Promise<boolean | null> {
+export function detectLightPage(page: PageImage): Promise<boolean | null> {
+  const url = page.url;
   const hit = toneCache.get(url);
   if (hit) return hit;
   const task = (async (): Promise<boolean | null> => {
     try {
-      const img = await loadImage(await imageDataUrl(url, headers));
+      const img = await loadImage(await pageImageDataUrl(page));
       const w = Math.min(96, img.naturalWidth || 96);
       const h = Math.max(
         1,
@@ -216,12 +215,12 @@ export function denoiseSharpen(
  * 高清页缩到它再锐化——源头用原图，不吃降采样变体的二次损失。
  */
 export function enhancePageImage(
-  url: string,
-  headers: Record<string, unknown> = {},
+  page: PageImage,
   level: EnhanceLevel,
   targetWidth: number,
 ): Promise<string | null> {
-  const key = `${level}|${targetWidth}|${url}`;
+  const url = page.url;
+  const key = `${level}|${targetWidth}|${url}|${page.descrambleNum ?? 0}|${page.modifyImage?.length ?? 0}`;
   const hit = enhanceCache.get(key);
   if (hit) {
     // LRU：命中挪到队尾
@@ -232,7 +231,7 @@ export function enhancePageImage(
   const task = (async (): Promise<string | null> => {
     try {
       if (/\.gif($|\?)/i.test(url)) return null; // 动图 canvas 会冻成首帧
-      const dataUrl = await imageDataUrl(url, headers);
+      const dataUrl = await pageImageDataUrl(page);
       if (dataUrl.startsWith("data:image/gif")) return null;
       const img = await loadImage(dataUrl);
       const ow = img.naturalWidth;

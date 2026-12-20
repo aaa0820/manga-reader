@@ -55,6 +55,19 @@ export interface PageImage {
    * 自定义头，只能直连，个别源可能因此裂图。
    */
   headers?: Record<string, string>;
+  /**
+   * 源声明的图片改写（Venera onImageLoad 的 modifyImage 脚本）：
+   * 脚本里定义 modifyImage(image) 返回改写后的图，宿主提供
+   * Image shim（width/height、Image.empty、fillImageRangeAt）执行。
+   * 典型用途是禁漫类站点的条带乱序解扰；封面不带此字段。
+   */
+  modifyImage?: string;
+  /**
+   * 条带解扰条数（源额外声明的直排参数）：>1 时宿主把图片按
+   * 此条数横切后逆序拼接（余数并入最后一条），与 modifyImage
+   * 脚本等价但不用执行脚本，保存/CBZ 导出走 Rust 同算法。
+   */
+  descrambleNum?: number;
 }
 
 /** 首页发现页的一个分区（如热门 / 最近更新 / 分类 / 排行榜） */

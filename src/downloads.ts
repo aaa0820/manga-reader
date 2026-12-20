@@ -11,6 +11,7 @@
  */
 import { reactive } from "vue";
 import { isTauri, resolveImageUrl } from "./platform";
+import { needsImageModify, resolvePageImageUrl } from "./imageModify";
 import { getSource } from "./sources";
 import { settings } from "./store";
 import type { Chapter, PageImage } from "./types";
@@ -347,6 +348,13 @@ async function runTask(task: DownloadTask) {
       const resolved = await resolveImageUrl(page.url, page.headers);
       if (isTauri && resolved === page.url && !page.url.startsWith("data:")) {
         throw new Error(`第 ${i + 1} 页图片下载失败（源站拦截或网络问题）`);
+      }
+      // 解扰页：原图已落磁盘缓存，记录里带条带数/脚本，
+      // 离线阅读时前端从缓存原图改写；下载时先实跑一遍改写
+      // 验证能解扰（失败让整话下载报错，不存一话乱序图），
+      // 结果进会话缓存，打开阅读直接命中
+      if (needsImageModify(page)) {
+        await resolvePageImageUrl(page);
       }
       task.donePages = i + 1;
     }
