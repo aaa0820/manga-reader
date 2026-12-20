@@ -1,6 +1,6 @@
 # 漫读
 
-**v1.0.0 正式版** · 开源跨平台漫画阅读器，安卓和电脑（Windows / macOS / Linux）都能用。
+**v1.0.0 正式版** · 开源安卓漫画阅读器（arm64）。
 
 > **定位**：软件本身不带任何漫画内容，也不内置漫画源。漫画源是 JS 插件，
 > 也不内置源库地址：首次打开插件仓库为空，用户粘贴自己的源配置库
@@ -10,16 +10,15 @@
 ## 下载（最新版，固定直链免登录）
 
 - 安卓（arm64）：https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-arm64.apk
-- Windows：https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-windows-setup.exe
 
 每次推送 main 成功构建后自动更新到 Release「latest」，链接永远指向最新版。
 安卓覆盖安装即可（别卸载，书架/源数据保留）。
 
 ## 技术栈
 
-- **Tauri 2**：一套代码出安卓 + 桌面，体积小
+- **Tauri 2**：安卓壳，体积小
 - **Rust 核心**（`src-tauri/`）：网络代抓（带自定义请求头，解决图片防盗链）、图片磁盘缓存；后续承接 SQLite、下载队列、源插件沙箱
-- **Vue 3 + TypeScript**（`src/`）：书架 / 发现 / 详情 / 阅读器界面，响应式布局适配手机与桌面
+- **Vue 3 + TypeScript**（`src/`）：书架 / 发现 / 详情 / 阅读器界面，适配手机
 
 ## 如何运行
 
@@ -34,12 +33,6 @@ npm run dev          # http://localhost:1420
 
 # 构建前端
 npm run build
-
-# 跑桌面版（需要 Rust 工具链）
-npm run tauri dev
-
-# 打包桌面版
-npm run tauri build
 
 # 安卓（首次需初始化，生成 src-tauri/gen/android）
 npm run tauri android init
@@ -78,7 +71,7 @@ npm run tauri android build
 - [x] 阅读统计：前台阅读时长/看过页数/读完话数、连续天数、近 7 天柱状、按时长排行（设置入口，随备份同步；从功能上线后开始累计）
 - [x] WebDAV 同步：整份备份（书架/历史/设置/源）同步到自有 WebDAV 服务器，手动同步 + 打开自动拉取，冲突以时间新者为准并提示；同步密码只存本机、不进备份
 - [x] 运行时加载外部 JS 源；Venera 源格式兼容层（explore/分类/排行榜/源设置）
-- [x] GitHub Actions 云端构建（安卓 arm64 release 小包 + Windows）并滚动发布固定直链 Release；安卓正式签名走仓库 Secrets 注入的固定密钥（密钥不进仓库）
+- [x] GitHub Actions 云端构建（仅安卓 arm64 release 小包）并滚动发布固定直链 Release；安卓正式签名走仓库 Secrets 注入的固定密钥（密钥不进仓库）
 - [x] 源管理页（添加/删除/更新源、源设置、置顶）、插件仓库页；搜索聚合多源未做
 - [x] 阅读器增强：双页模式、图片预加载、滤镜/方向/点按区域等设置、目录弹层
 - [x] 跨话瀑布流（条漫预加载下一话无缝接续）与每本独立阅读设置（模式/方向/背景/滤镜按书记，可清除）
@@ -87,7 +80,7 @@ npm run tauri android build
 - [x] 下载导出 CBZ：已下载整话打包（含 ComicInfo.xml）到下载目录，可再导入本地漫画
 - [x] 画质增强（原图高质量插值+保边降噪+反锐化，轻度/强力两档；非 AI 模型超分）与智能暗色（逐页检测底色，白底页自动反色、黑底/彩页不动）
 - [x] AI 翻译：自备 OpenAI 兼容视觉模型接口（地址/Key/模型，Key 只存本机不进备份），阅读器整页/框选翻译、译文按气泡位置覆盖、按页缓存随备份同步
-- [x] 应用内更新检查（GitHub Release/Actions 构建比新旧、自动查只提示）、启动密码/隐私锁（哈希只存本机、切后台自动锁）、液态玻璃参数（模糊/透明度/饱和/高光/圆角）、桌面快捷键全套（? 查看）、中英双语核心文案
+- [x] 应用内更新检查（GitHub Release/Actions 构建比新旧、自动查只提示）、启动密码/隐私锁（哈希只存本机、切后台自动锁）、液态玻璃参数（模糊/透明度/饱和/高光/圆角）、键盘快捷键（? 查看）、中英双语核心文案
 - [ ] 书架/进度迁移 SQLite（当前 localStorage）
 
 ## 开源协议
