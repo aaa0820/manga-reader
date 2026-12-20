@@ -4312,71 +4312,7 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 .reader-ai-error .link-btn { color: #fff; font-weight: 700; }
 .reader-ai-selected { color: #fff; font-size: 13.5px; }
 
-/* ---------- 背景壁纸 / 液态玻璃 / 隐私锁 / 快捷键 ---------- */
-.app-wallpaper {
-  position: fixed; inset: 0; z-index: -1;
-  background-size: cover; background-position: center;
-}
-.app-wallpaper-dim { position: absolute; inset: 0; background: #000; }
-.wallpaper-aurora { background-image:
-  radial-gradient(60% 50% at 15% 10%, rgba(64, 224, 208, 0.55), transparent 70%),
-  radial-gradient(55% 45% at 85% 20%, rgba(122, 79, 224, 0.5), transparent 70%),
-  radial-gradient(70% 60% at 50% 95%, rgba(47, 123, 255, 0.45), transparent 70%),
-  linear-gradient(160deg, #dfe9f7, #eef3fb 55%, #e6e0f5); }
-.wallpaper-sunset { background-image:
-  radial-gradient(55% 45% at 80% 12%, rgba(255, 183, 94, 0.65), transparent 70%),
-  radial-gradient(60% 50% at 12% 85%, rgba(242, 96, 76, 0.45), transparent 70%),
-  linear-gradient(165deg, #fdeeda, #fbe3d8 55%, #f3d9e2); }
-.wallpaper-ocean { background-image:
-  radial-gradient(60% 50% at 18% 8%, rgba(56, 189, 248, 0.5), transparent 70%),
-  radial-gradient(65% 55% at 88% 92%, rgba(13, 84, 160, 0.45), transparent 70%),
-  linear-gradient(165deg, #dceef8, #e8f2f8 55%, #d5e6f2); }
-.wallpaper-forest { background-image:
-  radial-gradient(55% 45% at 15% 12%, rgba(92, 201, 174, 0.5), transparent 70%),
-  radial-gradient(60% 50% at 88% 88%, rgba(38, 120, 80, 0.4), transparent 70%),
-  linear-gradient(165deg, #e2f0e4, #edf4ec 55%, #ddeadd); }
-.wallpaper-custom { background-color: var(--bg); }
-.wallpaper-none { background: var(--surface-2); }
-:root[data-theme="dark"] .wallpaper-aurora { background-image:
-  radial-gradient(60% 50% at 15% 10%, rgba(20, 160, 150, 0.4), transparent 70%),
-  radial-gradient(55% 45% at 85% 20%, rgba(110, 70, 220, 0.42), transparent 70%),
-  linear-gradient(160deg, #0c1220, #101624 55%, #141126); }
-:root[data-theme="dark"] .wallpaper-sunset { background-image:
-  radial-gradient(55% 45% at 80% 12%, rgba(230, 130, 50, 0.4), transparent 70%),
-  radial-gradient(60% 50% at 12% 85%, rgba(190, 60, 60, 0.35), transparent 70%),
-  linear-gradient(165deg, #1d130e, #221419 55%, #1a1016); }
-:root[data-theme="dark"] .wallpaper-ocean { background-image:
-  radial-gradient(60% 50% at 18% 8%, rgba(20, 120, 190, 0.42), transparent 70%),
-  radial-gradient(65% 55% at 88% 92%, rgba(8, 60, 130, 0.45), transparent 70%),
-  linear-gradient(165deg, #0a141f, #0d1826 55%, #0a1220); }
-:root[data-theme="dark"] .wallpaper-forest { background-image:
-  radial-gradient(55% 45% at 15% 12%, rgba(40, 150, 110, 0.38), transparent 70%),
-  radial-gradient(60% 50% at 88% 88%, rgba(20, 90, 55, 0.4), transparent 70%),
-  linear-gradient(165deg, #0c1710, #101d14 55%, #0b150e); }
-/* 有壁纸时页面底透明、卡片变玻璃（--surface 已由 applyTheme 改半透明） */
-:root[data-wallpaper]:not([data-wallpaper="none"]) .app-shell,
-:root[data-wallpaper]:not([data-wallpaper="none"]) .page { background: transparent; }
-:root[data-wallpaper]:not([data-wallpaper="none"]) .set-card,
-:root[data-wallpaper]:not([data-wallpaper="none"]) .set-menu-card {
-  backdrop-filter: var(--glass-blur);
-  -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--nav-glass-border);
-  box-shadow: var(--card-shadow), inset 0 1px 0 var(--nav-glass-highlight);
-}
-.wallpaper-grid {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 14px;
-}
-.wallpaper-item {
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  font-size: 12.5px; color: var(--text-2);
-}
-.wallpaper-thumb {
-  width: 100%; aspect-ratio: 4 / 3; border-radius: 14px;
-  background-size: cover; background-position: center;
-  border: 2px solid transparent; box-shadow: var(--shadow-sm);
-}
-.wallpaper-item.active { color: var(--primary); font-weight: 700; }
-.wallpaper-item.active .wallpaper-thumb { border-color: var(--primary); }
+/* ---------- 液态玻璃 / 隐私锁 / 快捷键 ---------- */
 .glass-slider { width: 100%; accent-color: var(--primary); margin: 6px 0 2px; }
 .lock-pw-input { margin-top: 8px; }
 .segmented-wrap { flex-wrap: wrap; }
@@ -4515,3 +4451,41 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
   border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); touch-action: none; user-select: none; -webkit-user-select: none; }
 .rs-compare:disabled { opacity: 0.45; }
 .rs-compare:active:not(:disabled) { background: color-mix(in srgb, var(--primary) 30%, transparent); }
+
+/* 书架照参考图：顶部标题+三圆钮、大封面继续阅读、全部藏书展开 */
+.shelf-hero { display: flex; justify-content: center; padding: 18px 0 4px; }
+.shelf-hero-cover {
+  position: relative; width: min(62vw, 292px); aspect-ratio: 3 / 4.1;
+  padding: 0; overflow: hidden; display: block;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 6px 14px 14px 6px;
+  box-shadow: -14px 22px 44px rgba(20, 25, 45, 0.28), 18px 30px 60px rgba(20, 25, 45, 0.22);
+  animation: shelf-cf-float 5.2s ease-in-out infinite alternate;
+}
+.shelf-hero-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.shelf-hero-cover::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 13px; z-index: 2;
+  background: linear-gradient(90deg, rgba(0,0,0,0.34), rgba(255,255,255,0.34) 38%, rgba(0,0,0,0.16) 72%, rgba(255,255,255,0.1));
+  pointer-events: none;
+}
+.shelf-hero-cover::after {
+  content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 5px; z-index: 2;
+  background: linear-gradient(90deg, rgba(255,255,255,0), rgba(255,255,255,0.55));
+  pointer-events: none;
+}
+.shelf-anim-paused .shelf-hero-cover { animation-play-state: paused; }
+.shelf-menu button.shelf-menu-check {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.shelf-menu-check svg { color: var(--primary); flex-shrink: 0; }
+.shelf-cat-row { margin-top: 10px; }
+.shelf-cf-all .manga-grid, .shelf-cf-all .shelf-flow-wrap { padding-bottom: 16px; }
+/* 导入本地弹层照参考图：底部大卡片两行 */
+.local-import-menu {
+  width: min(560px, calc(100vw - 32px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  padding: 14px 18px; border-radius: 26px; gap: 2px;
+}
+.local-import-menu button { padding: 16px 8px; font-size: 17px; gap: 16px; border-radius: 16px; }
+.local-import-menu button + button { border-top: 1px solid var(--divider); border-radius: 0 0 16px 16px; }
+.local-import-menu small { font-size: 13.5px; margin-top: 3px; line-height: 1.45; }

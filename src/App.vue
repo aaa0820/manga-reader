@@ -16,7 +16,7 @@ import ReaderView from "./views/ReaderView.vue";
 import Icon from "./components/Icon.vue";
 import { consumeBackByOverlay } from "./back";
 import { isAndroid, isTauri } from "./platform";
-import { settings, setTheme, wallpaperImage } from "./store";
+import { settings, setTheme } from "./store";
 import { t } from "./i18n";
 import LockScreen from "./components/LockScreen.vue";
 import { installAutoLock, lockNow, lockState } from "./appLock";
@@ -300,15 +300,6 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-const effectiveWallpaper = computed(() =>
-  settings.wallpaper === "custom" && !wallpaperImage.value ? "none" : settings.wallpaper,
-);
-const wallpaperStyle = computed(() => {
-  if (settings.wallpaper === "custom" && wallpaperImage.value) {
-    return { backgroundImage: `url(${wallpaperImage.value})` };
-  }
-  return {};
-});
 onMounted(async () => {
   // WebDAV 打开自动拉取（开启时）：后台跑，不阻塞界面与返回键注册；
   // 只有拉到新备份或有冲突需要手动处理时才弹提示
@@ -457,16 +448,6 @@ function openReaderFromHistory(
 </script>
 
 <template>
-  <div
-    v-if="effectiveWallpaper !== 'none'"
-    class="app-wallpaper"
-    :class="`wallpaper-${effectiveWallpaper}`"
-    :style="wallpaperStyle"
-    aria-hidden="true"
-  >
-    <div class="app-wallpaper-dim" :style="{ opacity: settings.wallpaperDim / 100 }"></div>
-  </div>
-
   <LockScreen v-if="lockState.locked" />
 
   <ReaderView

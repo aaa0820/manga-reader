@@ -176,7 +176,7 @@ export async function httpGetJson<T>(
 const inflight = new Map<string, Promise<string>>();
 
 const APP_UA =
-  "MangaReader/0.1.0 (open-source manga reader; +https://github.com/aaa0820/manga-reader)";
+  "MangaReader/1.0.0 (open-source manga reader; +https://github.com/aaa0820/manga-reader)";
 
 /**
  * MangaDex 图片域名（uploads 封面、at-home 章节图）会把浏览器样式

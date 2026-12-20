@@ -333,13 +333,9 @@ export interface AppSettings {
   imageEnhance: "off" | "light" | "strong";
   /** 智能暗色：检测底色，白底页自动反色、黑底/彩页不动 */
   smartDark: boolean;
-  /* 界面语言 / 壁纸 / 液态玻璃 / 应用更新 */
+  /* 界面语言 / 液态玻璃 / 应用更新 */
   /** 界面语言：核心文案中英切换 */
   language: "zh" | "en";
-  /** 背景壁纸：无 / 内置渐变 / 自定义图片（图片只存本机，不进备份） */
-  wallpaper: "none" | "aurora" | "sunset" | "ocean" | "forest" | "custom";
-  /** 壁纸压暗 %（0-70，保证文字可读） */
-  wallpaperDim: number;
   /** 液态玻璃：毛玻璃模糊半径 px */
   glassBlur: number;
   /** 液态玻璃：玻璃底不透明度 %（越低越透） */
@@ -386,14 +382,13 @@ export function sanitizeSettings(raw: Partial<AppSettings>): Partial<AppSettings
     nsfwSafeMode: ["off", "blur", "hide"],
     imageEnhance: ["off", "light", "strong"],
     language: ["zh", "en"],
-    wallpaper: ["none", "aurora", "sunset", "ocean", "forest", "custom"],
   };
   const nums: Record<string, [number, number]> = {
     shelfColumns: [0, 8], readerImageWidth: [30, 100], pageGap: [0, 64],
     preloadPages: [0, 20], autoScrollSpeed: [5, 500],
     downloadConcurrency: [1, 3],
     readerBrightness: [30, 200], readerContrast: [30, 200], nightShade: [0, 80],
-    wallpaperDim: [0, 70], glassBlur: [0, 40], glassOpacity: [8, 92],
+    glassBlur: [0, 40], glassOpacity: [8, 92],
     glassSaturation: [80, 240], glassHighlight: [0, 100], cornerRadius: [8, 36],
   };
   const bools = [
@@ -488,8 +483,6 @@ export const settings = reactive<AppSettings>({
   imageEnhance: "off",
   smartDark: false,
   language: "zh",
-  wallpaper: "none",
-  wallpaperDim: 18,
   glassBlur: 18,
   glassOpacity: 36,
   glassSaturation: 160,
@@ -513,7 +506,7 @@ if (typeof window !== "undefined") {
 }
 
 const APPEARANCE_FIELDS = [
-  "language", "wallpaper", "wallpaperDim", "glassBlur", "glassOpacity",
+  "language", "glassBlur", "glassOpacity",
   "glassSaturation", "glassHighlight", "cornerRadius",
 ] as const;
 export function updateSettings(patch: Partial<AppSettings>) {
@@ -570,26 +563,10 @@ export const ACCENTS: AccentDef[] = [
   },
 ];
 
-/* 自定义壁纸图片：data URL 只存本机独立键，不进备份
- * （备份带大图会膨胀；换设备需重新选图，预设壁纸会随设置同步）。 */
-const WALLPAPER_KEY = "manga-reader:wallpaper-image";
-export const wallpaperImage = ref<string>((() => {
-  try { return localStorage.getItem(WALLPAPER_KEY) ?? ""; } catch { return ""; }
-})());
-export function setWallpaperImage(dataUrl: string) {
-  wallpaperImage.value = dataUrl;
-  try {
-    if (dataUrl) localStorage.setItem(WALLPAPER_KEY, dataUrl);
-    else localStorage.removeItem(WALLPAPER_KEY);
-  } catch { /* 图片太大存不下时本次会话仍生效 */ }
-}
-
 export function applyTheme() {
   const root = document.documentElement;
   root.dataset.theme = settings.theme;
   root.lang = settings.language === "en" ? "en" : "zh-CN";
-  root.dataset.wallpaper =
-    settings.wallpaper === "custom" && !wallpaperImage.value ? "none" : settings.wallpaper;
   // 液态玻璃参数 → CSS 变量（底栏/快捷面板/顶胶囊/弹层共用）
   const dark = settings.theme === "dark";
   const op = settings.glassOpacity / 100;
@@ -608,14 +585,6 @@ export function applyTheme() {
   root.style.setProperty("--radius", `${settings.cornerRadius}px`);
   root.style.setProperty("--radius-s", `${Math.max(6, settings.cornerRadius - 4)}px`);
   root.style.setProperty("--radius-l", `${settings.cornerRadius + 4}px`);
-  // 有壁纸时卡片底改半透明玻璃（配合 CSS backdrop-filter），无壁纸恢复实色
-  if (root.dataset.wallpaper !== "none") {
-    const cardOp = Math.min(0.94, Math.max(0.62, op + 0.34));
-    root.style.setProperty("--surface",
-      dark ? `rgba(22, 26, 34, ${cardOp})` : `rgba(255, 255, 255, ${cardOp})`);
-  } else {
-    root.style.removeProperty("--surface");
-  }
   const accent = ACCENTS.find((a) => a.id === settings.accent) ?? ACCENTS[0];
   const c = settings.theme === "dark" ? accent.dark : accent.light;
   root.style.setProperty("--primary", c.primary);
