@@ -4596,3 +4596,191 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 }
 .settings-page .set-menu-group-title,
 .settings-page .set-group-title { color: var(--text-2); }
+
+/* ---------- 设置彻底统一（2026-12-20）：一套规范走遍所有二级页 ----------
+   行高50 / 图标36方圆 / 标题14 / 副11.5 / 输入40高14圆角 / 主按钮矮胶囊38 /
+   卡片间距10 / 分段与开关同高 / 阅读设置同款行（复选=开关、选项=胶囊分段） */
+.settings-page .set-card,
+.settings-page .set-menu-card { padding: 4px 12px 8px; }
+.settings-page .set-card + .set-card,
+.settings-page .set-menu-card + .set-card,
+.settings-page .set-card + .set-menu-card,
+.settings-page .set-menu-card + .set-menu-card { margin-top: 10px; }
+.settings-page .set-group-title,
+.settings-page .set-menu-group-title { margin: 14px 6px 6px; font-size: 12.5px; }
+.settings-page .set-details { margin-top: 10px; }
+.settings-page .set-note { font-size: 11.5px; line-height: 1.45; padding: 7px 2px 2px; }
+.settings-page .set-note-standalone { padding: 8px 6px 0; margin: 0; }
+.settings-page .set-row,
+.reader-settings .set-row { min-height: 50px; padding: 7px 0; gap: 10px; }
+.settings-page .set-row-col { gap: 8px; padding: 9px 0; }
+.settings-page .set-row-head,
+.reader-settings .set-row-head { display: flex; align-items: center; gap: 10px; width: 100%; }
+.settings-page .set-icon,
+.reader-settings .set-icon {
+  width: 36px; height: 36px; border-radius: 12px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--primary-container); color: var(--primary);
+}
+.settings-page .set-title,
+.reader-settings .set-title { font-size: 14px; line-height: 1.25; font-weight: 600; }
+.settings-page .set-main small,
+.reader-settings .set-main small { font-size: 11.5px; line-height: 1.3; }
+.settings-page .set-value { font-size: 12.5px; }
+
+/* 输入框：同高同圆角，左对齐图标列 */
+.settings-page .set-inline-input {
+  height: 40px; min-height: 40px; padding: 0 12px;
+  border-radius: 14px; font-size: 13.5px; box-sizing: border-box;
+}
+.settings-page .set-row-col > .set-inline-input,
+.settings-page .set-row-col > .dav-password-row,
+.settings-page .set-row-col > .segmented { margin-left: 46px; width: calc(100% - 46px); }
+.settings-page .dav-password-row { display: flex; gap: 8px; align-items: center; }
+.settings-page .dav-password-row .set-inline-input { flex: 1; min-width: 0; width: auto; margin-left: 0; }
+
+/* 按钮：矮胶囊，不再巨大 */
+.settings-page .btn-primary,
+.settings-page .btn-tonal {
+  min-height: 38px; height: 38px; padding: 0 18px; margin-top: 0;
+  font-size: 13px; font-weight: 600; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.settings-page .dav-actions { display: flex; gap: 8px; padding: 10px 0 4px; }
+.settings-page .dav-actions .btn-primary,
+.settings-page .dav-actions .btn-tonal { flex: 1; height: 40px; min-height: 40px; }
+.settings-page .dav-actions .dav-sync-btn { flex: 1.3; }
+.settings-page .dav-small-btn { height: 40px; min-height: 40px; padding: 0 14px; flex-shrink: 0; }
+.settings-page .set-confirm-actions .btn-primary,
+.settings-page .set-confirm-actions .btn-tonal { height: 40px; min-height: 40px; }
+
+/* 风格色圆：收小，与图标列协调 */
+.settings-page .settings-styles { gap: 12px; padding: 8px 2px 4px 46px; }
+.settings-page .quick-style { gap: 5px; }
+.settings-page .quick-style-dot { width: 44px; height: 44px; }
+.settings-page .quick-style-name { font-size: 11.5px; }
+
+/* 分段/开关统一 */
+.settings-page .segmented,
+.reader-settings .segmented { padding: 2px; border-radius: 999px; }
+.settings-page .segmented button,
+.reader-settings .segmented button {
+  min-height: 30px; padding: 4px 12px; font-size: 12.5px; border-radius: 999px;
+}
+.settings-page .switch,
+.reader-settings .switch,
+.manager-settings .switch { width: 46px; height: 28px; flex-shrink: 0; }
+.settings-page .switch .switch-thumb,
+.reader-settings .switch .switch-thumb,
+.manager-settings .switch .switch-thumb { width: 22px; height: 22px; top: 3px; left: 3px; }
+.settings-page .switch.on .switch-thumb,
+.reader-settings .switch.on .switch-thumb,
+.manager-settings .switch.on .switch-thumb { transform: translateX(18px); }
+
+/* 阅读设置：与设置页同款。分组标题=组标题，选项=胶囊分段，复选=开关行，滑杆=50行 */
+.reader-settings .set-pref-group-title {
+  font-size: 12.5px; font-weight: 700; color: var(--text-2);
+  padding: 12px 2px 2px; margin: 0;
+}
+.reader-settings .rs-label {
+  display: flex; align-items: baseline; gap: 8px;
+  font-size: 14px; font-weight: 600; line-height: 1.25;
+  margin: 0; padding: 12px 0 8px; min-height: 0;
+}
+.reader-settings .rs-label-note { font-size: 11.5px; font-weight: 500; margin-left: 0; }
+.reader-settings .rs-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 4px; }
+.reader-settings .rs-chip {
+  min-height: 32px; padding: 5px 13px; border-radius: 999px;
+  border: 1px solid var(--divider);
+  background: color-mix(in srgb, var(--surface-2) 78%, transparent);
+  font-size: 12.5px; font-weight: 600; color: var(--muted);
+}
+.reader-settings .rs-chip.active {
+  background: var(--primary); border-color: var(--primary); color: var(--on-primary);
+  box-shadow: 0 4px 12px rgba(var(--primary-rgb), 0.28);
+}
+.reader-settings .rs-preset { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 7px 13px; border-radius: 16px; }
+.reader-settings .rs-preset small { font-size: 11px; }
+.reader-settings .rs-checks { margin-top: 2px; display: flex; flex-direction: column; }
+.reader-settings .rs-check {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  min-height: 50px; padding: 7px 0; text-align: left;
+  font-size: 14px; font-weight: 600; color: inherit;
+  border-top: 1px solid var(--divider);
+}
+.reader-settings .rs-check:first-child { border-top: none; }
+.reader-settings .rs-check .rs-label-note { margin-left: auto; text-align: right; }
+/* 复选框画成开关：轨道46x28 + 圆钮，顺序移到行尾 */
+.reader-settings .rs-box {
+  order: 9; margin-left: auto; position: relative; flex-shrink: 0;
+  width: 46px; height: 28px; border-radius: 999px; border: none;
+  background: var(--surface-2); transition: background 0.18s ease;
+}
+.reader-settings .rs-check:has(.rs-label-note) .rs-box { margin-left: 10px; }
+.reader-settings .rs-box::after {
+  content: ""; position: absolute; top: 3px; left: 3px;
+  width: 22px; height: 22px; border-radius: 50%;
+  background: #fff; box-shadow: var(--card-shadow); transition: transform 0.18s ease;
+}
+.reader-settings .rs-box svg { display: none; }
+.reader-settings .rs-box.on { background: var(--primary); }
+.reader-settings .rs-box.on::after { transform: translateX(18px); }
+.reader-settings .rs-slider-row {
+  display: flex; align-items: center; gap: 10px;
+  min-height: 50px; padding: 7px 0; border-top: 1px solid var(--divider);
+}
+.reader-settings .rs-slider-label,
+.reader-settings .rs-slider-label.wide { width: 64px; font-size: 14px; font-weight: 600; flex-shrink: 0; }
+.reader-settings .rs-slider { flex: 1; min-width: 0; height: 28px; accent-color: var(--primary); }
+.reader-settings .rs-slider-value { width: 44px; font-size: 12.5px; font-weight: 700; color: var(--primary); text-align: right; }
+.reader-settings .rs-note { font-size: 11.5px; line-height: 1.45; padding: 4px 2px 6px; color: var(--muted); }
+.reader-settings .rs-reset,
+.reader-settings .rs-compare {
+  min-height: 38px; height: 38px; padding: 0 18px; margin: 10px 0 4px;
+  border-radius: 999px; font-size: 13px; font-weight: 600;
+}
+.reader-settings .rs-book-scope { min-height: 50px; border-radius: 16px; padding: 8px 12px; }
+.reader-settings .rs-book-scope-title { font-size: 14px; }
+.reader-settings .rs-book-scope-main small { font-size: 11.5px; }
+
+/* 源设置：同款行 + 自定义下拉（原生 select 安卓点不开） */
+.manager-settings { padding: 4px 12px 8px; border-radius: 24px; }
+.manager-setting-row {
+  display: flex; align-items: center; gap: 10px;
+  min-height: 50px; padding: 7px 0;
+}
+.manager-setting-label { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
+.manager-setting-control {
+  height: 40px; min-height: 40px; padding: 0 12px; border-radius: 14px;
+  font-size: 13.5px; max-width: 58%;
+}
+.manager-settings .btn-tonal {
+  min-height: 38px; height: 38px; padding: 0 16px; margin-top: 0;
+  font-size: 13px; border-radius: 999px;
+}
+.src-select-wrap { position: relative; flex: 0 1 auto; max-width: 62%; }
+.src-select-btn {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  height: 40px; padding: 0 12px; border-radius: 14px;
+  border: 1px solid var(--divider);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  color: var(--text); font-size: 13.5px; font-weight: 600;
+}
+.src-select-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src-select-btn svg { flex-shrink: 0; color: var(--muted); }
+.src-select-menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+  display: flex; flex-direction: column; min-width: 180px; max-width: 78vw;
+  max-height: 264px; overflow-y: auto; padding: 6px;
+  border-radius: 18px; border: 1px solid var(--nav-glass-border);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  box-shadow: 0 16px 40px rgba(15, 25, 50, 0.18);
+}
+.src-select-menu button {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 42px; padding: 8px 12px; border-radius: 12px;
+  font-size: 13.5px; font-weight: 500; color: var(--text); text-align: left;
+}
+.src-select-menu button.active { background: var(--primary-container); color: var(--primary); font-weight: 700; }
