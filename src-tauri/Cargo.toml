@@ -31,3 +31,9 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["bzip2", "ppmd", "deflate"] }
 # 追更新话系统通知（官方插件，安卓/桌面通知栏）
 tauri-plugin-notification = "2"
+
+# release 小包：去符号 + LTO（构建慢一点，包小很多）
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
