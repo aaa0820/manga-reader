@@ -13,7 +13,6 @@ import {
 import { getLastSourceUrl, setLastSourceUrl } from "../sourceRepos";
 import { settings } from "../store";
 import { registerBackHandler } from "../back";
-import SourceMigration from "./SourceMigration.vue";
 
 /**
  * 源管理（参考插件管理页）：标题 + 插件仓库入口 + 添加单个源、
@@ -317,6 +316,5 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
       </p>
     </div>
 
-    <SourceMigration />
   </div>
 </template>
