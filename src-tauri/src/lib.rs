@@ -549,22 +549,78 @@ fn export_backup_file_inner(
 }
 
 
+/// 条带解扰：源声明 descrambleNum 时把图片横切 num 条逆序拼接
+/// （等高条带、余数并入最后一条，与前端 imageModify.ts 及
+/// Venera modifyImage 脚本同公式），重编码 JPEG 返回。
+/// GIF 直通原字节（动图不解扰）；解码失败报错由调用方决定回退。
+fn descramble_image_bytes(bytes: &[u8], num: u32) -> Result<Vec<u8>, String> {
+    if num <= 1 || bytes.starts_with(b"GIF8") {
+        return Ok(bytes.to_vec());
+    }
+    let img = image::load_from_memory(bytes).map_err(|e| format!("解扰解码失败: {e}"))?;
+    let (w, h) = (img.width(), img.height());
+    if h < num {
+        return Ok(bytes.to_vec());
+    }
+    let block = h / num;
+    let remainder = h % num;
+    let mut out = image::RgbaImage::new(w, h);
+    let mut y = 0u32;
+    for i in (0..num).rev() {
+        let start = i * block;
+        let bh = block + if i == num - 1 { remainder } else { 0 };
+        if bh == 0 {
+            continue;
+        }
+        let strip = img.crop_imm(0, start, w, bh).to_rgba8();
+        image::imageops::overlay(&mut out, &strip, 0, y as i64);
+        y += bh;
+    }
+    // JPEG 无 alpha：透明区按白底合成，避免变黑
+    let rgb = image::DynamicImage::ImageRgba8(out).to_rgb8();
+    let mut buf = std::io::Cursor::new(Vec::new());
+    rgb.write_to(&mut buf, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("解扰编码失败: {e}"))?;
+    Ok(buf.into_inner())
+}
+
 /// 长按保存当前页：先确保图片已缓存，再复制到下载目录
 /// （写不了回退应用数据目录 saved-images/），返回实际路径。
+/// descramble_num>1 时先条带解扰再落盘，保存的不是乱序原图。
 #[tauri::command]
 async fn save_image_file(
     app: AppHandle,
     url: String,
     headers: serde_json::Value,
     filename: String,
+    descramble_num: Option<u32>,
 ) -> Result<String, String> {
     let cached = cache_image(app.clone(), url, headers, None).await?;
     let cached_path = PathBuf::from(&cached);
-    let ext = cached_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("jpg")
-        .to_string();
+    let descrambled: Option<Vec<u8>> = match descramble_num {
+        Some(num) if num > 1 => {
+            let cached2 = cached.clone();
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    let bytes = std::fs::read(&cached2)
+                        .map_err(|e| format!("读缓存图片失败: {e}"))?;
+                    descramble_image_bytes(&bytes, num)
+                })
+                .await
+                .map_err(|e| format!("解扰失败: {e}"))??,
+            )
+        }
+        _ => None,
+    };
+    let ext = if descrambled.is_some() {
+        "jpg".to_string()
+    } else {
+        cached_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("jpg")
+            .to_string()
+    };
     // 文件名只保留安全字符，防路径穿越；中文书名保留
     let base: String = filename
         .chars()
@@ -602,12 +658,86 @@ async fn save_image_file(
                 .unwrap_or(0);
             path = dir.join(format!("{base}-{ts}.{ext}"));
         }
-        match std::fs::copy(&cached_path, &path) {
-            Ok(_) => return Ok(path.to_string_lossy().into_owned()),
+        let write_result = match &descrambled {
+            Some(bytes) => std::fs::write(&path, bytes),
+            None => std::fs::copy(&cached_path, &path).map(|_| ()),
+        };
+        match write_result {
+            Ok(()) => return Ok(path.to_string_lossy().into_owned()),
             Err(e) => last_err = format!("保存失败 {}: {e}", path.display()),
         }
     }
     Err(last_err)
+}
+
+/// 前端生成的二进制文件落盘（modifyImage 脚本改写图、前端打包的
+/// CBZ）：base64 传进来，写下载目录（回退应用数据目录 exports/），
+/// 同名加时间戳不覆盖，返回实际路径。
+#[tauri::command]
+async fn save_binary_file(
+    app: AppHandle,
+    filename: String,
+    data_base64: String,
+) -> Result<String, String> {
+    let bytes = base64_decode(&data_base64)?;
+    if bytes.len() > 512 * 1024 * 1024 {
+        return Err("文件过大，无法保存".to_string());
+    }
+    let raw_name = filename
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("manga-file");
+    let safe_name: String = raw_name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') || (c as u32) > 0x2e7f {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_name = safe_name.trim().trim_matches('.').to_string();
+    let safe_name = if safe_name.is_empty() {
+        "manga-file".to_string()
+    } else {
+        safe_name
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(d) = app.path().download_dir() {
+        candidates.push(d);
+    }
+    if let Ok(d) = app.path().app_data_dir() {
+        candidates.push(d.join("exports"));
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut last_err = String::from("拿不到可写目录");
+        for dir in candidates {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                last_err = format!("创建目录失败 {}: {e}", dir.display());
+                continue;
+            }
+            let mut path = dir.join(&safe_name);
+            if path.exists() {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let (stem, ext) = match safe_name.rsplit_once('.') {
+                    Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+                    _ => (safe_name.clone(), String::new()),
+                };
+                path = dir.join(format!("{stem}-{ts}{ext}"));
+            }
+            match std::fs::write(&path, &bytes) {
+                Ok(()) => return Ok(path.to_string_lossy().into_owned()),
+                Err(e) => last_err = format!("保存失败 {}: {e}", path.display()),
+            }
+        }
+        Err(last_err)
+    })
+    .await
+    .map_err(|e| format!("保存失败: {e}"))?
 }
 
 /// 标准 base64 编码（不引新 crate，手写 20 行够用）。
@@ -1853,6 +1983,9 @@ struct ExportPage {
     url: String,
     #[serde(default)]
     headers: serde_json::Value,
+    /// 条带解扰条数（源声明）：>1 时打包前重排，CBZ 里不是乱序图
+    #[serde(default)]
+    descramble_num: Option<u32>,
 }
 
 /// 按魔数给打包图片定扩展名（缓存文件名后缀可能不准，以内容为准）。
@@ -1891,12 +2024,12 @@ async fn export_cbz(
         return Err("页数过多，无法导出".to_string());
     }
     // 先逐页拿到缓存原图路径（串行，避免源站限流；已下载的直接命中）
-    let mut cached: Vec<PathBuf> = Vec::with_capacity(pages.len());
+    let mut cached: Vec<(PathBuf, Option<u32>)> = Vec::with_capacity(pages.len());
     for (i, page) in pages.into_iter().enumerate() {
         let path = cache_original_image(&app, &page.url, page.headers)
             .await
             .map_err(|e| format!("第 {} 页取图失败: {e}", i + 1))?;
-        cached.push(PathBuf::from(path));
+        cached.push((PathBuf::from(path), page.descramble_num));
     }
     // 文件名只取最后一段并清洗，防路径穿越；中文书名保留
     let raw_name = filename
@@ -1964,9 +2097,14 @@ async fn export_cbz(
                         .map_err(|e| format!("打包失败: {e}"))?;
                 }
                 let width = cached.len().to_string().len().max(4);
-                for (i, src) in cached.iter().enumerate() {
-                    let bytes = std::fs::read(src)
+                for (i, (src, descramble_num)) in cached.iter().enumerate() {
+                    let raw = std::fs::read(src)
                         .map_err(|e| format!("读第 {} 页失败: {e}", i + 1))?;
+                    let bytes = match descramble_num {
+                        Some(num) if *num > 1 => descramble_image_bytes(&raw, *num)
+                            .map_err(|e| format!("第 {} 页解扰失败: {e}", i + 1))?,
+                        _ => raw,
+                    };
                     let name = format!(
                         "{:0width$}.{}",
                         i + 1,
@@ -2001,7 +2139,7 @@ async fn export_cbz(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, export_backup_file, save_image_file, image_data_url, local_import_begin, local_import_chunk, local_import_cancel, local_import_finish, local_book_manifest, local_delete_book, local_image_path, local_image_data_url, local_save_image, export_cbz])
+        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, export_backup_file, save_image_file, save_binary_file, image_data_url, local_import_begin, local_import_chunk, local_import_cancel, local_import_finish, local_book_manifest, local_delete_book, local_image_path, local_image_data_url, local_save_image, export_cbz])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
