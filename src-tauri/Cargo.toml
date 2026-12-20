@@ -1,6 +1,6 @@
 [package]
 name = "manga-reader"
-version = "1.0.0"
+version = "1.0.1"
 description = "漫读：开源跨平台漫画阅读器"
 authors = ["manga-reader contributors"]
 edition = "2021"
