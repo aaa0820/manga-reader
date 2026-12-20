@@ -12,7 +12,8 @@ import { settings } from "./store";
  * 本地开发为 0：此时只报告最新构建信息，不误报「有新版」。
  * 只提示 + 给直链，不在应用内下载安装（安卓需用户确认安装）。
  */
-export const APP_VERSION = "1.0.0";
+// CI 打包时注入 VITE_APP_VERSION=1.0.<run_number>（与 APK versionName 一致）；本地开发回退到仓库版本
+export const APP_VERSION = String(import.meta.env.VITE_APP_VERSION ?? "1.0.1");
 export const APP_BUILD_ID = Number(import.meta.env.VITE_APP_BUILD_ID ?? 0) || 0;
 export const APP_BUILD_NUMBER = Number(import.meta.env.VITE_APP_BUILD_NUMBER ?? 0) || 0;
 export const APP_COMMIT = String(import.meta.env.VITE_APP_COMMIT ?? "").slice(0, 7);
