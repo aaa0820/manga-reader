@@ -49,13 +49,69 @@ let storedCache: StoredSource[] | null = null;
 let adaptedCache: MangaSource[] | null = null;
 let adaptedSignature = "";
 
+/** 版本比较：a > b 返回正数（按数字段比，非数字段忽略） */
+function compareSourceVersion(a: string, b: string): number {
+  const pa = String(a ?? "").split(/[^\d]+/).filter(Boolean).map(Number);
+  const pb = String(b ?? "").split(/[^\d]+/).filter(Boolean).map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+/**
+ * 同 key 重复条目合并（旧版本安装/备份恢复可能留下多条同 key，
+ * 源管理里会显示成多个同名源）。保留版本最高的一条（同版本取
+ * 最近添加的），其余条目的 settings/data/cookies 并入保留条目
+ * （保留条目已有值优先，缺的从旧条目补），enabled 任一开启则开启，
+ * adult 以保留条目为准、未设置时取任一已设置的。
+ * 书架/进度/历史按 sourceId=venera:<key> 引用，同 key 合并后
+ * 引用自动指向保留条目，不丢数据。返回合并后列表（顺序按各 key
+ * 首次出现位置）。
+ */
+export function dedupeStoredSources(list: StoredSource[]): StoredSource[] {
+  const groups = new Map<string, StoredSource[]>();
+  for (const s of list) {
+    const g = groups.get(s.key);
+    if (g) g.push(s);
+    else groups.set(s.key, [s]);
+  }
+  const out: StoredSource[] = [];
+  for (const group of groups.values()) {
+    if (group.length === 1) { out.push(group[0]); continue; }
+    const sorted = [...group].sort((a, b) =>
+      compareSourceVersion(b.version, a.version) || b.addedAt - a.addedAt);
+    const keep = sorted[0];
+    for (const other of sorted.slice(1)) {
+      for (const [k, v] of Object.entries(other.settings ?? {})) {
+        if (!(k in keep.settings) || keep.settings[k] == null) keep.settings[k] = v;
+      }
+      for (const [k, v] of Object.entries(other.data ?? {})) {
+        if (!(k in keep.data) || keep.data[k] == null) keep.data[k] = v;
+      }
+      for (const [domain, cookies] of Object.entries(other.cookies ?? {})) {
+        const cur = keep.cookies[domain] ?? (keep.cookies[domain] = []);
+        for (const c of cookies) {
+          if (!cur.some((x) => x.name === c.name)) cur.push(c);
+        }
+      }
+      if (other.enabled) keep.enabled = true;
+      if (keep.adult === undefined && other.adult !== undefined) keep.adult = other.adult;
+      if (!keep.description && other.description) keep.description = other.description;
+    }
+    out.push(keep);
+  }
+  return out;
+}
+
 export function loadStoredSources(): StoredSource[] {
   if (storedCache) return storedCache;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     const list = raw ? (JSON.parse(raw) as StoredSource[]) : [];
     // 规范化：手改/旧数据缺字段时补默认值，避免适配层因 undefined 崩掉
-    storedCache = (Array.isArray(list) ? list : [])
+    const normalized = (Array.isArray(list) ? list : [])
       .filter((s) => s && typeof s.key === "string" && typeof s.code === "string")
       .map((s) => ({
         ...s,
@@ -68,6 +124,11 @@ export function loadStoredSources(): StoredSource[] {
         data: s.data && typeof s.data === "object" ? s.data : {},
         cookies: s.cookies && typeof s.cookies === "object" ? s.cookies : {},
       }));
+    storedCache = dedupeStoredSources(normalized);
+    // 清掉过重复条目就落盘，避免每次启动重复合并
+    if (storedCache.length !== normalized.length) {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(storedCache)); } catch { /* 下次再清 */ }
+    }
   } catch {
     storedCache = [];
   }
@@ -83,17 +144,46 @@ function saveStoredSources(list: StoredSource[]) {
   }
 }
 
-function persist(stored: StoredSource) {
+/**
+ * 落盘一条源。
+ * replace=true（安装/更新）：同 key 原地替换并清掉其余重复条目。
+ * replace=false（源实例 saveData/写 cookie）：只把 data/cookies 并入
+ * 当前条目——旧实例捕获的是更新前的 stored 对象，整条替换会把新版
+ * 代码/版本回退成旧版；源已被卸载时直接丢弃，不复活已删的源。
+ */
+function persist(stored: StoredSource, replace = false) {
   const list = loadStoredSources();
   const i = list.findIndex((s) => s.key === stored.key);
-  if (i >= 0) list[i] = stored;
-  else list.push(stored);
+  if (i < 0) {
+    if (!replace) return;
+    list.push(stored);
+  } else if (replace || list[i] === stored) {
+    list[i] = stored;
+    // 清掉同 key 的其余重复条目（设置/数据已在安装时合并进 stored）
+    for (let j = list.length - 1; j > i; j--) {
+      if (list[j].key === stored.key) list.splice(j, 1);
+    }
+  } else {
+    const cur = list[i];
+    cur.data = { ...stored.data, ...cur.data };
+    for (const [domain, cookies] of Object.entries(stored.cookies ?? {})) {
+      const have = cur.cookies[domain] ?? (cur.cookies[domain] = []);
+      for (const c of cookies) {
+        const at = have.findIndex((x) => x.name === c.name);
+        if (at >= 0) have[at] = c;
+        else have.push(c);
+      }
+    }
+    // 旧实例后续 saveData 写进它捕获的对象，同步回当前条目避免丢
+    stored.data = cur.data;
+    stored.cookies = cur.cookies;
+  }
   saveStoredSources(list);
 }
 
 /** 备份恢复：整体替换已存源列表（调用方负责先校验格式）。 */
 export function replaceStoredSources(list: StoredSource[]) {
-  saveStoredSources(list);
+  saveStoredSources(dedupeStoredSources(list));
   instances.clear();
   instanceStored.clear();
   adaptedCache = null;
@@ -596,15 +686,16 @@ export async function addSourceFromUrl(url: string, description?: string): Promi
   if (status < 200 || status >= 300) throw new Error(`下载源失败（HTTP ${status}）：${url}`);
   const stored = parseSourceMeta(body, url);
   if (!stored.description && description?.trim()) stored.description = description.trim();
-  const existing = loadStoredSources().find((s) => s.key === stored.key);
-  if (existing) { // 更新：保留设置/数据/cookie
+  const dupes = loadStoredSources().filter((s) => s.key === stored.key);
+  if (dupes.length) { // 更新：保留设置/数据/cookie（多条重复时先合并）
+    const existing = dedupeStoredSources(dupes)[0];
     stored.settings = existing.settings; stored.data = existing.data;
     stored.cookies = existing.cookies; stored.enabled = existing.enabled;
     // 成人标记以用户手动设置为准，更新源不覆盖（用户取消过就不自动加回）
     if (existing.adult !== undefined) stored.adult = existing.adult;
     if (!stored.description) stored.description = existing.description;
   }
-  persist(stored);
+  persist(stored, true);
   instances.delete(stored.key);
   instanceStored.delete(stored.key);
   adaptedCache = null;
