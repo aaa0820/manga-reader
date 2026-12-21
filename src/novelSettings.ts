@@ -38,7 +38,7 @@ export const NOVEL_BGS = [
 export const NOVEL_DEFAULTS: NovelReaderSettings = {
   fontSize: 19,
   lineHeight: 1.75,
-  paraGap: 0.9,
+  paraGap: 0.5,
   indent: true,
   bg: NOVEL_BGS[0].bg,
   mode: "page",
@@ -76,7 +76,13 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
 
 function load(): NovelReaderSettings {
   try {
-    return sanitizeNovelSettings(JSON.parse(localStorage.getItem(NOVEL_SETTINGS_KEY) ?? "{}"));
+    const raw = JSON.parse(localStorage.getItem(NOVEL_SETTINGS_KEY) ?? "{}");
+    // 旧默认段距 0.9 太疏（参考图 0.5），只迁移一次
+    if (raw && raw.paraGap === 0.9 && !localStorage.getItem(NOVEL_SETTINGS_KEY + ":para05")) {
+      raw.paraGap = 0.5;
+      localStorage.setItem(NOVEL_SETTINGS_KEY + ":para05", "1");
+    }
+    return sanitizeNovelSettings(raw);
   } catch {
     return { ...NOVEL_DEFAULTS };
   }
