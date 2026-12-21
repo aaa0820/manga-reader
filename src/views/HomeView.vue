@@ -45,6 +45,7 @@ watch(
 );
 
 const sectionIdx = ref(0);
+const sectionsExpanded = ref(false);
 const categoryIdx = ref(0);
 watch(sections, (list) => {
   if (sectionIdx.value >= list.length) sectionIdx.value = Math.max(0, list.length - 1);
@@ -291,7 +292,7 @@ onMounted(() => {
       @open="(sid, mid) => emit('open', sid, mid)"
     />
 
-    <div v-if="sections.length" class="chip-row">
+    <div v-if="sections.length" class="chip-row chip-row-sections" :class="{ expanded: sectionsExpanded }">
       <button
         v-for="(sec, i) in sections"
         :key="`${i}-${sec.title}`"
@@ -299,6 +300,8 @@ onMounted(() => {
         :class="{ active: i === sectionIdx }"
         @click="pickSection(i)"
       >{{ sec.title }}</button>
+      <button v-if="sections.length > 8" class="chip chip-lg chip-expand"
+        @click="sectionsExpanded = !sectionsExpanded">{{ sectionsExpanded ? "收起" : `展开 ${sections.length}` }}</button>
     </div>
     <div v-if="section?.categories?.length" class="chip-row chip-row-sub">
       <button

@@ -90,6 +90,30 @@ onBeforeUnmount(() => {
 const displayChapters = computed(() =>
   reversed.value ? [...chapters.value].reverse() : chapters.value,
 );
+/** 章节分组：>60 章每 50 章一组，默认显进度所在组（无进度第一组），不再 241 章全摊 */
+const GROUP_SIZE = 50;
+const chapterGroup = ref(-1);
+const chapterGroups = computed(() => {
+  const list = displayChapters.value;
+  if (list.length <= 60) return [];
+  const groups: { label: string; items: Chapter[] }[] = [];
+  for (let i = 0; i < list.length; i += GROUP_SIZE) {
+    groups.push({ label: `${i + 1}-${Math.min(i + GROUP_SIZE, list.length)}`, items: list.slice(i, i + GROUP_SIZE) });
+  }
+  return groups;
+});
+const activeGroup = computed(() => {
+  const groups = chapterGroups.value;
+  if (!groups.length) return -1;
+  if (chapterGroup.value >= 0 && chapterGroup.value < groups.length) return chapterGroup.value;
+  const pid = progress.value?.chapterId;
+  const gi = pid ? groups.findIndex((g) => g.items.some((c) => c.id === pid)) : -1;
+  return gi >= 0 ? gi : 0;
+});
+const visibleChapters = computed(() =>
+  chapterGroups.value.length ? chapterGroups.value[activeGroup.value].items : displayChapters.value,
+);
+watch(reversed, () => { chapterGroup.value = -1; });
 const isLocal = computed(() => props.sourceId === LOCAL_SOURCE_ID);
 const isNovel = computed(() => {
   try { return getSource(props.sourceId).type === "novel"; } catch { return false; }
@@ -209,7 +233,8 @@ interface DetailCache {
 }
 const detailKey = () => `detail:${props.sourceId}:${props.mangaId}`;
 let savedScrollY = 0;
-function onDetailScroll() { savedScrollY = window.scrollY; }
+const detailScrolled = ref(false);
+function onDetailScroll() { savedScrollY = window.scrollY; detailScrolled.value = window.scrollY > 40; }
 function saveDetailCache() {
   if (!detail.value) return;
   setPageCache(detailKey(), {
@@ -510,7 +535,7 @@ onMounted(() => {
 <template>
   <div
     class="detail-page"
-    :class="{ 'manga-detail-page': !isNovel }"
+    :class="{ 'manga-detail-page': !isNovel, scrolled: detailScrolled }"
     :style="coverRgb ? { '--detail-rgb': coverRgb } : undefined"
     @click="menuOpen = false"
   >
@@ -546,6 +571,13 @@ onMounted(() => {
         </div>
       </div>
 
+      <!-- 漫画：标题大字艺术字叠在封面下部渐隐处（照参考图海报标题），图下不再重复 -->
+      <h1
+        v-if="detail && !isNovel && detail.coverUrl"
+        class="detail-title-art"
+        :class="{ long: detail.title.length > 12, xlong: detail.title.length > 22 }"
+      >{{ detail.title }}</h1>
+
       <div v-if="detail && isNovel" class="novel-detail-head">
         <div class="novel-detail-cover">
           <span class="cover-placeholder"><Icon name="book" :size="36" /></span>
@@ -579,9 +611,9 @@ onMounted(() => {
 
     <template v-else-if="detail">
       <div class="detail-body" :class="{ 'novel-detail-body': isNovel }">
-        <!-- 漫画：标题在全幅封面图下，元信息一行（作者 · 状态 · 源 · 章数 · 更新 · 已读） -->
+        <!-- 漫画：标题已叠在封面上（无封面时才落回图下），图下只留元信息一行 -->
         <div v-if="!isNovel" class="detail-head3">
-          <h1 class="detail-title3">{{ detail.title }}</h1>
+          <h1 v-if="!detail.coverUrl" class="detail-title3">{{ detail.title }}</h1>
           <div class="detail-meta3">
             {{ detail.author ?? "作者未知" }}<template v-if="statusLabel"> · {{ statusLabel }}</template><template v-if="sourceName"> · {{ sourceName }}</template><template v-if="chapters.length"> · 共 {{ chapters.length }} 章</template><template v-if="latestUpdate"> · {{ latestUpdate }}更新</template><template v-if="readPercent"> · 已读 {{ readPercent }}</template>
           </div>
@@ -715,9 +747,13 @@ onMounted(() => {
           </button>
         </div>
 
-        <div v-else class="detail-ch-list" :class="{ 'novel-ch-list': isNovel }">
+        <div v-if="chapterGroups.length" class="detail-ch-groups">
+          <button v-for="(g, gi) in chapterGroups" :key="g.label"
+            :class="{ active: gi === activeGroup }" @click="chapterGroup = gi">{{ g.label }}</button>
+        </div>
+        <div v-if="chapters.length" class="detail-ch-list" :class="{ 'novel-ch-list': isNovel }">
           <button
-            v-for="c in displayChapters"
+            v-for="c in visibleChapters"
             :key="c.id"
             class="detail-ch-item"
             :class="[chapterState(c), { selected: selectMode && selectedIds.has(c.id) }]"
