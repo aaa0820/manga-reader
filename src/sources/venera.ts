@@ -16,7 +16,8 @@
 import { httpGet, httpRequest } from "../platform";
 import { registerImageConfig } from "../imageConfig";
 import { hashBytes, hmacBytes } from "./convert";
-import type { Chapter, ExploreSection, MangaDetail, MangaSource, MangaSummary, PageImage } from "../types";
+import type { Chapter, ChapterText, ExploreSection, MangaDetail, MangaSource, MangaSummary, PageImage, SourceType } from "../types";
+import { adaptLegadoSource, htmlToParagraphs, parseLegadoJson } from "./legado";
 
 export interface StoredSource {
   key: string;
@@ -30,6 +31,10 @@ export interface StoredSource {
   enabled: boolean;
   /** 成人源标记：源声明（isAdult/nsfw 等）或用户在源管理手动标记 */
   adult?: boolean;
+  /** legado = Legado 书源 JSON（code 存 JSON 文本）；缺省 venera JS 源 */
+  kind?: "venera" | "legado";
+  /** novel = 小说源（JS 源声明 type:'novel' 或 Legado 文本源） */
+  type?: SourceType;
   addedAt: number;
   settings: Record<string, unknown>;
   data: Record<string, unknown>;
@@ -616,6 +621,7 @@ function instance(stored: StoredSource): AnyObj {
 /** 读源的设置定义 + 当前值（设置页编辑 UI 用），含 zh_CN 翻译 */
 export function getSourceSettings(stored: StoredSource):
   { def: SourceSettingDef; value: unknown }[] {
+  if (stored.kind === "legado") return [];
   const inst = instance(stored);
   let current: Record<string, SourceSettingDef> = {};
   try { current = snapshotSettingDefs(inst.settings); } catch { /* 用快照 */ }
@@ -659,6 +665,17 @@ export async function runSourceSettingCallback(stored: StoredSource, settingKey:
 
 /** 解析源代码拿元信息（添加源时校验用），不持久化 */
 export function parseSourceMeta(code: string, url: string): StoredSource {
+  const legado = parseLegadoJson(code);
+  if (legado) {
+    return {
+      key: `legado:${legado.bookSourceUrl}`,
+      name: legado.bookSourceName,
+      version: "",
+      description: legado.bookSourceComment || "Legado 书源",
+      url, code, enabled: true, kind: "legado", type: "novel",
+      addedAt: Date.now(), settings: {}, data: {}, cookies: {},
+    };
+  }
   const stored: StoredSource = {
     key: "", name: "", version: "", url, code, enabled: true,
     addedAt: Date.now(), settings: {}, data: {}, cookies: {},
@@ -673,10 +690,29 @@ export function parseSourceMeta(code: string, url: string): StoredSource {
   }
   if (inst.url) stored.url = String(inst.url);
   // 源声明成人内容（不同源写法不一，认常见字段）
+  if (inst.type === "novel" || inst.contentType === "novel") stored.type = "novel";
   if (
     inst.isAdult === true || inst.adult === true || inst.nsfw === true ||
     /^(adult|nsfw|r-?18|18\+)$/i.test(String(inst.contentRating ?? ""))
   ) stored.adult = true;
+  return stored;
+}
+
+/** 直接粘贴源代码/书源 JSON 添加（Legado 书源常以 JSON 文本分享） */
+export function addSourceFromCode(code: string): StoredSource {
+  const stored = parseSourceMeta(code, "");
+  const dupes = loadStoredSources().filter((s) => s.key === stored.key);
+  if (dupes.length) {
+    const existing = dedupeStoredSources(dupes)[0];
+    stored.settings = existing.settings; stored.data = existing.data;
+    stored.cookies = existing.cookies; stored.enabled = existing.enabled;
+    if (existing.adult !== undefined) stored.adult = existing.adult;
+  }
+  persist(stored, true);
+  instances.delete(stored.key);
+  instanceStored.delete(stored.key);
+  adaptedCache = null;
+  adaptedSignature = "";
   return stored;
 }
 
@@ -1101,6 +1137,7 @@ export function adaptSource(stored: StoredSource): MangaSource {
   return {
     id,
     name: stored.name,
+    type: stored.type ?? "comic",
     get adult() { return stored.adult; },
     get explore() {
       // 延迟实例化：仅在首页/源选择器需要时才执行源代码
@@ -1174,6 +1211,22 @@ export function adaptSource(stored: StoredSource): MangaSource {
       const entries = flatten(ch, "");
       return orderChapters(entries).map(([cid, title]): Chapter => ({ id: cid, title }));
     },
+    async chapterText(chapterId, mangaId): Promise<ChapterText> {
+      const inst = instance(stored);
+      const fn = inst.comic?.loadChapter ?? inst.novel?.loadChapter
+        ?? (stored.type === "novel" ? inst.comic?.loadEp : undefined);
+      if (typeof fn !== "function") {
+        throw new Error(`源「${stored.name}」没有实现 comic.loadChapter（小说正文）`);
+      }
+      const r = await fn.call(inst.comic ?? inst.novel, mangaId ?? "", chapterId || null);
+      const paragraphs: string[] = Array.isArray(r?.paragraphs)
+        ? r.paragraphs.map((x: AnyObj) => String(x).trim()).filter(Boolean)
+        : typeof r?.text === "string"
+          ? htmlToParagraphs(r.text)
+          : typeof r === "string" ? htmlToParagraphs(r) : [];
+      if (!paragraphs.length) throw new Error("正文为空，可能是源规则失效或站点改版");
+      return { title: r?.title ? String(r.title) : undefined, paragraphs };
+    },
     async pages(chapterId, mangaId) {
       const inst = instance(stored);
       if (typeof inst.comic?.loadEp !== "function") throw new Error(`源「${stored.name}」没有实现 comic.loadEp`);
@@ -1237,7 +1290,13 @@ export function customSources(): MangaSource[] {
     .join("|");
   if (!adaptedCache || signature !== adaptedSignature) {
     adaptedSignature = signature;
-    adaptedCache = enabled.map(adaptSource);
+    adaptedCache = enabled.map((s) => {
+      if (s.kind === "legado") {
+        const json = parseLegadoJson(s.code);
+        if (json) return adaptLegadoSource(s.key, json);
+      }
+      return adaptSource(s);
+    });
   }
   return adaptedCache;
 }
