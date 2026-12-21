@@ -4,6 +4,10 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 下载仅 WiFi：判当前网络类型（WiFi/移动数据） -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 朗读设置（照 Legado）：唤醒锁 / 来电暂停 / 悬浮窗 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- 朗读：安卓11+ 包可见性，声明要查 TTS 引擎服务，否则引擎列表为空 -->
     <queries>
         <intent>
