@@ -106,6 +106,8 @@ const PATHS: Record<string, string[]> = {
     "M8.6 10.6l6.8-4M8.6 13.4l6.8 4",
   ],
   headphones: ["M4 14v-2a8 8 0 0 1 16 0v2","M4 14a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2H3v-6z","M20 14a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h1v-6z"],
+  edit: ["M12 20h9", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"],
+  dragHandle: ["M4 9h16", "M4 15h16"],
   replace: ["M4 7h13l-3-3","M20 17H7l3 3"],
   autoPlay: ["M5 12a7 7 0 0 1 12-4.9L19 5","M19 2v3h-3","M19 12a7 7 0 0 1-12 4.9L5 19","M5 22v-3h3"],
   sun: [

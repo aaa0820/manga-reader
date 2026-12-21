@@ -374,6 +374,15 @@ function resetFilters() {
           <span class="switch-thumb"></span>
         </button>
       </div>
+      <div class="set-row set-row-stack">
+        <span class="set-icon"><Icon name="swap" :size="18" /></span>
+        <span class="set-main"><span class="set-title">屏幕方向</span></span>
+        <div class="segmented">
+          <button :class="{ active: settings.readerOrientation === 'auto' }" @click="update({ readerOrientation: 'auto' })">跟随系统</button>
+          <button :class="{ active: settings.readerOrientation === 'portrait' }" @click="update({ readerOrientation: 'portrait' })">竖屏</button>
+          <button :class="{ active: settings.readerOrientation === 'landscape' }" @click="update({ readerOrientation: 'landscape' })">横屏</button>
+        </div>
+      </div>
       <div class="set-row">
         <span class="set-icon"><Icon name="download" :size="18" /></span>
         <span class="set-main"><span class="set-title">长按保存图片</span></span>

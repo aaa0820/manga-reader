@@ -2,7 +2,8 @@
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import {
-  bumpSources, isPinnedSource, listSources, togglePinnedSource,
+  bumpSources, listSources, removeFromSourceOrder, setSourceOrder,
+  sortBySourceOrder, sourceOrderIds,
 } from "../sources";
 import {
   addSourceFromCode, addSourceFromUrl, getSourceSettings, loadStoredSources,
@@ -17,8 +18,8 @@ import { registerBackHandler } from "../back";
 
 /**
  * 源管理（参考插件管理页）：标题 + 插件仓库入口 + 添加单个源、
- * 状态筛选胶囊、源卡片（置顶徽标 / 首页源徽标 / 版本 / 简介 / 开关 / ⋮菜单）。
- * 只列用户添加的插件源，可启停、置顶、编辑源设置与删除。
+ * 状态筛选胶囊、源卡片（拖拽柄 / 首页源徽标 / 版本 / 简介 / 开关 / ⋮菜单）。
+ * 只列用户添加的插件源，可拖拽排序、启停、编辑源设置与删除。
  * 源库浏览/安装在独立的插件仓库页（SourceRepoView）。
  */
 const emit = defineEmits<{ goRepo: [] }>();
@@ -29,7 +30,6 @@ interface SourceCard {
   version?: string;
   description?: string;
   enabled: boolean;
-  pinned: boolean;
   stored: StoredSource;
 }
 
@@ -69,13 +69,10 @@ const cards = computed<SourceCard[]>(() => {
   const all: SourceCard[] = storedList.value.map((s) => ({
     id: `venera:${s.key}`, name: s.name,
     version: s.version || undefined, description: s.description || undefined,
-    enabled: s.enabled, pinned: isPinnedSource(`venera:${s.key}`), stored: s,
+    enabled: s.enabled, stored: s,
   }));
-  // 置顶排前，其余保持添加顺序（与 listSources 一致）
-  return all
-    .map((c, i) => ({ c, i }))
-    .sort((a, b) => Number(b.c.pinned) - Number(a.c.pinned) || a.i - b.i)
-    .map((x) => x.c);
+  // 自定义顺序（与 listSources 一致）；新装源不在顺序表里排末尾
+  return sortBySourceOrder(all);
 });
 
 /** 当前首页源 id（与 HomeView 同一规则：选中的且有 explore，否则第一个有 explore 的） */
@@ -133,11 +130,47 @@ function toggleAdult(card: SourceCard) {
   menuId.value = null;
   refresh();
 }
-function togglePin(card: SourceCard) {
-  const pinned = togglePinnedSource(card.id);
-  msg.value = pinned ? `已置顶「${card.name}」` : `已取消置顶「${card.name}」`;
-  menuId.value = null;
+/* 拖拽排序（照替换净化手感）：按住手柄上下拖，松手落位。
+   只在「全部」状态筛选下可拖；漫画/小说各自排，合并回全局顺序时
+   另一体系的源保持原槽位不动。 */
+const dragId = ref("");
+let dragStartY = 0, dragFromIndex = -1, dragStepPx = 110;
+function onDragStart(e: PointerEvent, card: SourceCard) {
+  if (stateFilter.value !== "all") { msg.value = "筛选状态下不能拖拽排序，切到「全部」再拖"; return; }
+  dragId.value = card.id;
+  dragStartY = e.clientY;
+  dragFromIndex = typeCards.value.findIndex((c) => c.id === card.id);
+  const cardEl = (e.currentTarget as HTMLElement).closest(".src-card") as HTMLElement | null;
+  dragStepPx = (cardEl?.offsetHeight ?? 100) + 10;
+  (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+}
+function onDragMove(e: PointerEvent) {
+  if (!dragId.value) return;
+  const step = Math.round((e.clientY - dragStartY) / dragStepPx);
+  const list = typeCards.value.map((c) => c.id);
+  const to = Math.min(list.length - 1, Math.max(0, dragFromIndex + step));
+  const from = list.indexOf(dragId.value);
+  if (to === from) return;
+  const [moved] = list.splice(from, 1);
+  list.splice(to, 0, moved);
+  saveTypeOrder(list);
+}
+function onDragEnd() { dragId.value = ""; }
+/** 把当前体系的新顺序合并回全局顺序表（另一体系槽位不动，新源补末尾） */
+function saveTypeOrder(typeIds: string[]) {
+  const typeOf = new Map(cards.value.map((c) => [c.id, c.stored.type ?? "comic"]));
+  const global = [...sourceOrderIds()];
+  for (const c of cards.value) if (!global.includes(c.id)) global.push(c.id);
+  let i = 0;
+  const merged = global.map((id) => (typeOf.get(id) === typeFilter.value ? typeIds[i++] : id));
+  setSourceOrder(merged);
   refresh();
+}
+function moveToFront(card: SourceCard) {
+  const list = typeCards.value.map((c) => c.id).filter((id) => id !== card.id);
+  saveTypeOrder([card.id, ...list]);
+  msg.value = `已把「${card.name}」移到最前`;
+  menuId.value = null;
 }
 const confirmRemoveId = ref<string | null>(null);
 function remove(card: SourceCard) {
@@ -149,7 +182,7 @@ function remove(card: SourceCard) {
   confirmRemoveId.value = null;
   if (expandedKey.value === card.stored.key) expandedKey.value = null;
   removeStoredSource(card.stored.key);
-  if (isPinnedSource(card.id)) togglePinnedSource(card.id);
+  removeFromSourceOrder(card.id);
   msg.value = `已删除源「${card.name}」`;
   menuId.value = null;
   refresh();
@@ -261,9 +294,12 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
 
     <div class="src-cards">
       <template v-for="card in visibleCards" :key="card.id">
-        <div class="src-card" :class="{ disabled: !card.enabled }">
+        <div class="src-card" :class="{ disabled: !card.enabled, dragging: dragId === card.id }">
           <div class="src-card-head">
-            <span v-if="card.pinned" class="src-badge src-badge-pin">顶置</span>
+            <span class="src-drag" aria-label="拖拽排序"
+              @pointerdown="onDragStart($event, card)" @pointermove="onDragMove" @pointerup="onDragEnd" @pointercancel="onDragEnd">
+              <Icon name="dragHandle" :size="20" />
+            </span>
             <span class="src-card-name">{{ card.name }}</span>
             <span v-if="card.id === homeSourceIds[card.stored.type ?? 'comic']" class="src-badge src-badge-home">首页源</span>
             
@@ -285,8 +321,8 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
                 <button @click="toggleSettings(card)">
                   <Icon name="settings" :size="16" />源设置
                 </button>
-                <button @click="togglePin(card)">
-                  <Icon name="pin" :size="16" />{{ card.pinned ? "取消置顶" : "置顶" }}
+                <button @click="moveToFront(card)">
+                  <Icon name="pin" :size="16" />移到最前
                 </button>
                 <button @click="toggleAdult(card)">
                   <Icon name="shield" :size="16" />{{ card.stored.adult ? "取消成人标记" : "标记为成人源" }}

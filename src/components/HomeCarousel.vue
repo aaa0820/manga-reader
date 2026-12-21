@@ -4,9 +4,11 @@ import type { MangaSummary } from "../types";
 import CachedImage from "./CachedImage.vue";
 
 /**
- * 首页顶部大图轮播：当前分区前几本。
- * 封面全幅铺满贴边，底部渐变淡出到页面背景，标题/作者居中在淡出区下方，
- * 指示点居中。自动轮播约 4 秒，支持手指滑动/鼠标拖动，点按进详情。
+ * 首页顶部大图轮播：当前分区前几本（漫画/小说共用）。
+ * 封面完整显示不裁切：前景 contain 居中（顶部让开胶囊、底部让开标题区），
+ * 同图放大模糊垫底填满全幅保留氛围，底部渐变淡出到页面背景，
+ * 标题/作者居中在淡出区，指示点居中。
+ * 自动轮播约 4 秒，支持手指滑动/鼠标拖动，点按进详情。
  */
 const props = defineProps<{
   items: MangaSummary[];
@@ -197,8 +199,10 @@ function onSlideClick(m: MangaSummary) {
         :aria-label="m.title"
         @click="onSlideClick(m)"
       >
-        <CachedImage :src="m.coverUrl" :alt="m.title" loading="eager" />
+        <!-- 垫底只要模糊氛围，降采样小图省纹理 -->
+        <CachedImage class="carousel-bg" :src="m.coverUrl" loading="eager" :max-width="160" aria-hidden="true" />
         <span class="carousel-fade" aria-hidden="true"></span>
+        <CachedImage class="carousel-cover" :src="m.coverUrl" :alt="m.title" loading="eager" />
       </button>
     </div>
     <button
