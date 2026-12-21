@@ -90,13 +90,46 @@ onBeforeUnmount(() => {
 const displayChapters = computed(() =>
   reversed.value ? [...chapters.value].reverse() : chapters.value,
 );
-/** 章节分组：>60 章每 50 章一组，默认显进度所在组（无进度第一组），不再 241 章全摊 */
+/** 章节分组：>60 章每 50 话一组，默认显进度所在组（无进度第一组），不再 241 章全摊。
+ * 按话号分桶而非条目序号：特典/附录/单行本等无话号条目会占序号，
+ * 按序号切会出现「201-241」组里第一话却是第172话（中间隔了约 28 条特典）。
+ * 无话号条目跟随前一话所在组；话号不单调（如按卷重置）或解析不到时回退序号切。 */
 const GROUP_SIZE = 50;
 const chapterGroup = ref(-1);
+function chapterNumber(c: Chapter): number | null {
+  if (c.number && Number.isFinite(Number(c.number))) return Number(c.number);
+  const m = c.title?.match(/第\s*(\d+(?:\.\d+)?)\s*[话話章回]/);
+  return m ? Number(m[1]) : null;
+}
 const chapterGroups = computed(() => {
   const list = displayChapters.value;
   if (list.length <= 60) return [];
+  const nums = list.map(chapterNumber);
+  const parsed = nums.filter((n): n is number => n != null);
+  // 话号须基本单调（正序递增/倒序递减）才按话号分桶，否则标签会串组
+  const dir = reversed.value ? -1 : 1;
+  let monotonic = parsed.length >= list.length * 0.6;
+  for (let i = 1; monotonic && i < parsed.length; i++) {
+    if ((parsed[i] - parsed[i - 1]) * dir < 0) monotonic = false;
+  }
   const groups: { label: string; items: Chapter[] }[] = [];
+  if (monotonic) {
+    const byBucket = new Map<number, Chapter[]>();
+    let bucket = Math.floor((parsed[0] - 1) / GROUP_SIZE);
+    list.forEach((c, i) => {
+      const n = nums[i];
+      if (n != null) bucket = Math.floor((n - 1) / GROUP_SIZE);
+      if (!byBucket.has(bucket)) byBucket.set(bucket, []);
+      byBucket.get(bucket)!.push(c);
+    });
+    const maxNum = Math.max(...parsed);
+    for (const [b, items] of byBucket) {
+      const lo = b * GROUP_SIZE + 1;
+      const hi = Math.min((b + 1) * GROUP_SIZE, Math.ceil(maxNum));
+      groups.push({ label: `${lo}-${hi}`, items });
+    }
+    return groups;
+  }
   for (let i = 0; i < list.length; i += GROUP_SIZE) {
     groups.push({ label: `${i + 1}-${Math.min(i + GROUP_SIZE, list.length)}`, items: list.slice(i, i + GROUP_SIZE) });
   }
@@ -585,15 +618,15 @@ onMounted(() => {
         </div>
         <div class="novel-detail-info">
           <h1>{{ detail.title }}</h1>
-          <div class="novel-detail-author">{{ detail.author ?? "作者未知" }}</div>
+          <div class="novel-detail-author">{{ detail.author ?? "作者未知" }}<template v-if="readDuration"> · 阅读时长 {{ readDuration }}</template></div>
           <div v-if="latestChapterTitle" class="novel-detail-latest">最新：{{ latestChapterTitle }}</div>
-          <div v-if="readDuration" class="novel-detail-latest">阅读时长：{{ readDuration }}</div>
-          <div class="novel-detail-tags">
-            <span v-if="chapters.length">共 {{ chapters.length }} 章</span>
-            <span v-if="statusLabel">{{ statusLabel }}</span>
-            <button v-for="t in (detail.tags ?? []).slice(0, 6)" :key="t" @click="emit('search', props.sourceId, t)">{{ t }}</button>
-          </div>
         </div>
+      </div>
+      <!-- 标签整行放头部下方（用户拍板），不再挤右侧列 -->
+      <div v-if="detail && isNovel" class="novel-detail-tags novel-detail-tags-row">
+        <span v-if="chapters.length">共 {{ chapters.length }} 章</span>
+        <span v-if="statusLabel">{{ statusLabel }}</span>
+        <button v-for="t in (detail.tags ?? []).slice(0, 6)" :key="t" @click="emit('search', props.sourceId, t)">{{ t }}</button>
       </div>
     </div>
 
@@ -775,7 +808,7 @@ onMounted(() => {
             ></span>
             <span class="detail-ch-main">
               <span class="detail-ch-title">
-                {{ chapterLabel(c) }}
+                <span class="detail-ch-title-text">{{ chapterLabel(c) }}</span>
                 <span v-if="chapterState(c) === 'current'" class="detail-ch-badge">正在读</span>
               </span>
               <span v-if="chapterSub(c)" class="detail-ch-sub2">{{ chapterSub(c) }}</span>

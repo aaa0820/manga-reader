@@ -65,8 +65,6 @@ import {
 } from "../aiTranslate";
 import type { DownloadedChapter } from "../downloads";
 import ReaderSettings from "../components/ReaderSettings.vue";
-import NovelReaderSettings from "../components/NovelReaderSettings.vue";
-import { NOVEL_BGS, novelSettings } from "../novelSettings";
 import { localBooks } from "../local";
 import Icon from "../components/Icon.vue";
 import { registerBackHandler } from "../back";
@@ -109,13 +107,12 @@ const emit = defineEmits<{
   goSources: [];
 }>();
 
-type Sub = "appearanceHome" | "reader" | "novelReader" | "shelfHistory" | "privacy" | "aiTranslate" | "backupStorage" | "about";
+type Sub = "appearanceHome" | "reader" | "shelfHistory" | "privacy" | "aiTranslate" | "backupStorage" | "about";
 const sub = ref<Sub | null>(null);
 
 const TITLES = computed<Record<Sub, { title: string }>>(() => ({
   appearanceHome: { title: t("settings.appearance") },
   reader: { title: "漫画阅读设置" },
-  novelReader: { title: "小说阅读设置" },
   shelfHistory: { title: t("settings.shelfHistory") },
   privacy: { title: t("settings.privacy") },
   aiTranslate: { title: "AI 翻译" },
@@ -193,12 +190,6 @@ const sourceSummary = computed(() => {
     ? `${custom.length} 个 · ${enabled} 启用`
     : "未添加源";
 });
-const novelReaderSummary = computed(
-  () =>
-    `${novelSettings.fontSize}号 · ${NOVEL_BGS.find((b) => b.bg === novelSettings.bg)?.name ?? "米纸"} · ${
-      novelSettings.mode === "scroll" ? "滚动" : "翻页"
-    }`,
-);
 const readerSummary = computed(
   () =>
     `${settings.readerMode === "scroll" ? "上下滚动" : "左右翻页"} · ${
@@ -845,11 +836,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         value: readerSummary.value,
         action: () => openSub("reader"),
       },
-      {
-        icon: "book", color: "#b7791f", title: "小说阅读设置",
-        value: novelReaderSummary.value,
-        action: () => openSub("novelReader"),
-      },
     ],
   },
   {
@@ -1076,12 +1062,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
       </template>
 
-      <!-- 小说阅读设置：独立存储，与漫画阅读设置不共用字段 -->
-      <template v-else-if="sub === 'novelReader'">
-        <section class="set-card">
-          <NovelReaderSettings show-reset />
-        </section>
-      </template>
 
       <!-- 书架与历史 -->
       <template v-else-if="sub === 'shelfHistory'">
