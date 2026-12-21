@@ -88,11 +88,25 @@ export interface ExploreSection {
   }>;
 }
 
+/** 源内容类型：漫画（图片页）/ 小说（文本章）。缺省 comic，旧源不变 */
+export type SourceType = "comic" | "novel";
+
+/** 小说一章正文：段落数组（已净化去广告/空行），title 为章名 */
+export interface ChapterText {
+  title?: string;
+  paragraphs: string[];
+}
+
 /** 漫画源插件接口：四个核心方法 + 可选的首页发现页 */
 export interface MangaSource {
   id: string;
   name: string;
   description: string;
+  /** novel 时阅读走 NovelReaderView，pages 不用；缺省 comic */
+  type?: SourceType;
+  /** 小说源：取一章正文段落。JS 源约定 comic.loadChapter/novel.loadChapter
+   *  返回 {title?, paragraphs[] | text}；Legado 书源走 ruleContent */
+  chapterText?(chapterId: string, mangaId?: string): Promise<ChapterText>;
   /** 成人源（源声明或用户在源管理手动标记）；NSFW 安全模式据此处理 */
   adult?: boolean;
   /** 源站主页链接（阅读器「原网页」用）；没有的源省略 */
@@ -120,6 +134,8 @@ export interface ShelfItem {
   addedAt: number;
   /** 所属书架分类 id 列表（可多选，空/缺失 = 未分类） */
   categoryIds?: string[];
+  /** novel = 小说（书架/历史角标区分），缺省漫画 */
+  kind?: SourceType;
 }
 
 /** 书架分类 */
@@ -145,6 +161,7 @@ export interface ReadingProgress {
   /** 当前话在章节列表中的下标（0 基）与总话数，用于算整体进度 */
   chapterIndex?: number;
   chapterTotal?: number;
-  /** 当前话总页数 */
+  /** 当前话总页数（小说为本章总段数，pageIndex 为段落下标） */
   pageTotal?: number;
+  kind?: SourceType;
 }

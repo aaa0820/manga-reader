@@ -1,0 +1,87 @@
+import { reactive, watch } from "vue";
+
+/**
+ * 小说阅读设置：与漫画阅读设置（store.ts 的 AppSettings / manga-reader:settings）
+ * 完全分开——独立类型、独立存储 key、独立默认值，互不共用字段。
+ * 设置页「小说阅读设置」与小说阅读器内排版弹层共用这一份状态。
+ */
+export interface NovelReaderSettings {
+  /** 字号 px */
+  fontSize: number;
+  /** 行距倍数 */
+  lineHeight: number;
+  /** 段距 em */
+  paraGap: number;
+  /** 首行缩进两字 */
+  indent: boolean;
+  /** 背景色（NOVEL_BGS 之一的 bg 值） */
+  bg: string;
+  /** 阅读模式：滚动 / 翻页（与漫画 readerMode 无关） */
+  mode: "scroll" | "page";
+}
+
+export const NOVEL_SETTINGS_KEY = "manga-reader:novel-reader";
+
+export const NOVEL_BGS = [
+  { name: "米纸", bg: "#f7f1e3", fg: "#33302a" },
+  { name: "纯白", bg: "#ffffff", fg: "#1c1c1e" },
+  { name: "护眼", bg: "#dcead8", fg: "#2c3a2c" },
+  { name: "夜间", bg: "#16181d", fg: "#b8bcc4" },
+] as const;
+
+export const NOVEL_DEFAULTS: NovelReaderSettings = {
+  fontSize: 19,
+  lineHeight: 1.75,
+  paraGap: 0.9,
+  indent: true,
+  bg: NOVEL_BGS[0].bg,
+  mode: "scroll",
+};
+
+function clamp(n: unknown, min: number, max: number, fallback: number): number {
+  const v = typeof n === "number" ? n : Number(n);
+  return Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+}
+
+/** 只保留小说自己的字段并钳制范围；混入的漫画字段一律丢弃 */
+export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
+  const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    fontSize: clamp(src.fontSize, 15, 28, NOVEL_DEFAULTS.fontSize),
+    lineHeight: clamp(src.lineHeight, 1.3, 2.3, NOVEL_DEFAULTS.lineHeight),
+    paraGap: clamp(src.paraGap, 0, 2, NOVEL_DEFAULTS.paraGap),
+    indent: typeof src.indent === "boolean" ? src.indent : NOVEL_DEFAULTS.indent,
+    bg: NOVEL_BGS.some((b) => b.bg === src.bg) ? (src.bg as string) : NOVEL_DEFAULTS.bg,
+    mode: src.mode === "page" ? "page" : "scroll",
+  };
+}
+
+function load(): NovelReaderSettings {
+  try {
+    return sanitizeNovelSettings(JSON.parse(localStorage.getItem(NOVEL_SETTINGS_KEY) ?? "{}"));
+  } catch {
+    return { ...NOVEL_DEFAULTS };
+  }
+}
+
+export const novelSettings = reactive<NovelReaderSettings>(load());
+
+watch(
+  novelSettings,
+  (v) => {
+    try { localStorage.setItem(NOVEL_SETTINGS_KEY, JSON.stringify({ ...v })); } catch { /* 忽略 */ }
+  },
+  { deep: true },
+);
+
+export function updateNovelSettings(patch: Partial<NovelReaderSettings>) {
+  Object.assign(novelSettings, sanitizeNovelSettings({ ...novelSettings, ...patch }));
+}
+
+export function resetNovelSettings() {
+  Object.assign(novelSettings, { ...NOVEL_DEFAULTS });
+}
+
+export function novelTheme() {
+  return NOVEL_BGS.find((b) => b.bg === novelSettings.bg) ?? NOVEL_BGS[0];
+}

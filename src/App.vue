@@ -13,6 +13,7 @@ import SourcesView from "./views/SourcesView.vue";
 import SourceRepoView from "./views/SourceRepoView.vue";
 import DetailView from "./views/DetailView.vue";
 import ReaderView from "./views/ReaderView.vue";
+import NovelReaderView from "./views/NovelReaderView.vue";
 import Icon from "./components/Icon.vue";
 import { consumeBackByOverlay } from "./back";
 import { isAndroid, isTauri } from "./platform";
@@ -21,7 +22,7 @@ import { t } from "./i18n";
 import LockScreen from "./components/LockScreen.vue";
 import { installAutoLock, lockNow, lockState } from "./appLock";
 import { maybeAutoCheckAppUpdate } from "./appUpdate";
-import { listSources } from "./sources";
+import { getSource, listSources } from "./sources";
 import type { SwitchOutcome } from "./switchSource";
 import { maybeAutoPullWebdav } from "./webdav";
 import { maybeAutoCheckShelfUpdates } from "./updates";
@@ -61,6 +62,13 @@ type Route =
     };
 
 const route = ref<Route>({ name: "home" });
+
+/** 小说源走 NovelReaderView（书架/历史续读同样按源类型分流） */
+const isNovelRoute = computed(() => {
+  if (route.value.name !== "reader") return false;
+  try { return getSource(route.value.sourceId).type === "novel"; }
+  catch { return false; }
+});
 
 const tabs = computed<{ name: Tab; label: string; icon: string }[]>(() => [
   { name: "home", label: t("nav.home"), icon: "home" },
@@ -450,8 +458,19 @@ function openReaderFromHistory(
 <template>
   <LockScreen v-if="lockState.locked" />
 
+  <NovelReaderView
+    v-if="route.name === 'reader' && isNovelRoute"
+    :source-id="route.sourceId"
+    :manga-id="route.mangaId"
+    :manga-title="route.mangaTitle"
+    :chapter="route.chapter"
+    :chapters="route.chapters"
+    :cover-url="route.coverUrl"
+    @back="route = { name: 'detail', sourceId: route.sourceId, mangaId: route.mangaId, from: route.from }"
+    @change-chapter="(c) => route.name === 'reader' && (route = { ...route, chapter: c })"
+  />
   <ReaderView
-    v-if="route.name === 'reader'"
+    v-else-if="route.name === 'reader'"
     :source-id="route.sourceId"
     :manga-id="route.mangaId"
     :manga-title="route.mangaTitle"
