@@ -1,6 +1,21 @@
 package io.github.aaa0820.apkinstaller
 
+import android.Manifest
 import android.app.Activity
+import android.graphics.PixelFormat
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.PowerManager
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
+import android.view.Gravity
+import android.view.MotionEvent
+import android.widget.Button
+import android.widget.LinearLayout
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -53,6 +68,20 @@ class TtsSpeakArgs {
     var voice: String? = null
     var rate: Float = 1.0f
     var pitch: Float = 1.0f
+}
+
+@InvokeArg
+class TtsConfigureArgs {
+    var ignoreAudioFocus: Boolean = false
+    var pauseOnCall: Boolean = false
+    var wakeLock: Boolean = false
+    var mediaButtons: Boolean = true
+}
+
+@InvokeArg
+class TtsFloatingArgs {
+    var enabled: Boolean = false
+    var playing: Boolean = false
 }
 
 @InvokeArg
@@ -241,7 +270,7 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
             for (info in services) {
                 val o = JSObject()
                 o.put("name", info.serviceInfo.packageName)
-                o.put("label", info.loadLabel(pm)?.toString() ?: info.serviceInfo.packageName)
+                o.put("label", info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: info.serviceInfo.packageName)
                 arr.put(o)
             }
             val ret = JSObject()
@@ -369,6 +398,7 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
                 // 安卓单次朗读有长度上限，超长截断（前端按段送，正常不会超）
                 val max = TextToSpeech.getMaxSpeechInputLength()
                 val speakText = if (text.length > max) text.substring(0, max) else text
+                onTtsSpeaking()
                 val r = tts?.speak(speakText, TextToSpeech.QUEUE_FLUSH, params, id)
                 if (r == TextToSpeech.ERROR) {
                     invoke.reject("朗读启动失败：引擎可能不支持中文，请换引擎或发音人试试")
@@ -383,6 +413,7 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
     fun ttsStop(invoke: Invoke) {
         // 安卓 TTS 没有真暂停：停止即停在当前段，前端记住段落，续读从该段重读
         try { tts?.stop() } catch (e: Exception) { }
+        onTtsStopped()
         invoke.resolve()
     }
 
@@ -465,5 +496,359 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         } catch (e: Exception) {
             invoke.reject("读取网络类型失败：${e.message ?: e.javaClass.simpleName}")
         }
+    }
+
+    /* ---------- 朗读设置（照 Legado 朗读设置页逐项） ----------
+       忽略音频焦点 / 来电暂停 / 唤醒锁 / 媒体按钮 / 悬浮窗 / 系统TTS设置。
+       控制事件以插件事件 "tts-control" 回传前端（action: play/pause/prev/next/
+       nextChapter/close/callPause/callResume/focusPause/focusResume）。 */
+    private var cfgIgnoreAudioFocus = false
+    private var cfgPauseOnCall = false
+    private var cfgWakeLock = false
+    private var cfgMediaButtons = true
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var mediaSession: MediaSession? = null
+    private var lastNextAt = 0L
+    private var phoneCallback: Any? = null
+    private var floatingView: LinearLayout? = null
+    private var floatingPlayBtn: Button? = null
+
+    private fun triggerControl(action: String) {
+        val o = JSObject(); o.put("action", action); trigger("tts-control", o)
+    }
+
+    private fun phonePermissionGranted() =
+        activity.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun overlayPermissionGranted() =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(activity)
+
+    private fun configureResponse(): JSObject {
+        val ret = JSObject()
+        ret.put("phonePermission", phonePermissionGranted())
+        ret.put("overlayPermission", overlayPermissionGranted())
+        return ret
+    }
+
+    @Command
+    fun ttsConfigure(invoke: Invoke) {
+        val args = invoke.parseArgs(TtsConfigureArgs::class.java)
+        cfgIgnoreAudioFocus = args.ignoreAudioFocus
+        cfgPauseOnCall = args.pauseOnCall
+        cfgWakeLock = args.wakeLock
+        cfgMediaButtons = args.mediaButtons
+        activity.runOnUiThread {
+            try {
+                if (cfgIgnoreAudioFocus) abandonAudioFocus()
+                if (!cfgWakeLock) releaseWakeLock()
+                applyPhoneListener()
+                if (cfgMediaButtons) ensureMediaSession() else releaseMediaSession()
+                invoke.resolve(configureResponse())
+            } catch (e: Exception) {
+                invoke.reject("朗读设置应用失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    @Command
+    fun ttsRequestPhonePermission(invoke: Invoke) {
+        try {
+            if (!phonePermissionGranted()) {
+                activity.requestPermissions(
+                    arrayOf(Manifest.permission.READ_PHONE_STATE), 7101)
+            }
+            invoke.resolve(configureResponse())
+        } catch (e: Exception) {
+            invoke.reject("请求读取手机状态权限失败，请到系统设置里给漫读开启该权限")
+        }
+    }
+
+    @Command
+    fun openTtsSettings(invoke: Invoke) {
+        try {
+            activity.startActivity(Intent("com.android.settings.TTS_SETTINGS")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            invoke.resolve()
+        } catch (e: Exception) {
+            try {
+                activity.startActivity(Intent(Settings.ACTION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                invoke.resolve()
+            } catch (e2: Exception) {
+                invoke.reject("打不开系统 TTS 设置，请到系统设置里找「文字转语音」")
+            }
+        }
+    }
+
+    @Command
+    fun openOverlaySettings(invoke: Invoke) {
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${activity.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            activity.startActivity(intent)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("打不开悬浮窗授权页，请到系统设置里允许漫读显示悬浮窗")
+        }
+    }
+
+    /* 音频焦点：不忽略时朗读前请求焦点（其他应用自动降音/暂停），
+       焦点被抢（来电/其他播放）暂停朗读，焦点回来续读；
+       忽略=不请求，可与其他应用同时播放（Legado 同款）。 */
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> triggerControl("focusPause")
+            AudioManager.AUDIOFOCUS_GAIN -> triggerControl("focusResume")
+        }
+    }
+
+    private fun requestAudioFocus() {
+        if (cfgIgnoreAudioFocus) return
+        try {
+            val am = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build())
+                    .setOnAudioFocusChangeListener(focusListener)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
+        } catch (e: Exception) { /* 焦点请求失败不中断朗读 */ }
+    }
+
+    private fun abandonAudioFocus() {
+        try {
+            val am = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION") am.abandonAudioFocus(focusListener)
+            }
+        } catch (e: Exception) { }
+    }
+
+    /* 唤醒锁：朗读期间 PARTIAL_WAKE_LOCK 防息屏杀进程，停止即释放 */
+    private fun acquireWakeLock() {
+        if (!cfgWakeLock) return
+        try {
+            if (wakeLock == null) {
+                val pm = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK, "mangareader:tts").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld != true) wakeLock?.acquire(4 * 60 * 60 * 1000L)
+        } catch (e: Exception) { }
+    }
+
+    private fun releaseWakeLock() {
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (e: Exception) { }
+    }
+
+    /* 来电暂停：READ_PHONE_STATE 授权后监听通话状态，响铃/通话暂停、挂断续读 */
+    private fun applyPhoneListener() {
+        unregisterPhoneListener()
+        if (!cfgPauseOnCall || !phonePermissionGranted()) return
+        try {
+            val tm = activity.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                    override fun onCallStateChanged(state: Int) = onCallState(state)
+                }
+                phoneCallback = cb
+                tm.registerTelephonyCallback(activity.mainExecutor, cb)
+            } else {
+                val listener = object : PhoneStateListener() {
+                    @Deprecated("Deprecated in Java")
+                    override fun onCallStateChanged(state: Int, phoneNumber: String?) =
+                        onCallState(state)
+                }
+                phoneCallback = listener
+                @Suppress("DEPRECATION")
+                tm.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+            }
+        } catch (e: Exception) { }
+    }
+
+    private fun unregisterPhoneListener() {
+        try {
+            val tm = activity.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+            val cb = phoneCallback
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cb is TelephonyCallback) {
+                tm.unregisterTelephonyCallback(cb)
+            } else if (cb is PhoneStateListener) {
+                @Suppress("DEPRECATION") tm.listen(cb, PhoneStateListener.LISTEN_NONE)
+            }
+        } catch (e: Exception) { }
+        phoneCallback = null
+    }
+
+    private fun onCallState(state: Int) {
+        when (state) {
+            TelephonyManager.CALL_STATE_RINGING,
+            TelephonyManager.CALL_STATE_OFFHOOK -> triggerControl("callPause")
+            TelephonyManager.CALL_STATE_IDLE -> triggerControl("callResume")
+        }
+    }
+
+    /* 媒体按钮：MediaSession 接耳机/锁屏/蓝牙上一首下一首播放暂停；
+       上一首=上一段、下一首=下一段、双击下一首=下一章（Legado 同款） */
+    private fun ensureMediaSession() {
+        if (mediaSession != null) { mediaSession?.isActive = true; return }
+        try {
+            val session = MediaSession(activity, "mangareader-tts")
+            session.setCallback(object : MediaSession.Callback() {
+                override fun onPlay() = triggerControl("play")
+                override fun onPause() = triggerControl("pause")
+                override fun onStop() = triggerControl("close")
+                override fun onSkipToPrevious() = triggerControl("prev")
+                override fun onSkipToNext() {
+                    val now = System.currentTimeMillis()
+                    if (now - lastNextAt < 450) {
+                        lastNextAt = 0; triggerControl("nextChapter")
+                    } else {
+                        lastNextAt = now; triggerControl("next")
+                    }
+                }
+            })
+            session.isActive = true
+            mediaSession = session
+            setMediaState(false)
+        } catch (e: Exception) { }
+    }
+
+    private fun setMediaState(playing: Boolean) {
+        try {
+            mediaSession?.setPlaybackState(
+                PlaybackState.Builder()
+                    .setActions(
+                        PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                        PlaybackState.ACTION_SKIP_TO_NEXT or
+                        PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_STOP)
+                    .setState(
+                        if (playing) PlaybackState.STATE_PLAYING
+                        else PlaybackState.STATE_PAUSED,
+                        PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
+                    .build())
+        } catch (e: Exception) { }
+    }
+
+    private fun releaseMediaSession() {
+        try { mediaSession?.isActive = false; mediaSession?.release() } catch (e: Exception) { }
+        mediaSession = null
+    }
+
+    private fun onTtsSpeaking() {
+        requestAudioFocus()
+        acquireWakeLock()
+        if (cfgMediaButtons) { ensureMediaSession(); setMediaState(true) }
+    }
+
+    private fun onTtsStopped() {
+        abandonAudioFocus()
+        releaseWakeLock()
+        setMediaState(false)
+    }
+
+    /* 朗读悬浮窗：原生控制条（上一段/暂停继续/下一段/关闭），可拖动，
+       切到其他应用也能控制；需 SYSTEM_ALERT_WINDOW 授权。 */
+    @Command
+    fun ttsFloating(invoke: Invoke) {
+        val args = invoke.parseArgs(TtsFloatingArgs::class.java)
+        activity.runOnUiThread {
+            try {
+                val ret = JSObject()
+                if (!args.enabled) {
+                    hideFloating(); ret.put("status", "hidden")
+                } else if (!overlayPermissionGranted()) {
+                    ret.put("status", "need_permission")
+                } else {
+                    showFloating(args.playing); ret.put("status", "shown")
+                }
+                invoke.resolve(ret)
+            } catch (e: Exception) {
+                invoke.reject("悬浮窗操作失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun showFloating(playing: Boolean) {
+        floatingPlayBtn?.text = if (playing) "暂停" else "继续"
+        if (floatingView != null) return
+        val wm = activity.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val bar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.argb(225, 28, 28, 32))
+            setPadding(18, 10, 18, 10)
+        }
+        fun btn(label: String, action: String): Button =
+            Button(activity).apply {
+                text = label; setTextColor(Color.WHITE)
+                setBackgroundColor(Color.TRANSPARENT); textSize = 14f
+                setOnClickListener { triggerControl(action) }
+            }
+        val playBtn = btn(if (playing) "暂停" else "继续", "toggle")
+        floatingPlayBtn = playBtn
+        bar.addView(btn("上一段", "prev"))
+        bar.addView(playBtn)
+        bar.addView(btn("下一段", "next"))
+        bar.addView(btn("关闭", "close"))
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 40; y = 320
+        }
+        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0
+        bar.setOnTouchListener { _, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX; downY = ev.rawY
+                    startX = params.x; startY = params.y; true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = startX + (ev.rawX - downX).toInt()
+                    params.y = startY + (ev.rawY - downY).toInt()
+                    try { wm.updateViewLayout(bar, params) } catch (e: Exception) { }
+                    true
+                }
+                else -> false
+            }
+        }
+        wm.addView(bar, params)
+        floatingView = bar
+    }
+
+    private fun hideFloating() {
+        try {
+            floatingView?.let {
+                val wm = activity.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                wm.removeView(it)
+            }
+        } catch (e: Exception) { }
+        floatingView = null; floatingPlayBtn = null
     }
 }
