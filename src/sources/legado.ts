@@ -1903,7 +1903,7 @@ function makeJava(ctx: Ctx, source: LegadoSourceJson): AnyObj {
     /* 格式化/标识 */
     timeFormat: (time: AnyObj, format?: string) => formatTime(time, format),
     timeFormatUTC: (time: AnyObj, format?: string) => formatTime(time, format, true),
-    htmlFormat: (s: string) => htmlToParagraphs(String(s ?? "")).join("\n"),
+    htmlFormat: (s: string) => htmlToParagraphs(String(s ?? "")).map(stripRichText).join("\n"),
     toNumChapter: (s: string) => {
       const t = String(s ?? "");
       const digit = t.match(/\d+/);
@@ -2026,20 +2026,65 @@ async function bookList(
   return out;
 }
 
-/** 正文 HTML/文本 → 段落：<br>/<p> 分段，去标签实体，滤广告行 */
+/** 富文本安全子集：只保留颜色（font color / span style color）与加粗（b/strong），
+ *  以 <font color="#rrggbb"> / <b> 标记内嵌在段落字符串里，阅读器解析渲染；
+ *  其余标签/属性一律丢弃，文本中的 <>& 转义，防注入。 */
+const RICH_NAMED_COLORS: Record<string, string> = {
+  red: "#d81e3c", blue: "#2456c8", green: "#1e7d32", black: "#111111",
+  gray: "#777777", grey: "#777777", orange: "#e65100", purple: "#7b1fa2",
+  pink: "#d81b60", brown: "#6d4c41", crimson: "#c21807", darkred: "#8b0000",
+};
+function sanitizeRichColor(raw: string): string | null {
+  const v = String(raw ?? "").trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(v)) return v;
+  if (/^#[0-9a-f]{3}$/.test(v)) return "#" + [...v.slice(1)].map((c) => c + c).join("");
+  const rgb = v.match(/^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/);
+  if (rgb) return "#" + rgb.slice(1).map((n) => Math.min(255, Number(n)).toString(16).padStart(2, "0")).join("");
+  return RICH_NAMED_COLORS[v] ?? null;
+}
+export function stripRichText(s: string): string {
+  return String(s ?? "")
+    .replace(/<\/?(?:font|b)(?:\s[^>]*)?>/gi, "")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+function escapeRichText(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** 正文 HTML/文本 → 段落：<br>/<p> 分段，去标签实体（保留颜色/加粗标记），滤广告行 */
 export function htmlToParagraphs(html: string): string[] {
-  const text = html
+  const cleaned = String(html ?? "")
     .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<style[\s\S]*?<\/style>/gi, "")
-    .replace(/<\/(p|div|li|h\d)>/gi, "\n")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]+>/g, "");
-  const doc = new DOMParser().parseFromString(text, "text/html");
-  const decoded = doc.documentElement.textContent ?? text;
-  return decoded
+    .replace(/<style[\s\S]*?<\/style>/gi, "");
+  const doc = new DOMParser().parseFromString(cleaned, "text/html");
+  const BLOCK = new Set(["P", "DIV", "LI", "H1", "H2", "H3", "H4", "H5", "H6", "TR", "BLOCKQUOTE", "SECTION", "ARTICLE"]);
+  const walk = (node: Node): string => {
+    if (node.nodeType === 3) return escapeRichText(node.textContent ?? "");
+    if (node.nodeType !== 1) return "";
+    const el = node as Element;
+    const tag = el.tagName.toUpperCase();
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "IMG") return "";
+    if (tag === "BR") return "\n";
+    let inner = [...el.childNodes].map(walk).join("");
+    if (tag === "B" || tag === "STRONG") inner = inner.trim() ? `<b>${inner}</b>` : inner;
+    let color: string | null = null;
+    if (tag === "FONT") color = sanitizeRichColor(el.getAttribute("color") ?? "");
+    else if (tag === "SPAN" || tag === "P" || tag === "DIV") {
+      const m = (el.getAttribute("style") ?? "").match(/(?:^|;)\s*color\s*:\s*([^;]+)/i);
+      if (m) color = sanitizeRichColor(m[1]);
+    }
+    if (color && inner.trim()) inner = `<font color="${color}">${inner}</font>`;
+    if (BLOCK.has(tag)) inner = `\n${inner}\n`;
+    return inner;
+  };
+  const text = doc.body ? walk(doc.body) : cleaned.replace(/<[^>]+>/g, "");
+  return text
     .split(/\n+/)
     .map((p) => p.replace(/[\u00a0\u3000]/g, " ").trim())
-    .filter((p) => p && !/^(请记住|本站|最新章节|手机阅读|一秒记住|天才一秒|笔趣阁|www\.|https?:\/\/)/.test(p));
+    .filter((p) => {
+      const plain = stripRichText(p).trim();
+      return plain && !/^(请记住|本站|最新章节|手机阅读|一秒记住|天才一秒|笔趣阁|www\.|https?:\/\/)/.test(plain);
+    });
 }
 
 export interface ExploreEntry { title: string; url: string }

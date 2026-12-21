@@ -12,9 +12,14 @@ import { LOCAL_SOURCE_ID, localSource } from "../local";
 export const sourcesVersion = ref(0);
 export function bumpSources() { sourcesVersion.value++; }
 
-/* ---------- 置顶（本地持久化） ---------- */
+/* ---------- 自定义顺序（源管理拖拽排序，漫画/小说共用一份 id 顺序） ----------
+ * 此前有「置顶」与添加顺序两套排序，容易打架；现统一为纯自定义顺序：
+ * 旧置顶源按置顶先后迁移到最前，之后拖到哪算哪。首页切源弹层、
+ * 快捷面板源卡、聚合搜索、最新混排都走 listSources，自动按此顺序。
+ * 新装源不在顺序表里，排末尾；更新源 id 不变，顺序不丢；卸载时清理。 */
 
 const PIN_KEY = "manga-reader.pinned-sources.v1";
+const ORDER_KEY = "manga-reader.source-order.v1";
 
 function loadIdList(key: string): string[] {
   try {
@@ -28,47 +33,71 @@ function saveIdList(key: string, list: string[]) {
   try { localStorage.setItem(key, JSON.stringify(list)); } catch { /* 存储不可用时仅本次生效 */ }
 }
 
-let pinnedCache: string[] | null = null;
-/** 置顶源 id（按置顶先后排序）；插件源 id 形如 venera:<key> */
-export function pinnedSourceIds(): string[] {
-  if (!pinnedCache) pinnedCache = loadIdList(PIN_KEY);
-  return pinnedCache;
+let orderCache: string[] | null = null;
+/** 自定义顺序 id 列表（venera:<key>）；首次读取时把旧置顶迁移到最前 */
+export function sourceOrderIds(): string[] {
+  if (!orderCache) {
+    orderCache = loadIdList(ORDER_KEY);
+    if (!orderCache.length) {
+      const pinned = loadIdList(PIN_KEY);
+      if (pinned.length) {
+        orderCache = pinned;
+        saveIdList(ORDER_KEY, orderCache);
+      }
+    }
+  }
+  return orderCache;
 }
-export function isPinnedSource(id: string): boolean {
-  return pinnedSourceIds().includes(id);
-}
-/** 切换置顶，返回切换后是否置顶 */
-export function togglePinnedSource(id: string): boolean {
-  const list = [...pinnedSourceIds()];
-  const i = list.indexOf(id);
-  if (i >= 0) list.splice(i, 1);
-  else list.push(id);
-  pinnedCache = list;
-  saveIdList(PIN_KEY, list);
+
+/** 保存新顺序（拖拽落位/移到最前时调用） */
+export function setSourceOrder(ids: string[]) {
+  orderCache = [...new Set(ids)];
+  saveIdList(ORDER_KEY, orderCache);
   bumpSources();
-  return i < 0;
 }
 
-/** 备份恢复用：整体替换置顶列表 */
+/** 卸载源时从顺序表清理 */
+export function removeFromSourceOrder(id: string) {
+  if (!sourceOrderIds().includes(id)) return;
+  orderCache = orderCache!.filter((x) => x !== id);
+  saveIdList(ORDER_KEY, orderCache);
+  bumpSources();
+}
+
+/** 按自定义顺序排序；不在表里的（新装源）排末尾并保持原相对顺序 */
+export function sortBySourceOrder<T extends { id: string }>(list: T[]): T[] {
+  const order = sourceOrderIds();
+  if (!order.length) return list;
+  const rank = (id: string) => {
+    const i = order.indexOf(id);
+    return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+  };
+  return list
+    .map((x, i) => ({ x, i }))
+    .sort((a, b) => rank(a.x.id) - rank(b.x.id) || a.i - b.i)
+    .map(({ x }) => x);
+}
+
+/* 旧置顶接口保留给备份兼容：导出顺序表，导入旧备份的置顶则排到最前 */
+export function pinnedSourceIds(): string[] {
+  return sourceOrderIds();
+}
+export function isPinnedSource(_id: string): boolean {
+  return false;
+}
+export function togglePinnedSource(_id: string): boolean {
+  return false;
+}
 export function replacePinnedSources(ids: string[]) {
-  pinnedCache = [...ids];
-  saveIdList(PIN_KEY, pinnedCache);
+  const rest = sourceOrderIds().filter((id) => !ids.includes(id));
+  setSourceOrder([...ids, ...rest]);
 }
 
-/** 启用中的插件源：置顶排前（按置顶顺序），其余保持添加顺序 */
+/** 启用中的插件源，按自定义顺序 */
 export function listSources(type?: SourceType): MangaSource[] {
   void sourcesVersion.value;
   const all = customSources().filter((s) => !type || (s.type ?? "comic") === type);
-  const pinned = pinnedSourceIds();
-  if (!pinned.length) return all;
-  const rank = (id: string) => {
-    const i = pinned.indexOf(id);
-    return i < 0 ? Number.MAX_SAFE_INTEGER : i;
-  };
-  return all
-    .map((s, i) => ({ s, i }))
-    .sort((a, b) => rank(a.s.id) - rank(b.s.id) || a.i - b.i)
-    .map((x) => x.s);
+  return sortBySourceOrder(all);
 }
 
 export function getSource(id: string): MangaSource {
