@@ -5217,3 +5217,64 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 .novel-detail-bottom .read{background:rgb(var(--detail-rgb));color:#fff}
 .novel-detail-bottom button:disabled{opacity:.45}
 .detail-hero2:has(.novel-detail-head) .detail-hero-shade{background:linear-gradient(180deg,rgba(0,0,0,.28),rgba(0,0,0,.08) 55%,transparent)}
+
+/* ---------- 漫画详情页参考图三次改版（2026-12-21）：封面全幅大图背景渐隐到正文 ----------
+   参考图顺序：全幅海报图 → 元信息行 → 简介纯文字 → 播放大胶囊 → 圆钮一排 → 选集胶囊。
+   圆封面版不要了（竖封面塞进大圆显怪）；小说详情不走这套（.manga-detail-page 限定）。 */
+.detail-hero2 { min-height: calc(56px + var(--safe-top)); }
+.manga-detail-page .manga-detail-hero {
+  height: clamp(360px, 52vh, 560px);
+  overflow: hidden;
+}
+.manga-detail-page .manga-detail-hero .detail-hero-bg {
+  overflow: hidden;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.manga-detail-page .manga-detail-hero .detail-hero-bg img {
+  /* 全幅大图：清晰原图铺满，不模糊、不圆裁；竖封面按 cover 填宽，
+     焦点偏上（人物脸/标题多在上半部），下部由渐隐罩化进正文底色 */
+  transform: none;
+  filter: none;
+  opacity: 1;
+  object-fit: cover;
+  object-position: center 18%;
+}
+.manga-detail-page .manga-detail-hero .detail-hero-shade {
+  -webkit-mask-image: none;
+  mask-image: none;
+  background: linear-gradient(180deg,
+    rgba(0, 0, 0, 0.22) 0%,
+    transparent 18%,
+    transparent 52%,
+    color-mix(in srgb, var(--bg) 55%, transparent) 78%,
+    var(--bg) 100%);
+}
+/* 标题在图下 + 元信息一行，居中（照参考图元信息行） */
+.manga-detail-page .detail-head3 { padding: 2px 4px 0; }
+.manga-detail-page .detail-title3 {
+  font-size: 26px; margin: 2px 0 8px;
+  -webkit-line-clamp: 3;
+}
+.manga-detail-page .detail-meta3 {
+  font-size: 14px; font-weight: 700; color: var(--text);
+  line-height: 1.55; text-wrap: balance;
+}
+/* 简介纯文字（去卡已在上一版），照参考图左对齐灰字 */
+.manga-detail-page .desc-block { margin-top: 12px; }
+.manga-detail-page .desc-text { font-size: 15px; line-height: 1.65; }
+/* 开始阅读大胶囊 + 圆钮一排，照参考图尺寸 */
+.manga-detail-page .detail-read-btn {
+  width: min(80%, 350px); height: 58px; margin-top: 16px;
+  font-size: 17px;
+}
+.manga-detail-page .detail-rounds { margin-top: 16px; }
+.manga-detail-page .detail-round-btn { width: 58px; height: 58px; }
+@media (max-width: 360px) {
+  .manga-detail-page .manga-detail-hero { height: clamp(320px, 50vh, 480px); }
+  .manga-detail-page .detail-title3 { font-size: 23px; }
+  .manga-detail-page .detail-round-btn { width: 52px; height: 52px; }
+}
+@media (min-width: 720px) {
+  .manga-detail-page .manga-detail-hero { height: clamp(420px, 56vh, 620px); }
+}
