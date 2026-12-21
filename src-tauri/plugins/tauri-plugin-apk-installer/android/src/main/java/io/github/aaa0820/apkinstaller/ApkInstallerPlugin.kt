@@ -182,7 +182,7 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         try {
             val uri = FileProvider.getUriForFile(
                 activity,
-                "${activity.packageName}.fileprovider",
+                "${activity.packageName}.apkinstaller.fileprovider",
                 file
             )
             val intent = Intent(Intent.ACTION_VIEW).apply {
