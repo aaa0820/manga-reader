@@ -115,8 +115,8 @@ jobs:
             test -f "$f" || { echo "更新插件文件缺失：$f"; exit 1; }
           done
           grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST" || { echo "Manifest 缺 REQUEST_INSTALL_PACKAGES"; exit 1; }
-          grep -q "androidx.core.content.FileProvider" "$MANIFEST" || { echo "Manifest 缺 FileProvider"; exit 1; }
-          grep -q 'fileprovider' "$MANIFEST" || { echo "Manifest 缺 fileprovider authorities"; exit 1; }
+          grep -q "ApkInstallerFileProvider" "$MANIFEST" || { echo "Manifest 缺 FileProvider"; exit 1; }
+          grep -q 'apkinstaller.fileprovider' "$MANIFEST" || { echo "Manifest 缺 fileprovider authorities"; exit 1; }
           grep -q "cache-path" "$PATHS" || { echo "file_paths 缺 cache-path"; exit 1; }
           grep -q "application/vnd.android.package-archive" "$KT" || { echo "插件缺 APK MIME"; exit 1; }
           grep -q "setImmersive" "$KT" || { echo "插件缺沉浸式 setImmersive"; exit 1; }
@@ -306,7 +306,7 @@ jobs:
           echo "版本号校验通过：1.0.$RUN_NUMBER (versionCode $EXPECTED_CODE)，可覆盖安装"
           # App 内更新：最终 APK 必须带安装权限 + FileProvider，缺了直接失败
           "$BT/aapt" dump permissions dist-release/manga-reader-arm64.apk | grep -q "REQUEST_INSTALL_PACKAGES" || { echo "APK 缺 REQUEST_INSTALL_PACKAGES 权限"; exit 1; }
-          "$BT/aapt" dump xmltree dist-release/manga-reader-arm64.apk AndroidManifest.xml | grep -q "fileprovider" || { echo "APK Manifest 缺 FileProvider"; exit 1; }
+          "$BT/aapt" dump xmltree dist-release/manga-reader-arm64.apk AndroidManifest.xml | grep -q "apkinstaller.fileprovider" || { echo "APK Manifest 缺插件 FileProvider"; exit 1; }
           echo "APK 更新权限校验通过：REQUEST_INSTALL_PACKAGES + FileProvider"
           rm -f src-tauri/gen/android/release.p12 src-tauri/gen/android/keystore.properties
           ls -lh dist-release/
