@@ -4,14 +4,12 @@ import { getSource, listSources } from "../sources";
 import { loadStoredSources } from "../sources/venera";
 import {
   ACCENTS,
-  clearHistory,
   createCategory,
   deleteCategory,
   renameCategory,
   setCategoryHidden,
   settings,
   setAccent,
-  setHomeSource,
   setTheme,
   store,
   updateSettings,
@@ -67,21 +65,8 @@ import {
 } from "../aiTranslate";
 import type { DownloadedChapter } from "../downloads";
 import ReaderSettings from "../components/ReaderSettings.vue";
-import LocalImport from "../components/LocalImport.vue";
-import CachedImage from "../components/CachedImage.vue";
-import {
-  assignBookToSeries,
-  autoGroupLocalBooks,
-  createLocalSeries,
-  deleteLocalBook,
-  localBooks,
-  localSeries,
-  LOCAL_SOURCE_ID,
-  parseVolumeTitle,
-  seriesOfBook,
-} from "../local";
+import { localBooks } from "../local";
 import Icon from "../components/Icon.vue";
-import { formatDuration, statsStreak, statsToday } from "../stats";
 import { registerBackHandler } from "../back";
 import { t } from "../i18n";
 import {
@@ -95,7 +80,6 @@ import {
 } from "../appLock";
 import {
   APP_BUILD_ID,
-  APP_BUILD_NUMBER,
   APP_VERSION,
   appUpdateState,
   checkAppUpdate,
@@ -106,7 +90,6 @@ import {
   checkingUpdates,
   lastCheckResults,
   lastCheckedAt,
-  unreadFeedCount,
 } from "../updates";
 import {
   notificationPermission,
@@ -122,8 +105,6 @@ import {
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
   goSources: [];
-  goShelf: [];
-  goHistory: []; goFeed: []; goStats: [];
 }>();
 
 type Sub = "appearanceHome" | "reader" | "shelfHistory" | "privacy" | "aiTranslate" | "backupStorage" | "about";
@@ -195,12 +176,6 @@ async function runConfirm() {
 const accentName = computed(
   () => ACCENTS.find((a) => a.id === settings.accent)?.name ?? "雾蓝",
 );
-const exploreSources = computed(() => listSources().filter((s) => s.explore?.length));
-const effectiveHomeSourceId = computed(
-  () =>
-    exploreSources.value.find((s) => s.id === settings.homeSourceId)?.id ??
-    exploreSources.value[0]?.id,
-);
 const shelfCount = computed(() => store.shelf.length);
 const historyCount = computed(() => Object.keys(store.progress).length);
 const storedSourceCount = computed(() => {
@@ -215,10 +190,6 @@ const sourceSummary = computed(() => {
     ? `${custom.length} 个 · ${enabled} 启用`
     : "未添加源";
 });
-const shelfSortLabel = computed(
-  () =>
-    ({ added: "最近添加", recent: "最近阅读", title: "名称" })[settings.shelfSort],
-);
 const readerSummary = computed(
   () =>
     `${settings.readerMode === "scroll" ? "上下滚动" : "左右翻页"} · ${
@@ -354,6 +325,7 @@ const davUrl = ref(webdav.url);
 const davUsername = ref(webdav.username);
 const davPassword = ref(webdav.password);
 const davShowPassword = ref(false);
+const davExpanded = ref(false);
 function commitDavConfig() {
   updateWebdavConfig({
     url: davUrl.value.trim(),
@@ -447,8 +419,22 @@ function askForceDownloadDav() {
 const aiUrl = ref(aiConfig.baseUrl);
 const aiKey = ref(aiConfig.apiKey);
 const aiModel = ref(aiConfig.model);
+const AI_TARGET_PRESETS = ["简体中文", "繁体中文", "English", "日本語"];
+const AI_SOURCE_PRESETS = ["自动检测", "日本語", "English", "한국어"];
 const aiTargetLang = ref(aiConfig.targetLang);
 const aiSourceLang = ref(aiConfig.sourceLang);
+const aiTargetCustom = ref(!AI_TARGET_PRESETS.includes(aiConfig.targetLang));
+const aiSourceCustom = ref(!AI_SOURCE_PRESETS.includes(aiConfig.sourceLang));
+function pickAiTargetLang(lang: string) {
+  aiTargetCustom.value = false;
+  aiTargetLang.value = lang;
+  commitAiConfig();
+}
+function pickAiSourceLang(lang: string) {
+  aiSourceCustom.value = false;
+  aiSourceLang.value = lang;
+  commitAiConfig();
+}
 const aiShowKey = ref(false);
 const aiTesting = ref(false);
 const aiTestResult = ref("");
@@ -548,18 +534,6 @@ function askClearCache() {
     },
   };
 }
-function askClearHistory() {
-  confirmState.value = {
-    title: "清空历史记录？",
-    desc: `将删除全部 ${historyCount.value} 条阅读进度记录，书架收藏不受影响，无法撤销。`,
-    actionLabel: "清空历史",
-    danger: true,
-    run: () => {
-      clearHistory();
-      showToast("历史记录已清空");
-    },
-  };
-}
 
 /* ---------- 关于 ---------- */
 const REPO_URL = "https://github.com/aaa0820/manga-reader";
@@ -594,9 +568,10 @@ async function enableOrChangeLock() {
   if (lockState.enabled && !(await verifyLockPassword(lockCurrentInput.value))) {
     return showToast("当前密码不对");
   }
+  const wasEnabled = lockState.enabled;
   await setLockPassword(pw);
   lockPasswordInput.value = lockPasswordConfirm.value = lockCurrentInput.value = "";
-  showToast(lockState.enabled ? "启动密码已设置，下次打开/切后台回来需解锁" : "已设置");
+  showToast(wasEnabled ? "密码已修改" : "隐私锁已开启，下次打开/切后台回来需解锁");
 }
 async function askDisableLock() {
   if (!(await verifyLockPassword(lockCurrentInput.value))) {
@@ -632,9 +607,7 @@ const updateStatusLabel = computed(() => {
       ? t("update.available", { v: info.label.startsWith("#") ? `Build ${info.label}` : `v${info.label}` })
       : t("update.newBuild", { n: info.label });
   }
-  return info.kind === "release"
-    ? `最新版 ${info.label.startsWith("#") ? `Build ${info.label}` : `v${info.label}`}，${t("update.latest")}`
-    : `最新构建 Build #${info.label}${APP_BUILD_ID ? `，${t("update.latest")}` : "（当前为本地构建，无法比新旧）"}`;
+  return APP_BUILD_ID ? t("update.latest") : "本地构建，无法比新旧";
 });
 async function runAppUpdateCheck() {
   try {
@@ -771,39 +744,6 @@ async function exportAllCbz() {
 const localTotalBytes = computed(() =>
   localBooks.reduce((n, b) => n + b.bytes, 0),
 );
-function runAutoGroup() {
-  const changed = autoGroupLocalBooks(true);
-  showToast(
-    changed
-      ? `已归组 ${changed} 个系列，书架里合并成合集卡`
-      : "没有可自动归组的同系列本地书",
-  );
-}
-function onAssignSeries(bookId: string, title: string, value: string) {
-  if (value === "__new") {
-    const series = createLocalSeries(parseVolumeTitle(title).base || title, [bookId]);
-    showToast(series ? `已新建系列「${series.name}」，其他卷选这个系列即可并入` : "新建系列失败");
-  } else if (value === "") {
-    assignBookToSeries(bookId, null);
-    showToast("已移出合集");
-  } else {
-    assignBookToSeries(bookId, value);
-    showToast("已归入合集");
-  }
-}
-function askDeleteLocalBook(id: string, title: string) {
-  confirmState.value = {
-    title: `删除本地漫画《${title}》？`,
-    desc: "导入的文件、书架条目和阅读进度会一起删除，无法撤销。原文件不受影响。",
-    actionLabel: "删除",
-    danger: true,
-    run: async () => {
-      await deleteLocalBook(id);
-      showToast("本地漫画已删除");
-    },
-  };
-}
-
 /* ---------- 书架分类管理 ---------- */
 const newCategoryName = ref("");
 const renamingId = ref<string | null>(null);
@@ -1099,18 +1039,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
 
         <div class="set-group-title">首页</div>
         <section class="set-menu-card">
-          <button
-            v-for="s in exploreSources"
-            :key="s.id"
-            class="set-menu-row"
-            @click="setHomeSource(s.id)"
-          >
-            <span class="set-menu-icon" style="background: #e84393"><Icon name="grid" :size="19" /></span>
-            <span class="set-menu-main"><span class="set-menu-title set-menu-title-ellipsis">{{ s.name }}</span></span>
-            <span v-if="effectiveHomeSourceId === s.id" class="set-menu-value set-menu-value-accent">当前</span>
-            <Icon v-if="effectiveHomeSourceId === s.id" name="check" :size="16" class="set-menu-check" />
-          </button>
-          <p v-if="!exploreSources.length" class="set-note">还没有带发现页的源，去源管理添加。</p>
           <div class="set-row">
             <span class="set-icon"><Icon name="image" :size="18" /></span>
             <span class="set-main">
@@ -1137,34 +1065,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
       <!-- 书架与历史 -->
       <template v-else-if="sub === 'shelfHistory'">
         <section class="set-card">
-          <div class="set-row set-row-stack">
-            <span class="set-icon"><Icon name="sort" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">书架排序</span>
-            </span>
-            <div class="segmented">
-              <button :class="{ active: settings.shelfSort === 'added' }"
-                @click="updateSettings({ shelfSort: 'added' })">最近添加</button>
-              <button :class="{ active: settings.shelfSort === 'recent' }"
-                @click="updateSettings({ shelfSort: 'recent' })">最近阅读</button>
-              <button :class="{ active: settings.shelfSort === 'title' }"
-                @click="updateSettings({ shelfSort: 'title' })">名称</button>
-            </div>
-          </div>
-          <div class="set-row set-row-stack">
-            <span class="set-icon"><Icon name="layers" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">书架布局</span>
-            </span>
-            <div class="segmented">
-              <button :class="{ active: settings.shelfLayout === 'grid' }"
-                @click="updateSettings({ shelfLayout: 'grid' })">网格</button>
-              <button :class="{ active: settings.shelfLayout === 'coverflow' }"
-                @click="updateSettings({ shelfLayout: 'coverflow' })">3D 立体</button>
-              <button :class="{ active: settings.shelfLayout === 'flow' }"
-                @click="updateSettings({ shelfLayout: 'flow' })">双排流动</button>
-            </div>
-          </div>
           <div class="set-row set-row-stack">
             <span class="set-icon"><Icon name="grid" :size="18" /></span>
             <span class="set-main">
@@ -1224,80 +1124,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
         </details>
 
-        <section class="set-menu-card set-menu-card-gap">
-          <button class="set-menu-row" @click="emit('goShelf')">
-            <span class="set-menu-icon" style="background: #f2994a"><Icon name="book" :size="19" /></span>
-            <span class="set-menu-title">打开书架</span>
-            <span class="set-menu-value">{{ shelfCount }} 部</span>
-            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
-          </button>
-          <button class="set-menu-row" @click="emit('goHistory')">
-            <span class="set-menu-icon" style="background: #2f7bff"><Icon name="history" :size="19" /></span>
-            <span class="set-menu-title">打开历史记录</span>
-            <span class="set-menu-value">{{ historyCount }} 条</span>
-            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
-          </button>
-          <button class="set-menu-row" @click="emit('goStats')">
-            <span class="set-menu-icon" style="background: #2f9e6e"><Icon name="chart" :size="19" /></span>
-            <span class="set-menu-title">{{ t("settings.stats") }}</span>
-            <span class="set-menu-value">今日 {{ formatDuration(statsToday.seconds) }} · {{ statsToday.pages }} 页</span>
-            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
-          </button>
-          <div class="set-row">
-            <span class="set-icon"><Icon name="trash" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">清空历史记录</span>
-            </span>
-            <button class="btn-tonal set-danger-btn" :disabled="!historyCount" @click="askClearHistory">
-              清空
-            </button>
-          </div>
-        </section>
-        <div class="set-group-title">本地漫画</div>
-        <section class="set-card">
-          <div class="set-row">
-            <span class="set-icon"><Icon name="upload" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">导入本地漫画</span>
-            </span>
-            <LocalImport variant="row" />
-          </div>
-          <div v-if="localBooks.length >= 2" class="set-row">
-            <span class="set-icon"><Icon name="layers" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">自动归组同系列</span>
-            </span>
-            <button class="btn-tonal" @click="runAutoGroup">归组</button>
-          </div>
-        </section>
-        <section v-if="localBooks.length" class="set-menu-card set-menu-card-gap">
-          <div v-for="b in localBooks" :key="b.id" class="set-menu-row set-menu-row-static">
-            <span class="set-local-cover">
-              <CachedImage :src="b.coverUrl" :alt="b.title" />
-            </span>
-            <span class="set-menu-main">
-              <span class="set-menu-title set-menu-title-ellipsis">{{ b.title }}</span>
-              <small class="set-menu-sub">
-                {{ b.format.toUpperCase() }} · {{ b.chapterCount }} 章 · {{ b.pageCount }} 页 · {{ fmtBytes(b.bytes) }}
-              </small>
-              <select
-                class="set-series-select"
-                aria-label="归入系列合集"
-                :value="seriesOfBook(b.id)?.id ?? ''"
-                @change="onAssignSeries(b.id, b.title, ($event.target as HTMLSelectElement).value)"
-              >
-                <option value="">未归组</option>
-                <option v-for="sr in localSeries" :key="sr.id" :value="sr.id">
-                  合集：{{ sr.name }}（{{ sr.bookIds.length }} 卷）
-                </option>
-                <option value="__new">＋ 新建系列…</option>
-              </select>
-            </span>
-            <button class="btn-tonal" @click="emit('open', LOCAL_SOURCE_ID, b.id)">打开</button>
-            <button class="btn-tonal set-danger-btn" @click="askDeleteLocalBook(b.id, b.title)">删除</button>
-          </div>
-        </section>
-
         <div class="set-group-title">检查更新</div>
         <section class="set-card">
           <div class="set-row">
@@ -1310,14 +1136,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               {{ checking ? "检查中" : "开始检查" }}
             </button>
           </div>
-          <button class="set-row set-row-btn" @click="emit('goFeed')">
-            <span class="set-icon"><Icon name="bell" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">打开更新流</span>
-            </span>
-            <span v-if="unreadFeedCount" class="set-value">{{ unreadFeedCount }} 话未读</span>
-            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
-          </button>
           <div class="set-row">
             <span class="set-icon"><Icon name="download" :size="18" /></span>
             <span class="set-main">
@@ -1498,13 +1316,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
       <!-- 屏蔽与隐私 -->
       <template v-else-if="sub === 'privacy'">
         <section class="set-card">
-          <div class="set-row">
-            <span class="set-icon"><Icon name="shield" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">{{ lockState.enabled ? "已开启" : "未开启" }}</span>
-            </span>
-            <button v-if="lockState.enabled" class="btn-tonal" @click="lockNow">立即锁定</button>
-          </div>
           <div v-if="lockState.enabled" class="set-row set-row-col">
             <div class="set-row-head"><span class="set-icon"><Icon name="shield" :size="18" /></span><span class="set-main"><span class="set-title">当前密码</span>
               </span></div>
@@ -1513,17 +1324,17 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
           <div class="set-row set-row-col">
             <div class="set-row-head"><span class="set-icon"><Icon name="shield" :size="18" /></span><span class="set-main"><span class="set-title">{{ lockState.enabled ? "新密码" : "设置密码" }}</span>
-              </span></div>
+              </span><span class="set-value">{{ lockState.enabled ? "已开启" : "未开启" }}</span><button v-if="lockState.enabled" class="btn-tonal" @click="lockNow">立即锁定</button></div>
             <input v-model="lockPasswordInput" class="set-inline-input lock-pw-input"
               type="password" autocomplete="new-password" placeholder="输入密码" aria-label="新密码" />
             <input v-model="lockPasswordConfirm" class="set-inline-input lock-pw-input"
               type="password" autocomplete="new-password" placeholder="再输入一次" aria-label="确认密码"
               @keyup.enter="enableOrChangeLock" />
           </div>
-          <div class="set-row">
-            <span class="set-icon"><Icon name="info" :size="18" /></span><span class="set-main"><small>密码只存加盐哈希在本机，不进备份；忘记只能清除应用数据。</small></span>
-            <button v-if="lockState.enabled" class="btn-tonal set-danger-btn" @click="askDisableLock">关闭</button>
-            <button class="btn-primary" @click="enableOrChangeLock">{{ lockState.enabled ? "改密码" : "开启" }}</button>
+          <p class="set-note lock-warn">密码只存加盐哈希在本机，不进备份；忘记只能清除应用数据。</p>
+          <div class="lock-actions">
+            <button class="btn-primary lock-main-btn" @click="enableOrChangeLock">{{ lockState.enabled ? "修改密码" : "开启隐私锁" }}</button>
+            <button v-if="lockState.enabled" class="btn-tonal set-danger-btn lock-main-btn" @click="askDisableLock">关闭隐私锁</button>
           </div>
           <div v-if="lockState.enabled" class="set-row set-row-stack">
             <span class="set-icon"><Icon name="clock" :size="18" /></span>
@@ -1543,7 +1354,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-main">
               <span class="set-title">成人内容处理</span>
             </span>
-            <div class="segmented">
+            <div class="segmented segmented-wrap">
               <button :class="{ active: settings.nsfwSafeMode === 'off' }"
                 @click="updateSettings({ nsfwSafeMode: 'off' })">关闭</button>
               <button :class="{ active: settings.nsfwSafeMode === 'blur' }"
@@ -1555,17 +1366,16 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
 
         <section class="set-card">
-          <div class="set-row">
-            <span class="set-icon"><Icon name="eyeOff" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">屏蔽词</span>
+          <div class="set-row set-row-col">
+            <div class="set-row-head"><span class="set-icon"><Icon name="eyeOff" :size="18" /></span><span class="set-main"><span class="set-title">屏蔽词</span></span><span v-if="settings.blockedKeywords.length" class="set-value">{{ settings.blockedKeywords.length }} 个</span></div>
+            <div class="blocked-add-row">
               <input
                 v-model="newBlockedKeyword" class="set-inline-input"
                 placeholder="输入要屏蔽的词，如某个题材/作者" aria-label="屏蔽词"
                 @keyup.enter="addBlockedKeyword"
               />
-            </span>
-            <button class="btn-tonal" @click="addBlockedKeyword">添加</button>
+              <button class="btn-tonal" @click="addBlockedKeyword">添加</button>
+            </div>
           </div>
           <div v-if="settings.blockedKeywords.length" class="blocked-chips">
             <span v-for="w in settings.blockedKeywords" :key="w" class="blocked-chip">
@@ -1577,6 +1387,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
         </section>
 
+        <div class="set-group-title">隐藏分类</div>
         <section class="set-card">
           <div v-for="c in store.categories" :key="c.id" class="set-row">
             <span class="set-icon"><Icon :name="c.hidden ? 'eyeOff' : 'layers'" :size="18" /></span>
@@ -1591,7 +1402,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <span class="switch-thumb"></span>
             </button>
           </div>
-          <p v-if="!store.categories.length" class="set-note">还没有分类，先在「书架与历史」新建。</p>
+          <p v-if="!store.categories.length" class="set-note">还没有分类，在「书架与历史」新建后可在这里隐藏。</p>
         </section>
       </template>
 
@@ -1649,16 +1460,18 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <div class="set-row-head"><span class="set-icon"><Icon name="globe" :size="18" /></span><span class="set-main">
               <span class="set-title">目标语言</span>
             </span></div>
-            <div class="segmented">
+            <div class="segmented ai-lang-segmented">
               <button
-                v-for="lang in ['简体中文', '繁体中文', 'English', '日本語']" :key="lang"
-                :class="{ active: aiTargetLang === lang }"
-                @click="aiTargetLang = lang; commitAiConfig()"
+                v-for="lang in AI_TARGET_PRESETS" :key="lang"
+                :class="{ active: !aiTargetCustom && aiTargetLang === lang }"
+                @click="pickAiTargetLang(lang)"
               >{{ lang }}</button>
+              <button :class="{ active: aiTargetCustom }" @click="aiTargetCustom = true">自定义</button>
             </div>
             <input
+              v-if="aiTargetCustom"
               v-model="aiTargetLang" class="set-inline-input" type="text"
-              placeholder="或手填，如 한국어" aria-label="目标语言"
+              placeholder="手填目标语言，如 한국어" aria-label="自定义目标语言"
               @change="commitAiConfig"
             />
           </div>
@@ -1666,9 +1479,18 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <div class="set-row-head"><span class="set-icon"><Icon name="globe" :size="18" /></span><span class="set-main">
               <span class="set-title">源语言</span>
             </span></div>
+            <div class="segmented ai-lang-segmented">
+              <button
+                v-for="lang in AI_SOURCE_PRESETS" :key="lang"
+                :class="{ active: !aiSourceCustom && aiSourceLang === lang }"
+                @click="pickAiSourceLang(lang)"
+              >{{ lang }}</button>
+              <button :class="{ active: aiSourceCustom }" @click="aiSourceCustom = true">自定义</button>
+            </div>
             <input
+              v-if="aiSourceCustom"
               v-model="aiSourceLang" class="set-inline-input" type="text"
-              placeholder="自动检测" aria-label="源语言"
+              placeholder="手填源语言，如 繁體中文" aria-label="自定义源语言"
               @change="commitAiConfig"
             />
           </div>
@@ -1713,8 +1535,15 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           class="set-file-input" @change="onImportFile"
         />
         <p class="set-note set-note-standalone">备份可能含登录状态，只自己保管。</p>
-        <div class="set-group-title">WebDAV 同步</div>
-        <section class="set-card">
+        <section class="set-menu-card">
+          <button class="set-menu-row" :aria-expanded="davExpanded" @click="davExpanded = !davExpanded">
+            <span class="set-menu-icon" style="background: #2f80ed"><Icon name="cloud" :size="19" /></span>
+            <span class="set-menu-main"><span class="set-menu-title">WebDAV 同步</span></span>
+            <span class="set-menu-value">{{ davStatus }}</span>
+            <Icon name="chevronRight" :size="16" class="set-menu-chev dav-chev" :class="{ open: davExpanded }" />
+          </button>
+        </section>
+        <section v-if="davExpanded" class="set-card dav-card">
           <div class="set-row set-row-col">
             <div class="set-row-head"><span class="set-icon"><Icon name="cloud" :size="18" /></span><span class="set-main">
               <span class="set-title">服务器地址</span>
@@ -1764,13 +1593,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <span class="switch-thumb"></span>
             </button>
           </div>
-          <div class="set-row">
-            <span class="set-icon"><Icon name="cloud" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">同步状态</span>
-            </span>
-            <span class="set-value">{{ davStatus }}</span>
-          </div>
           <div class="dav-actions">
             <button class="btn-primary dav-sync-btn" :disabled="davBusy" @click="syncDav">
               {{ davBusy ? "同步中…" : "立即同步" }}
@@ -1793,6 +1615,13 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <span class="set-title">图片缓存</span>
             </span>
             <span class="set-value">{{ cacheStats ? fmtBytes(cacheStats.bytes) : "—" }}</span>
+            <button
+              class="btn-tonal set-danger-btn"
+              :disabled="!isTauri || !cacheStats?.bytes"
+              @click="askClearCache"
+            >
+              清空
+            </button>
           </div>
           <div class="set-row">
             <span class="set-icon"><Icon name="book" :size="18" /></span>
@@ -1808,19 +1637,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </span>
             <span class="set-value">{{ fmtBytes(localBytes) }}</span>
           </div>
-          <div class="set-row">
-            <span class="set-icon"><Icon name="trash" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">清空图片缓存</span>
-            </span>
-            <button
-              class="btn-tonal set-danger-btn"
-              :disabled="!isTauri || !cacheStats?.bytes"
-              @click="askClearCache"
-            >
-              清空
-            </button>
-          </div>
         </section>
       </template>
 
@@ -1832,7 +1648,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-main">
               <span class="set-title">漫读</span>
             </span>
-            <span class="set-value">v{{ APP_VERSION }}{{ APP_BUILD_NUMBER ? ` · Build #${APP_BUILD_NUMBER}` : "" }}</span>
+            <span class="set-value">v{{ APP_VERSION }}</span>
           </div>
           <div class="set-row">
             <span class="set-icon"><Icon name="refresh" :size="18" /></span>

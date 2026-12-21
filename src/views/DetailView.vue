@@ -493,15 +493,6 @@ onMounted(() => {
           <Icon name="back" :size="23" />
         </button>
         <span class="spacer"></span>
-        <button
-          v-if="detail && chapters.length && !isLocal"
-          class="detail-icon-btn"
-          :aria-label="continueDownloaded ? '继续阅读话已下载，点按删除' : '下载继续阅读话'"
-          :title="continueChapter ? `下载${chapterLabel(continueChapter)}` : '下载'"
-          @click="downloadContinue"
-        >
-          <Icon :name="continueDownloaded ? 'check' : 'download'" :size="22" />
-        </button>
         <div v-if="detail" class="detail-menu-wrap">
           <button
             class="detail-icon-btn"
@@ -512,12 +503,6 @@ onMounted(() => {
           </button>
           <div v-if="menuOpen" class="detail-menu" @click.stop>
             <button @click="load(true)"><Icon name="refresh" :size="18" />刷新详情</button>
-            <button v-if="!isLocal" @click="menuOpen = false; showSwitch = true">
-              <Icon name="swap" :size="18" />智能换源
-            </button>
-            <button v-if="!isLocal" :disabled="!sourceWebUrl" @click="openSourceWeb">
-              <Icon name="globe" :size="18" />原网页
-            </button>
             <button v-if="isLocal" @click.stop="askDeleteLocal">
               <Icon name="trash" :size="18" />{{ deleteArmed ? "确认删除？" : "删除本地漫画" }}
             </button>
@@ -525,22 +510,17 @@ onMounted(() => {
         </div>
       </div>
 
-      <div v-if="detail" class="detail-head2">
-        <div class="detail-cover2">
-          <span class="cover-placeholder"><Icon name="book" :size="36" /></span>
+      <div v-if="detail" class="detail-head3">
+        <div class="detail-cover3">
+          <span class="cover-placeholder"><Icon name="book" :size="44" /></span>
           <CachedImage v-if="detail.coverUrl" :src="detail.coverUrl" :alt="detail.title" loading="eager" />
         </div>
-        <div class="detail-info2">
-          <h1>{{ detail.title }}</h1>
-          <div class="detail-meta2">
-            <span class="detail-meta-line">
-              <Icon name="info" :size="15" />{{ detail.author ?? "作者未知" }}
-            </span>
-            <span class="detail-meta-line">
-              <Icon name="clock" :size="15" />
-              <template v-if="statusLabel">{{ statusLabel }} · </template>{{ sourceName }}
-            </span>
-          </div>
+        <h1 class="detail-title3">{{ detail.title }}</h1>
+        <div class="detail-meta3">
+          {{ detail.author ?? "作者未知" }}<template v-if="statusLabel"> · {{ statusLabel }}</template><template v-if="sourceName"> · {{ sourceName }}</template>
+        </div>
+        <div v-if="chapters.length" class="detail-sub3">
+          共 {{ chapters.length }} 章<template v-if="latestUpdate"> · {{ latestUpdate }}更新</template><template v-if="readPercent"> · 已读 {{ readPercent }}</template>
         </div>
       </div>
     </div>
@@ -559,55 +539,6 @@ onMounted(() => {
 
     <template v-else-if="detail">
       <div class="detail-body">
-        <!-- 操作行：书架 / 更新或进度 / 进度记录 / 原网页 -->
-        <div class="detail-ops">
-          <button class="detail-op" :class="{ on: onShelf }" @click="toggle">
-            <Icon name="heart" :size="23" :filled="onShelf" />
-            <span>{{ onShelf ? "已在书架" : "添加到书架" }}</span>
-          </button>
-          <div class="detail-op static">
-            <Icon name="clock" :size="23" />
-            <span>{{ latestUpdate || (readPercent ? `已读 ${readPercent}` : `${chapters.length} 话`) }}</span>
-          </div>
-          <button
-            class="detail-op"
-            :disabled="!chapters.length"
-            :title="progress ? `继续 ${progress.chapterTitle}` : '从第一话开始'"
-            @click="continueReading"
-          >
-            <Icon name="history" :size="23" />
-            <span>进度记录</span>
-          </button>
-          <button
-            v-if="!isLocal"
-            class="detail-op"
-            :class="{ on: !!sourceWebUrl }"
-            :disabled="!sourceWebUrl"
-            @click="openSourceWeb"
-          >
-            <Icon name="globe" :size="23" />
-            <span>原网页</span>
-          </button>
-        </div>
-
-        <button
-          class="detail-read-btn"
-          :disabled="chapters.length === 0"
-          @click="continueReading"
-        >
-          <Icon name="play" :size="19" />
-          <span>{{ progress ? `继续阅读 ${progress.chapterTitle}` : "开始阅读" }}</span>
-        </button>
-
-        <div v-if="onShelf && store.categories.length" class="detail-categories">
-          <span class="detail-categories-label">分类</span>
-          <button
-            v-for="c in store.categories" :key="c.id"
-            class="chip" :class="{ active: itemCategories.includes(c.id) }"
-            @click="toggleItemCategory(props.sourceId, props.mangaId, c.id)"
-          >{{ c.name }}{{ c.hidden ? " · 隐藏" : "" }}</button>
-        </div>
-
         <div v-if="detail.description" class="desc-block">
           <p class="desc-text" :class="{ clamped: descLong && !descExpanded }">
             {{ detail.description }}
@@ -629,38 +560,54 @@ onMounted(() => {
           >{{ t }}</button>
         </div>
 
-        <!-- 建议：同源 explore 推荐，标注分区名 -->
-        <template v-if="recommendations.length">
-          <div class="detail-rec-head">
-            <h2>建议</h2>
-            <span class="detail-rec-sub">同源 · {{ recommendSection }}</span>
-            <span class="spacer"></span>
-            <button
-              class="detail-rec-arrow"
-              aria-label="查看更多推荐"
-              @click="emit('search', props.sourceId, '')"
-            >
-              <Icon name="chevronRight" :size="20" />
-            </button>
-          </div>
-          <div class="detail-rec-row">
-            <button
-              v-for="m in recommendations"
-              :key="`${m.sourceId}:${m.id}`"
-              class="detail-rec-card"
-              @click="emit('open', m.sourceId, m.id)"
-            >
-              <span class="detail-rec-cover">
-                <span class="cover-placeholder"><Icon name="book" :size="26" /></span>
-                <CachedImage v-if="m.coverUrl" :src="m.coverUrl" :alt="m.title" />
-              </span>
-              <span class="detail-rec-title">{{ m.title }}</span>
-            </button>
-          </div>
-          <button class="detail-rec-more" @click="emit('search', props.sourceId, '')">
-            查看推荐 <Icon name="chevronRight" :size="17" />
+        <button
+          class="detail-read-btn"
+          :disabled="chapters.length === 0"
+          @click="continueReading"
+        >
+          <Icon name="play" :size="20" />
+          <span>{{ progress ? `继续阅读 ${progress.chapterTitle}` : "开始阅读" }}</span>
+        </button>
+
+        <!-- 圆钮排：书架 / 下载继续话 / 智能换源 / 原网页 -->
+        <div class="detail-rounds">
+          <button class="detail-round" :class="{ on: onShelf }" @click="toggle">
+            <span class="detail-round-btn"><Icon name="heart" :size="23" :filled="onShelf" /></span>
+            <span>{{ onShelf ? "已在书架" : "书架" }}</span>
           </button>
-        </template>
+          <button
+            v-if="chapters.length && !isLocal"
+            class="detail-round"
+            :class="{ on: continueDownloaded }"
+            :title="continueChapter ? `下载${chapterLabel(continueChapter)}` : '下载'"
+            @click="downloadContinue"
+          >
+            <span class="detail-round-btn"><Icon :name="continueDownloaded ? 'check' : 'download'" :size="23" /></span>
+            <span>{{ continueDownloaded ? "已下载" : "下载" }}</span>
+          </button>
+          <button v-if="!isLocal" class="detail-round" @click="showSwitch = true">
+            <span class="detail-round-btn"><Icon name="swap" :size="23" /></span>
+            <span>换源</span>
+          </button>
+          <button
+            v-if="!isLocal"
+            class="detail-round"
+            :disabled="!sourceWebUrl"
+            @click="openSourceWeb"
+          >
+            <span class="detail-round-btn"><Icon name="globe" :size="23" /></span>
+            <span>原网页</span>
+          </button>
+        </div>
+
+        <div v-if="onShelf && store.categories.length" class="detail-categories">
+          <span class="detail-categories-label">分类</span>
+          <button
+            v-for="c in store.categories" :key="c.id"
+            class="chip" :class="{ active: itemCategories.includes(c.id) }"
+            @click="toggleItemCategory(props.sourceId, props.mangaId, c.id)"
+          >{{ c.name }}{{ c.hidden ? " · 隐藏" : "" }}</button>
+        </div>
 
         <!-- 章节 -->
         <div class="detail-ch-head">
@@ -739,6 +686,39 @@ onMounted(() => {
             </span>
           </button>
         </div>
+
+        <!-- 建议：同源 explore 推荐，标注分区名 -->
+        <template v-if="recommendations.length">
+          <div class="detail-rec-head">
+            <h2>建议</h2>
+            <span class="detail-rec-sub">同源 · {{ recommendSection }}</span>
+            <span class="spacer"></span>
+            <button
+              class="detail-rec-arrow"
+              aria-label="查看更多推荐"
+              @click="emit('search', props.sourceId, '')"
+            >
+              <Icon name="chevronRight" :size="20" />
+            </button>
+          </div>
+          <div class="detail-rec-row">
+            <button
+              v-for="m in recommendations"
+              :key="`${m.sourceId}:${m.id}`"
+              class="detail-rec-card"
+              @click="emit('open', m.sourceId, m.id)"
+            >
+              <span class="detail-rec-cover">
+                <span class="cover-placeholder"><Icon name="book" :size="26" /></span>
+                <CachedImage v-if="m.coverUrl" :src="m.coverUrl" :alt="m.title" />
+              </span>
+              <span class="detail-rec-title">{{ m.title }}</span>
+            </button>
+          </div>
+          <button class="detail-rec-more" @click="emit('search', props.sourceId, '')">
+            查看推荐 <Icon name="chevronRight" :size="17" />
+          </button>
+        </template>
 
         <!-- 多选下载底栏 -->
         <div v-if="selectMode" class="detail-select-bar">

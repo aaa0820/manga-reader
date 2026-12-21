@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { t } from "../i18n";
-import { deleteProgress, store } from "../store";
+import { clearHistory, deleteProgress, store } from "../store";
 import { getSource } from "../sources";
 import type { Chapter } from "../types";
 import CachedImage from "../components/CachedImage.vue";
@@ -157,7 +157,22 @@ onMounted(() => {
   window.addEventListener("resize", remeasureAndUpdate);
 });
 onActivated(remeasureAndUpdate);
-onDeactivated(() => { confirmDelete.value = false; });
+onDeactivated(() => { confirmDelete.value = false; confirmClear.value = false; });
+
+/* 清空全部历史：顶栏垃圾桶两段确认（原在设置，现归历史页） */
+const confirmClear = ref(false);
+let clearTimer: ReturnType<typeof setTimeout> | undefined;
+function onClearAll() {
+  if (!confirmClear.value) {
+    confirmClear.value = true;
+    clearTimeout(clearTimer);
+    clearTimer = setTimeout(() => (confirmClear.value = false), 3000);
+    return;
+  }
+  clearTimeout(clearTimer);
+  confirmClear.value = false;
+  clearHistory();
+}
 watch(() => flowItems.value.length, remeasureAndUpdate);
 
 /* ---------- 继续阅读 / 删除 ---------- */
@@ -199,6 +214,7 @@ watch(activeIdx, () => (confirmDelete.value = false));
 onBeforeUnmount(() => {
   cancelAnimationFrame(raf);
   clearTimeout(confirmTimer);
+  clearTimeout(clearTimer);
   window.removeEventListener("resize", remeasureAndUpdate);
 });
 </script>
@@ -214,6 +230,17 @@ onBeforeUnmount(() => {
         <p v-if="items.length">{{ items.length }} 条记录 · 接着上次的进度继续看</p>
         <p v-else>读过的漫画会出现在这里</p>
       </div>
+      <span class="spacer"></span>
+      <button
+        v-if="items.length"
+        class="round-btn history-clear-btn"
+        :class="{ confirm: confirmClear }"
+        :aria-label="confirmClear ? '确认清空全部历史记录' : '清空全部历史记录'"
+        @click="onClearAll"
+      >
+        <template v-if="confirmClear">确认清空</template>
+        <Icon v-else name="trash" :size="20" />
+      </button>
     </div>
 
     <EmptyState

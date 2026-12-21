@@ -10,6 +10,7 @@ import CachedImage from "../components/CachedImage.vue";
 import EmptyState from "../components/EmptyState.vue";
 import LocalImport from "../components/LocalImport.vue";
 import Icon from "../components/Icon.vue";
+import { formatDuration, statsStreak, statsToday } from "../stats";
 import { registerBackHandler } from "../back";
 import {
   assignBookToSeries,
@@ -29,6 +30,7 @@ import {
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
   goSearch: [];
+  goStats: [];
   read: [
     sourceId: string,
     mangaId: string,
@@ -565,9 +567,6 @@ onDeactivated(() => {
       <h1>{{ t("page.shelfShort") }}</h1>
       <div class="shelf-cf-head-actions">
         <LocalImport variant="round" />
-        <button class="shelf-round-btn" aria-label="搜索漫画" @click="emit('goSearch')">
-          <Icon name="search" :size="23" />
-        </button>
         <div class="shelf-menu-wrap">
           <button
             class="shelf-round-btn" aria-label="更多"
@@ -601,6 +600,15 @@ onDeactivated(() => {
         </div>
       </div>
     </div>
+
+    <button class="shelf-stats-card" @click="emit('goStats')">
+      <span class="shelf-stats-icon"><Icon name="chart" :size="19" /></span>
+      <span class="shelf-stats-main">
+        <span class="shelf-stats-title">阅读统计</span>
+        <span class="shelf-stats-sub">今日 {{ formatDuration(statsToday.seconds) }} · {{ statsToday.pages }} 页<template v-if="statsStreak"> · 连续 {{ statsStreak }} 天</template></span>
+      </span>
+      <Icon name="chevronRight" :size="16" class="shelf-stats-chev" />
+    </button>
 
     <template v-if="store.shelf.length === 0">
       <EmptyState

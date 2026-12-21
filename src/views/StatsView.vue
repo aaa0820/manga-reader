@@ -18,7 +18,7 @@ import {
 
 /**
  * 阅读统计页：时长/页数/话数/连续天数/排行。
- * 入口在设置「书架与历史」组；数据只存本机（备份会带上）。
+ * 入口在书架页顶部统计卡；数据只存本机（备份会带上）。
  * 统计从功能上线后开始累计，之前的阅读没有记录。
  */
 const emit = defineEmits<{
@@ -54,7 +54,7 @@ function askClear() {
 <template>
   <div class="page stats-page">
     <div class="page-head-lg page-head-back">
-      <button class="round-btn" aria-label="返回设置" @click="emit('back')">
+      <button class="round-btn" aria-label="返回书架" @click="emit('back')">
         <Icon name="back" :size="22" />
       </button>
       <div class="stats-head-main">
