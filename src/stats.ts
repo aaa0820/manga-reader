@@ -1,4 +1,5 @@
 import { computed, reactive } from "vue";
+import { settings } from "./store";
 
 /**
  * 阅读统计：只记录本机真实阅读行为，不联网、不上报。
@@ -164,6 +165,7 @@ function touchDay(now: number): StatsDay {
 
 /** 结算一段前台阅读时长（秒，可带小数；内部取整到 0.1 秒防误差累积）。 */
 export function recordReadingSeconds(ref: StatsBookRef, seconds: number) {
+  if (settings.incognito) return;
   if (!Number.isFinite(seconds) || seconds <= 0) return;
   const capped = Math.min(seconds, 3600);
   const now = Date.now();
@@ -174,6 +176,7 @@ export function recordReadingSeconds(ref: StatsBookRef, seconds: number) {
 
 /** 记录看过一页（调用方负责同一话内去重）。 */
 export function recordPageView(ref: StatsBookRef) {
+  if (settings.incognito) return;
   const now = Date.now();
   touchDay(now).pages += 1;
   touchBook(ref, now).pages += 1;
@@ -182,6 +185,7 @@ export function recordPageView(ref: StatsBookRef) {
 
 /** 记录读完一话；同一本书同一话重复读完不重复计。返回是否新计入。 */
 export function recordChapterFinished(ref: StatsBookRef, chapterId: string): boolean {
+  if (settings.incognito) return false;
   const now = Date.now();
   const book = touchBook(ref, now);
   if (book.finishedChapters.includes(chapterId)) {

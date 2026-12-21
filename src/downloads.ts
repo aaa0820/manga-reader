@@ -10,7 +10,8 @@
  * 把源站打到限流。取消在页与页之间生效（正在抓的那一页抓完才停）。
  */
 import { reactive } from "vue";
-import { isTauri, resolveImageUrl } from "./platform";
+import { isTauri, resolveImageUrl, trimImageCache } from "./platform";
+import { networkInfo } from "./nativeReader";
 import { needsImageModify, resolvePageImageUrl } from "./imageModify";
 import { getSource } from "./sources";
 import { settings } from "./store";
@@ -319,7 +320,37 @@ function concurrencyLimit(): number {
   return Number.isFinite(n) ? Math.min(3, Math.max(1, n)) : 2;
 }
 
+/** 仅 WiFi 下载时队列是否在等 WiFi（设置页提示用） */
+export const downloadWifiWait = reactive({ waiting: false });
+let wifiRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function wifiGateOpen(): Promise<boolean> {
+  if (!settings.downloadWifiOnly) return true;
+  const info = await networkInfo();
+  // Web/桌面判不了网络类型：放行，设置页明说只在安卓 App 内生效
+  if (!info) return true;
+  return info.wifi;
+}
+
 function pumpQueue() {
+  if (downloadQueueState.paused) return;
+  if (settings.downloadWifiOnly) {
+    void wifiGateOpen().then((open) => {
+      downloadWifiWait.waiting = !open;
+      if (open) pumpQueueNow();
+      else {
+        // 等 WiFi：30 秒后再探，连上 WiFi 后队列自己续跑
+        clearTimeout(wifiRetryTimer);
+        wifiRetryTimer = setTimeout(pumpQueue, 30000);
+      }
+    });
+    return;
+  }
+  downloadWifiWait.waiting = false;
+  pumpQueueNow();
+}
+
+function pumpQueueNow() {
   if (downloadQueueState.paused) return;
   let running = downloadQueue.filter((t) => t.status === "downloading").length;
   for (const task of [...downloadQueue]) {
@@ -435,6 +466,22 @@ export function replaceDownloads(records: Record<string, DownloadedChapter>) {
   for (const k of Object.keys(downloads)) delete downloads[k];
   Object.assign(downloads, records);
   persist();
+}
+
+/** 已下载章节全部页 URL：清缓存/上限淘汰时保护这些图片不被删 */
+export function protectedDownloadUrls(): string[] {
+  const urls: string[] = [];
+  for (const rec of Object.values(downloads)) {
+    for (const page of rec.pages) urls.push(page.url);
+  }
+  return urls;
+}
+
+/** 按设置的图片缓存上限淘汰最旧缓存（已下载章节图片保留） */
+export async function trimCacheToLimit(): Promise<number | null> {
+  const mb = settings.imageCacheLimitMb;
+  if (!mb) return null;
+  return trimImageCache(mb * 1024 * 1024, protectedDownloadUrls());
 }
 
 // App 启动续跑上次没下完的队列（暂停状态下不跑）

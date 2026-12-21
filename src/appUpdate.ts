@@ -10,7 +10,8 @@ import { settings } from "./store";
  * Actions 最新一次成功构建。
  * 当前构建的 run id 由 CI 在打包时注入 VITE_APP_BUILD_ID，
  * 本地开发为 0：此时只报告最新构建信息，不误报「有新版」。
- * 只提示 + 给直链，不在应用内下载安装（安卓需用户确认安装）。
+ * App 内更新：Rust 流式下载固定直链 APK（进度事件+取消+大小/哈希校验），
+ * 再由本地插件调系统安装器覆盖安装；复制直链只作兜底。
  */
 // CI 打包时注入 VITE_APP_VERSION=1.0.<run_number>（与 APK versionName 一致）；本地开发回退到仓库版本
 export const APP_VERSION = String(import.meta.env.VITE_APP_VERSION ?? "1.0.1");
@@ -31,6 +32,10 @@ export interface AppUpdateInfo {
   publishedAt: string;
   /** 是否确认比当前新（本地开发构建无法确认时为 false） */
   isNewer: boolean;
+  /** APK 资产大小（字节），下载完对照校验；没有时为 0 */
+  assetSize?: number;
+  /** APK 资产 sha256（GitHub digest 字段），下载完对照校验 */
+  assetDigest?: string;
 }
 
 interface Persisted {
@@ -134,6 +139,8 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo> {
           isNewer: runId
             ? APP_BUILD_ID > 0 && runId > APP_BUILD_ID
             : compareVersions(tag, APP_VERSION) > 0,
+          assetSize: Number(apk?.size ?? 0) || 0,
+          assetDigest: String(apk?.digest ?? ""),
         };
         appUpdateState.latest = info;
         appUpdateState.lastCheckAt = Date.now();
@@ -205,6 +212,94 @@ export async function maybeAutoCheckAppUpdate(notify: (msg: string) => void) {
 
 export function updateMessage(info: AppUpdateInfo): string {
   return info.kind === "release"
-    ? `有新版 Build ${info.label}，到设置→关于复制 APK 直链下载`
-    : `有新构建 Build #${info.label}，到设置→关于打开下载页`;
+    ? `有新版 Build ${info.label}，点这里去更新`
+    : `有新构建 Build #${info.label}，点这里去更新`;
+}
+
+/* ---------- App 内下载安装 ---------- */
+
+/** 自动检查提示点开后直达关于页：App.vue 置位，SettingsView 消费 */
+export const openAboutRequest = reactive({ pending: false });
+
+export type UpdateDownloadPhase =
+  | "idle"
+  | "downloading"
+  | "needPermission"
+  | "installerOpened"
+  | "failed";
+
+export const updateDownloadState = reactive({
+  phase: "idle" as UpdateDownloadPhase,
+  percent: 0,
+  downloaded: 0,
+  total: 0,
+  error: "",
+  /** 已下载校验过的 APK 路径，授权回来继续装不用重下 */
+  apkPath: "",
+});
+
+let progressUnlisten: (() => void) | null = null;
+
+async function ensureProgressListener() {
+  if (progressUnlisten) return;
+  const { listen } = await import("@tauri-apps/api/event");
+  progressUnlisten = await listen<{ downloaded: number; total: number; percent: number }>(
+    "app-update-progress",
+    (e) => {
+      updateDownloadState.downloaded = e.payload.downloaded;
+      updateDownloadState.total = e.payload.total;
+      updateDownloadState.percent = e.payload.percent;
+    },
+  );
+}
+
+async function invokeCmd<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(cmd, args);
+}
+
+/** 调系统安装器装已下载的 APK；没授权时 phase=needPermission */
+export async function installDownloadedUpdate(): Promise<void> {
+  if (!updateDownloadState.apkPath) throw new Error("更新包还没下载");
+  const res = await invokeCmd<{ status: string }>("plugin:apk-installer|install_apk", {
+    payload: { path: updateDownloadState.apkPath },
+  });
+  updateDownloadState.phase =
+    res.status === "need_permission" ? "needPermission" : "installerOpened";
+}
+
+/** 打开系统「允许安装未知应用」设置页 */
+export async function openInstallSettings(): Promise<void> {
+  await invokeCmd("plugin:apk-installer|open_install_settings");
+}
+
+/** 下载并安装：进度实时更新到 updateDownloadState，失败 phase=failed 可重试 */
+export async function downloadAndInstallUpdate(): Promise<void> {
+  const info = appUpdateState.latest;
+  if (updateDownloadState.phase === "downloading") return;
+  updateDownloadState.phase = "downloading";
+  updateDownloadState.percent = 0;
+  updateDownloadState.downloaded = 0;
+  updateDownloadState.total = info?.assetSize ?? 0;
+  updateDownloadState.error = "";
+  try {
+    await ensureProgressListener();
+    const path = await invokeCmd<string>("download_update_apk", {
+      expectedSize: info?.assetSize || null,
+      expectedSha256: info?.assetDigest || null,
+    });
+    updateDownloadState.apkPath = path;
+    updateDownloadState.percent = 100;
+    await installDownloadedUpdate();
+  } catch (e) {
+    updateDownloadState.phase = "failed";
+    updateDownloadState.error = e instanceof Error ? e.message : String(e);
+    throw e;
+  }
+}
+
+export async function cancelUpdateDownload(): Promise<void> {
+  try {
+    await invokeCmd("cancel_update_download");
+  } catch { /* 取消失败不打扰，下载自己会结束 */ }
 }

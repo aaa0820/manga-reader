@@ -362,7 +362,7 @@ async function notifyFreshChapters(outcome: CheckUpdatesOutcome) {
 }
 
 /** 自动检查节流：距上次检查不足 6 小时不重复查（防源站限流、省电）。 */
-export const AUTO_CHECK_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
+export const AUTO_CHECK_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000; // 默认值，实际按设置 updateCheckIntervalH
 let autoCheckStarted = false;
 
 /**
@@ -375,7 +375,7 @@ export function maybeAutoCheckShelfUpdates(showToast: (msg: string) => void) {
   setUpdateInAppNotifier(showToast);
   if (!settings.autoCheckShelfUpdates || checkingUpdates.value) return;
   if (!store.shelf.some((i) => i.sourceId !== LOCAL_SOURCE_ID)) return;
-  if (Date.now() - lastCheckedAt.value < AUTO_CHECK_MIN_INTERVAL_MS) return;
+  if (Date.now() - lastCheckedAt.value < settings.updateCheckIntervalH * 3600 * 1000) return;
   if (autoCheckStarted) return;
   autoCheckStarted = true;
   // 稍等界面/源加载稳定再查，避免和首页发现页抢同一源站请求

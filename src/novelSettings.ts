@@ -36,6 +36,42 @@ export interface NovelReaderSettings {
   menuOpacity: number;
   animSpeed: "fast" | "standard" | "slow" | "elegant";
   orientation: "auto" | "portrait" | "landscape";
+  /** 沉浸式：菜单隐藏时藏状态栏（默认开，照 Legado） */
+  hideStatusBar: boolean;
+  /** 沉浸式：菜单隐藏时藏导航栏（默认开） */
+  hideNavBar: boolean;
+  /** 朗读：语音引擎包名（空=系统默认） */
+  ttsEngine: string;
+  /** 朗读：发音人名称（空=引擎默认/中文优先） */
+  ttsVoice: string;
+  /** 朗读语速 0.5-2 */
+  ttsRate: number;
+  /** 朗读音调 0.5-2 */
+  ttsPitch: number;
+  /** 朗读完一章自动下一章 */
+  ttsAutoNext: boolean;
+  /** 正文字体：系统 / 宋体 / 导入字体 */
+  fontFamily: "system" | "serif" | "custom";
+  /** 导入字体名（文件存 IndexedDB，见 novelFont.ts） */
+  customFontName: string;
+  /** 正文左右边距 px */
+  margin: number;
+  /** 页眉（章节名+时钟） */
+  showHeader: boolean;
+  /** 页脚（进度+页码） */
+  showFooter: boolean;
+  /** 读本章时后台缓存下一章正文 */
+  autoCacheNext: boolean;
+  /** 阅读背景：预设色 / 自定义背景图（图存 IndexedDB，见 novelBg.ts，不进备份） */
+  bgMode: "preset" | "image";
+  /** 自定义背景图名 */
+  bgImageName: string;
+  /** 背景图平均亮度 0-1（文字颜色自动适配用） */
+  bgLuminance: number;
+  /** 背景图遮罩强度 0-80（越大文字越好读、图越淡） */
+  bgDim: number;
+  /** 背景图上文字颜色：自动按亮度 / 深色 / 浅色 */
+  bgText: "auto" | "dark" | "light";
 }
 
 export const NOVEL_SETTINGS_KEY = "manga-reader:novel-reader";
@@ -44,8 +80,14 @@ export const NOVEL_BGS = [
   { name: "米纸", bg: "#f7f1e3", fg: "#33302a" },
   { name: "纯白", bg: "#ffffff", fg: "#1c1c1e" },
   { name: "护眼", bg: "#dcead8", fg: "#2c3a2c" },
+  { name: "浅蓝", bg: "#e3ecf7", fg: "#2b3644" },
+  { name: "浅粉", bg: "#f9e8e4", fg: "#42302c" },
+  { name: "羊皮", bg: "#efe0c0", fg: "#3d3220" },
   { name: "夜间", bg: "#16181d", fg: "#b8bcc4" },
 ] as const;
+
+/** 夜间预设（菜单「夜间」开关与背景图变暗都以它为准） */
+export const NOVEL_NIGHT_BG = "#16181d";
 
 export const NOVEL_DEFAULTS: NovelReaderSettings = {
   fontSize: 19,
@@ -70,6 +112,24 @@ export const NOVEL_DEFAULTS: NovelReaderSettings = {
   menuOpacity: 100,
   animSpeed: "standard",
   orientation: "auto",
+  hideStatusBar: true,
+  hideNavBar: true,
+  ttsEngine: "",
+  ttsVoice: "",
+  ttsRate: 1,
+  ttsPitch: 1,
+  ttsAutoNext: true,
+  fontFamily: "system",
+  customFontName: "",
+  margin: 18,
+  showHeader: true,
+  showFooter: true,
+  autoCacheNext: false,
+  bgMode: "preset",
+  bgImageName: "",
+  bgLuminance: 0.5,
+  bgDim: 35,
+  bgText: "auto",
 };
 
 function clamp(n: unknown, min: number, max: number, fallback: number): number {
@@ -105,6 +165,26 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
     menuOpacity: clamp(src.menuOpacity, 60, 100, 100),
     animSpeed: ["fast","standard","slow","elegant"].includes(src.animSpeed as string) ? src.animSpeed as NovelReaderSettings["animSpeed"] : "standard",
     orientation: ["auto","portrait","landscape"].includes(src.orientation as string) ? src.orientation as NovelReaderSettings["orientation"] : "auto",
+    hideStatusBar: src.hideStatusBar !== false,
+    hideNavBar: src.hideNavBar !== false,
+    ttsEngine: typeof src.ttsEngine === "string" ? src.ttsEngine : "",
+    ttsVoice: typeof src.ttsVoice === "string" ? src.ttsVoice : "",
+    ttsRate: clamp(src.ttsRate, 0.5, 2, 1),
+    ttsPitch: clamp(src.ttsPitch, 0.5, 2, 1),
+    ttsAutoNext: src.ttsAutoNext !== false,
+    fontFamily: ["system", "serif", "custom"].includes(src.fontFamily as string)
+      ? src.fontFamily as NovelReaderSettings["fontFamily"] : "system",
+    customFontName: typeof src.customFontName === "string" ? src.customFontName.slice(0, 80) : "",
+    margin: clamp(src.margin, 8, 40, 18),
+    showHeader: src.showHeader !== false,
+    showFooter: src.showFooter !== false,
+    autoCacheNext: src.autoCacheNext === true,
+    bgMode: src.bgMode === "image" ? "image" : "preset",
+    bgImageName: typeof src.bgImageName === "string" ? src.bgImageName.slice(0, 40) : "",
+    bgLuminance: clamp(src.bgLuminance, 0, 1, 0.5),
+    bgDim: clamp(src.bgDim, 0, 80, 35),
+    bgText: ["auto", "dark", "light"].includes(src.bgText as string)
+      ? src.bgText as NovelReaderSettings["bgText"] : "auto",
   };
 }
 
@@ -147,4 +227,39 @@ export function resetNovelSettings() {
 
 export function novelTheme() {
   return NOVEL_BGS.find((b) => b.bg === novelSettings.bg) ?? NOVEL_BGS[0];
+}
+
+/**
+ * 阅读页有效配色：预设模式用预设色；背景图模式文字按 bgText/亮度适配，
+ * 夜间预设 + 背景图时背景额外变暗、文字强制浅色（夜间优先）。
+ */
+export function novelEffectiveTheme(hasImage: boolean) {
+  const preset = novelTheme();
+  const night = preset.bg === NOVEL_NIGHT_BG;
+  if (novelSettings.bgMode !== "image" || !hasImage) {
+    return { bg: preset.bg, fg: preset.fg, image: false, night, dim: 0, mask: "#000000" };
+  }
+  const darkText = night ? false
+    : novelSettings.bgText === "dark" ? true
+    : novelSettings.bgText === "light" ? false
+    : novelSettings.bgLuminance > 0.55;
+  return {
+    bg: preset.bg,
+    fg: darkText ? "#23201b" : "#f2f0ea",
+    image: true,
+    night,
+    dim: Math.min(85, novelSettings.bgDim + (night ? 45 : 0)),
+    mask: darkText ? "#ffffff" : "#000000",
+  };
+}
+
+/** 正文字体栈（DOM 与 canvas 测宽/绘制共用，保证分页一致） */
+export function novelFontStack(): string {
+  if (novelSettings.fontFamily === "custom" && novelSettings.customFontName) {
+    return `"MangaReaderCustomFont", "Noto Sans SC", sans-serif`;
+  }
+  if (novelSettings.fontFamily === "serif") {
+    return `"Noto Serif SC", "Songti SC", "STSong", serif`;
+  }
+  return `-apple-system, Roboto, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif`;
 }

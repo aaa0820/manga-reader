@@ -13,7 +13,7 @@ import {
   type AppSettings,
   type BookReaderSettings,
 } from "./store";
-import { bumpSources, pinnedSourceIds, replacePinnedSources } from "./sources";
+import { bumpSources, replacePinnedSources, setSourceOrder, sourceOrderIds } from "./sources";
 import {
   loadStoredSources,
   replaceStoredSources,
@@ -48,6 +48,8 @@ import {
   sanitizeAiTranslations,
   type AiTranslationEntry,
 } from "./aiTranslate";
+import { bookmarks, replaceBookmarks, wordCounts, type Bookmark } from "./bookmarks";
+import { exportRules, importRules } from "./replaceRules";
 
 export { UPDATE_SNAPSHOT_KEY };
 
@@ -72,6 +74,8 @@ export interface BackupFile {
   currentSourceRepo?: string;
   lastSourceUrl?: string;
   pinnedSources?: string[];
+  /** 源自定义顺序（拖拽排序）；旧备份没有，恢复时保留本机/按置顶迁移 */
+  sourceOrder?: string[];
   /** 每本独立阅读设置（模式/方向/滤镜覆盖）；旧备份没有，恢复时保留本机 */
   bookReaderSettings?: Record<string, BookReaderSettings>;
   /** 保存搜索（关键词+范围）；旧备份没有，恢复时保留本机 */
@@ -80,6 +84,12 @@ export interface BackupFile {
   aiTranslations?: Record<string, AiTranslationEntry>;
   /** 本地书合集/系列收纳（只存 bookId 引用，书文件不在备份里）；旧备份没有，恢复时保留本机 */
   localSeries?: unknown;
+  /** 小说书签（Legado Bookmark 字段）；旧备份没有，恢复时保留本机 */
+  bookmarks?: Bookmark[];
+  /** 章节字数缓存；旧备份没有 */
+  chapterWordCounts?: Record<string, number>;
+  /** 替换净化规则（Legado JSON 数组）；旧备份没有 */
+  replaceRules?: unknown;
 }
 
 export function buildBackup(): BackupFile {
@@ -104,7 +114,7 @@ export function buildBackup(): BackupFile {
     updateSnapshot,
     updateFeed: [...updateFeed.entries],
     readingStats: JSON.parse(JSON.stringify(readingStats)) as ReadingStats,
-    pinnedSources: [...pinnedSourceIds()],
+    sourceOrder: [...sourceOrderIds()],
     bookReaderSettings: JSON.parse(JSON.stringify(bookReaderSettings)) as Record<
       string,
       BookReaderSettings
@@ -112,6 +122,9 @@ export function buildBackup(): BackupFile {
     savedSearches: JSON.parse(JSON.stringify(savedSearches)) as SavedSearch[],
     aiTranslations: exportAiTranslations(),
     localSeries: exportLocalSeries(),
+    bookmarks: JSON.parse(JSON.stringify(bookmarks)) as Bookmark[],
+    chapterWordCounts: { ...wordCounts },
+    replaceRules: JSON.parse(exportRules()),
     ...exportSourceRepoBackup(),
   };
 }
@@ -256,6 +269,12 @@ export function parseBackup(text: string): BackupFile {
     }
     raw.pinnedSources = raw.pinnedSources.filter(isStr);
   }
+  if (raw.sourceOrder !== undefined) {
+    if (!Array.isArray(raw.sourceOrder)) {
+      throw new Error("备份格式不正确：sourceOrder 不是数组。");
+    }
+    raw.sourceOrder = raw.sourceOrder.filter(isStr);
+  }
   return raw as unknown as BackupFile;
 }
 
@@ -269,7 +288,8 @@ export function applyBackup(backup: BackupFile) {
   });
   replaceDownloads(backup.downloads ?? {});
   replaceStoredSources(backup.sources);
-  if (backup.pinnedSources) replacePinnedSources(backup.pinnedSources);
+  if (backup.sourceOrder) setSourceOrder(backup.sourceOrder);
+  else if (backup.pinnedSources) replacePinnedSources(backup.pinnedSources);
   // 旧备份没有源库地址时保留本机现有的，不清空
   if (backup.sourceRepos !== undefined) {
     applySourceRepoBackup({
@@ -304,6 +324,13 @@ export function applyBackup(backup: BackupFile) {
   }
   // 旧备份没有本地系列时保留本机现有的，不清空
   if (backup.localSeries !== undefined) replaceLocalSeries(backup.localSeries);
+  if (backup.bookmarks !== undefined) replaceBookmarks(backup.bookmarks);
+  if (backup.chapterWordCounts && typeof backup.chapterWordCounts === "object") {
+    for (const [k, v] of Object.entries(backup.chapterWordCounts)) if (typeof v === "number") wordCounts[k] = v;
+  }
+  if (backup.replaceRules !== undefined) {
+    try { importRules(JSON.stringify(backup.replaceRules)); } catch { /* 规则格式不对不影响主体恢复 */ }
+  }
   reloadUpdateState();
   bumpSources();
 }

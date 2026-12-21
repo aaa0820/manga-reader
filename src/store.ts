@@ -130,6 +130,7 @@ export function getProgress(
 }
 
 export function setProgress(p: Omit<ReadingProgress, "updatedAt">) {
+  if (settings.incognito) return; // 无痕模式不记历史进度
   const old = store.progress[progressKey(p.sourceId, p.mangaId)];
   store.progress[progressKey(p.sourceId, p.mangaId)] = {
     // 保留旧记录里的展示字段，避免新写入没带时把漫画名/封面冲掉
@@ -249,6 +250,24 @@ export interface AppSettings {
   autoDownloadNewChapters: boolean;
   /** 同时下载的话数（1-3，单话内逐页串行） */
   downloadConcurrency: number;
+  /** 仅 WiFi 下载（原生判网络类型；非 WiFi 时队列等待） */
+  downloadWifiOnly: boolean;
+  /** 读完一话后删除其下载记录（图片缓存随后可被上限淘汰） */
+  deleteDownloadAfterRead: boolean;
+  /** 图片缓存上限 MB，0=不限（超限按最旧淘汰，已下载章节图片受保护） */
+  imageCacheLimitMb: number;
+  /** 自动备份间隔天数，0=关（打开 App 时到期写一份到下载目录） */
+  autoBackupDays: number;
+  /** 启动页：首页 / 书架 */
+  startPage: "home" | "shelf";
+  /** 漫画阅读器屏幕方向 */
+  readerOrientation: "auto" | "portrait" | "landscape";
+  /** 无痕模式：阅读不记历史进度与统计（照 Mihon） */
+  incognito: boolean;
+  /** 阅读时预下载后面几话，0=关 */
+  downloadAhead: number;
+  /** 书架更新自动检查最小间隔（小时） */
+  updateCheckIntervalH: number;
   /** 关键词屏蔽：标题/作者/标签命中即在首页/搜索隐藏 */
   blockedKeywords: string[];
   /** NSFW 安全模式：关闭 / 成人内容模糊封面 / 成人内容直接隐藏 */
@@ -352,6 +371,9 @@ export interface AppSettings {
   cornerRadius: number;
   /** 启动时自动检查应用更新（每天最多一次，只提示不自动装） */
   autoCheckAppUpdate: boolean;
+  /** 沉浸式全屏总开关：阅读器外也隐藏状态栏+导航栏（边缘滑临时唤出），默认开；
+   *  阅读器内仍由小说隐藏状态栏/导航栏、漫画全屏沉浸独立控制 */
+  appImmersive: boolean;
 }
 
 const legacyReaderMode = (() => {
@@ -386,12 +408,15 @@ export function sanitizeSettings(raw: Partial<AppSettings>): Partial<AppSettings
     nsfwSafeMode: ["off", "blur", "hide"],
     imageEnhance: ["off", "light", "strong"],
     language: ["zh", "en"],
+    startPage: ["home", "shelf"],
+    readerOrientation: ["auto", "portrait", "landscape"],
     contentMode: ["comic", "novel"],
   };
   const nums: Record<string, [number, number]> = {
     shelfColumns: [0, 8], readerImageWidth: [30, 100], pageGap: [0, 64],
     preloadPages: [0, 20], autoScrollSpeed: [5, 500],
     downloadConcurrency: [1, 3],
+    imageCacheLimitMb: [0, 8192], autoBackupDays: [0, 30], downloadAhead: [0, 10], updateCheckIntervalH: [1, 168],
     readerBrightness: [30, 200], readerContrast: [30, 200], nightShade: [0, 80],
     glassBlur: [0, 40], glassOpacity: [8, 92],
     glassSaturation: [80, 240], glassHighlight: [0, 100], cornerRadius: [8, 36],
@@ -405,7 +430,8 @@ export function sanitizeSettings(raw: Partial<AppSettings>): Partial<AppSettings
     "autoNextChapter", "crossChapterScroll", "skipReadChapters", "showProgressBar", "doubleTapZoom",
     "pageTurnAnimation", "reverseDoublePage", "disableZoom",
     "splitWidePages", "rotateWidePages", "readerGrayscale", "readerEyeCare",
-    "readerInvert", "smartDark", "autoCheckAppUpdate",
+    "readerInvert", "smartDark", "autoCheckAppUpdate", "appImmersive",
+    "downloadWifiOnly", "deleteDownloadAfterRead", "incognito",
   ];
   for (const [k, allowed] of Object.entries(enums)) {
     if (typeof src[k] === "string" && allowed.includes(src[k] as string)) out[k] = src[k];
@@ -447,6 +473,15 @@ export const settings = reactive<AppSettings>({
   notifyNewChapters: true,
   autoDownloadNewChapters: false,
   downloadConcurrency: 2,
+  downloadWifiOnly: false,
+  deleteDownloadAfterRead: false,
+  imageCacheLimitMb: 0,
+  autoBackupDays: 0,
+  startPage: "home",
+  readerOrientation: "auto",
+  incognito: false,
+  downloadAhead: 0,
+  updateCheckIntervalH: 6,
   blockedKeywords: [],
   nsfwSafeMode: "off",
   readerBg: "black",
@@ -497,6 +532,7 @@ export const settings = reactive<AppSettings>({
   glassHighlight: 65,
   cornerRadius: 18,
   autoCheckAppUpdate: true,
+  appImmersive: true,
   ...loadedSettings,
 });
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Chapter } from "./types";
 import HomeView from "./views/HomeView.vue";
 import ShelfView from "./views/ShelfView.vue";
@@ -21,11 +21,15 @@ import { homeSourceIdFor, settings, setTheme } from "./store";
 import { t } from "./i18n";
 import LockScreen from "./components/LockScreen.vue";
 import { installAutoLock, lockNow, lockState } from "./appLock";
-import { maybeAutoCheckAppUpdate } from "./appUpdate";
+import { maybeAutoCheckAppUpdate, openAboutRequest } from "./appUpdate";
 import { getSource, listSources } from "./sources";
 import type { SwitchOutcome } from "./switchSource";
 import { maybeAutoPullWebdav } from "./webdav";
 import { maybeAutoCheckShelfUpdates } from "./updates";
+import { refreshImmersive, setAppImmersive, suspendImmersive } from "./immersive";
+import { trimCacheToLimit } from "./downloads";
+import { buildBackup } from "./backup";
+import { exportBackupFile } from "./platform";
 
 /**
  * 简单状态机做页面切换，不引入路由库。
@@ -61,7 +65,16 @@ type Route =
       from: DetailFrom;
     };
 
-const route = ref<Route>({ name: "home" });
+const route = ref<Route>({ name: settings.startPage === "shelf" ? "shelf" : "home" });
+
+/* 全 App 沉浸（设置总开关，默认开）：阅读器外藏状态栏+导航栏，边缘滑临时唤出。
+   阅读器内由阅读器自己的沉浸开关接管（immersive.ts 两层仲裁），
+   这里只在非阅读器路由同步，避免进出阅读器系统栏闪烁。 */
+watch(
+  [() => route.value.name, () => settings.appImmersive],
+  ([name, on]) => { if (name !== "reader") void setAppImmersive(on); },
+  { immediate: true },
+);
 
 /** 小说源走 NovelReaderView（书架/历史续读同样按源类型分流） */
 const isNovelRoute = computed(() => {
@@ -160,14 +173,22 @@ function backFromSearch() {
 
 /* ---------- 层级返回（安卓返回键/手势、桌面 Esc） ---------- */
 const toast = ref("");
+let toastAction: (() => void) | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let lastHomeBackAt = 0;
 
-function showToast(msg: string) {
+function showToast(msg: string, action?: () => void) {
   toast.value = msg;
+  toastAction = action ?? null;
   clearTimeout(toastTimer);
   // 同步结果这类长提示多停一会儿，短提示保持 2 秒
-  toastTimer = setTimeout(() => (toast.value = ""), msg.length > 24 ? 4200 : 2000);
+  toastTimer = setTimeout(() => { toast.value = ""; toastAction = null; }, msg.length > 24 ? 4200 : 2000);
+}
+function onToastClick() {
+  const action = toastAction;
+  toast.value = "";
+  toastAction = null;
+  action?.();
 }
 
 async function exitApp() {
@@ -308,13 +329,43 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
+/* 自动备份（设置间隔天数）：打开 App 时到期就写一份固定名备份到下载目录，
+   覆盖上一份；失败静默下次再试。Web 环境不自动下载文件。 */
+async function maybeAutoBackup() {
+  const days = settings.autoBackupDays;
+  if (!days || !isTauri) return;
+  const KEY = "manga-reader:last-auto-backup";
+  let last = 0;
+  try { last = Number(localStorage.getItem(KEY)) || 0; } catch { /* 忽略 */ }
+  if (Date.now() - last < days * 24 * 3600 * 1000) return;
+  try {
+    const path = await exportBackupFile(
+      "manga-reader-auto-backup.json",
+      JSON.stringify(buildBackup()),
+    );
+    if (path) {
+      try { localStorage.setItem(KEY, String(Date.now())); } catch { /* 忽略 */ }
+    }
+  } catch { /* 失败下次打开再试 */ }
+}
+
 onMounted(async () => {
+  void trimCacheToLimit().catch(() => {});
+  void maybeAutoBackup();
   // WebDAV 打开自动拉取（开启时）：后台跑，不阻塞界面与返回键注册；
   // 只有拉到新备份或有冲突需要手动处理时才弹提示
   void maybeAutoPullWebdav(showToast);
   installAutoLock();
   // 应用更新自动检查（每天最多一次，有新版才提示；锁屏时不弹）
-  if (!lockState.locked) void maybeAutoCheckAppUpdate(showToast);
+  if (!lockState.locked) {
+    // 有新版提示点开直达设置→关于更新区
+    void maybeAutoCheckAppUpdate((msg) =>
+      showToast(msg, () => {
+        openAboutRequest.pending = true;
+        route.value = { name: "settings" };
+      }),
+    );
+  }
   // 追更自动检查（设置开关）：打开时后台查书架新话，6 小时内不重复查；
   // 切回前台时同样补查（App 在后台被挂起期间不会自己查）
   if (!lockState.locked) maybeAutoCheckShelfUpdates(showToast);
@@ -332,8 +383,12 @@ onMounted(async () => {
   installHistoryTrap();
 });
 function onVisibilityForAutoCheck() {
-  if (document.visibilityState === "visible" && !lockState.locked) {
-    maybeAutoCheckShelfUpdates(showToast);
+  if (document.visibilityState === "visible") {
+    // 回前台保持沉浸：原生状态可能被系统重置，强制重新下发
+    void refreshImmersive();
+    if (!lockState.locked) maybeAutoCheckShelfUpdates(showToast);
+  } else {
+    void suspendImmersive(); // 切后台恢复系统栏
   }
 }
 onBeforeUnmount(() => {
@@ -561,5 +616,5 @@ function openReaderFromHistory(
     </div>
   </div>
 
-  <div v-if="toast" class="app-toast">{{ toast }}</div>
+  <div v-if="toast" class="app-toast" @click="onToastClick">{{ toast }}</div>
 </template>

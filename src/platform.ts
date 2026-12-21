@@ -320,10 +320,19 @@ export async function imageCacheStats(): Promise<CacheStats | null> {
   return invoke<CacheStats>("cache_stats", {});
 }
 
-/** 清空图片缓存，返回清掉的字节数；浏览器预览返回 null。 */
-export async function clearImageCache(): Promise<number | null> {
+/** 清空图片缓存（已下载章节图片保留），返回清掉的字节数；浏览器预览返回 null。 */
+export async function clearImageCache(protectedUrls: string[] = []): Promise<number | null> {
   if (!isTauri) return null;
-  return invoke<number>("clear_image_cache", {});
+  return invoke<number>("clear_image_cache", { protectedUrls });
+}
+
+/** 图片缓存上限淘汰（最旧先删，已下载章节图片保留）；浏览器预览返回 null。 */
+export async function trimImageCache(
+  limitBytes: number,
+  protectedUrls: string[] = [],
+): Promise<number | null> {
+  if (!isTauri || limitBytes <= 0) return null;
+  return invoke<number>("trim_image_cache", { limitBytes, protectedUrls });
 }
 
 /**
