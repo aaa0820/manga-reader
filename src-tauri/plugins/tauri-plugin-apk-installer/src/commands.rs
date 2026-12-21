@@ -1,0 +1,88 @@
+use tauri::{command, AppHandle, Runtime};
+
+use crate::models::*;
+use crate::ApkInstallerExt;
+use crate::Result;
+
+#[command]
+pub(crate) async fn install_apk<R: Runtime>(
+    app: AppHandle<R>,
+    payload: InstallRequest,
+) -> Result<InstallResponse> {
+    app.apk_installer().install_apk(payload)
+}
+
+#[command]
+pub(crate) async fn open_install_settings<R: Runtime>(app: AppHandle<R>) -> Result<()> {
+    app.apk_installer().open_install_settings()
+}
+
+#[command]
+pub(crate) async fn set_immersive<R: Runtime>(
+    app: AppHandle<R>,
+    payload: ImmersiveRequest,
+) -> Result<()> {
+    app.apk_installer().set_immersive(payload)
+}
+
+#[command]
+pub(crate) async fn tts_engines<R: Runtime>(app: AppHandle<R>) -> Result<TtsEnginesResponse> {
+    app.apk_installer().tts_engines()
+}
+
+#[command]
+pub(crate) async fn tts_init<R: Runtime>(
+    app: AppHandle<R>,
+    payload: TtsInitRequest,
+) -> Result<TtsVoicesResponse> {
+    app.apk_installer().tts_init(payload)
+}
+
+#[command]
+pub(crate) async fn tts_voices<R: Runtime>(app: AppHandle<R>) -> Result<TtsVoicesResponse> {
+    app.apk_installer().tts_voices()
+}
+
+#[command]
+pub(crate) async fn tts_speak<R: Runtime>(
+    app: AppHandle<R>,
+    payload: TtsSpeakRequest,
+) -> Result<()> {
+    app.apk_installer().tts_speak(payload)
+}
+
+#[command]
+pub(crate) async fn tts_stop<R: Runtime>(app: AppHandle<R>) -> Result<()> {
+    app.apk_installer().tts_stop()
+}
+
+#[command]
+pub(crate) async fn set_keep_awake<R: Runtime>(
+    app: AppHandle<R>,
+    payload: KeepAwakeRequest,
+) -> Result<()> {
+    app.apk_installer().set_keep_awake(payload)
+}
+
+#[command]
+pub(crate) async fn set_orientation<R: Runtime>(
+    app: AppHandle<R>,
+    payload: OrientationRequest,
+) -> Result<()> {
+    app.apk_installer().set_orientation(payload)
+}
+
+#[command]
+pub(crate) async fn set_volume_keys<R: Runtime>(
+    app: AppHandle<R>,
+    payload: VolumeKeysRequest,
+) -> Result<()> {
+    app.apk_installer().set_volume_keys(payload)
+}
+
+#[command]
+pub(crate) async fn network_info<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<NetworkInfoResponse> {
+    app.apk_installer().network_info()
+}

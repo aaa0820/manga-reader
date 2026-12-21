@@ -1,0 +1,85 @@
+use serde::de::DeserializeOwned;
+use tauri::{
+    plugin::{PluginApi, PluginHandle},
+    AppHandle, Runtime,
+};
+
+use crate::models::*;
+
+pub fn init<R: Runtime, C: DeserializeOwned>(
+    _app: &AppHandle<R>,
+    api: PluginApi<R, C>,
+) -> crate::Result<ApkInstaller<R>> {
+    #[cfg(target_os = "android")]
+    let handle = api.register_android_plugin(
+        "io.github.aaa0820.apkinstaller",
+        "ApkInstallerPlugin",
+    )?;
+    #[cfg(not(target_os = "android"))]
+    let handle = {
+        let _ = api;
+        return Err(crate::Error::Message("应用内安装只支持安卓".to_string()));
+    };
+    Ok(ApkInstaller(handle))
+}
+
+/// Access to the apk-installer APIs.
+pub struct ApkInstaller<R: Runtime>(PluginHandle<R>);
+
+impl<R: Runtime> ApkInstaller<R> {
+    pub fn install_apk(&self, payload: InstallRequest) -> crate::Result<InstallResponse> {
+        self.0.run_mobile_plugin("installApk", payload).map_err(Into::into)
+    }
+
+    pub fn set_immersive(&self, payload: ImmersiveRequest) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin::<()>("setImmersive", payload)
+            .map_err(Into::into)
+    }
+
+    pub fn tts_engines(&self) -> crate::Result<TtsEnginesResponse> {
+        self.0.run_mobile_plugin("ttsEngines", ()).map_err(Into::into)
+    }
+
+    pub fn tts_init(&self, payload: TtsInitRequest) -> crate::Result<TtsVoicesResponse> {
+        self.0.run_mobile_plugin("ttsInit", payload).map_err(Into::into)
+    }
+
+    pub fn tts_voices(&self) -> crate::Result<TtsVoicesResponse> {
+        self.0.run_mobile_plugin("ttsVoices", ()).map_err(Into::into)
+    }
+
+    pub fn tts_speak(&self, payload: TtsSpeakRequest) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin::<()>("ttsSpeak", payload)
+            .map_err(Into::into)
+    }
+
+    pub fn tts_stop(&self) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin::<()>("ttsStop", ())
+            .map_err(Into::into)
+    }
+
+    pub fn set_keep_awake(&self, payload: KeepAwakeRequest) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("setKeepAwake", payload).map_err(Into::into)
+    }
+
+    pub fn set_orientation(&self, payload: OrientationRequest) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("setOrientation", payload).map_err(Into::into)
+    }
+
+    pub fn set_volume_keys(&self, payload: VolumeKeysRequest) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("setVolumeKeys", payload).map_err(Into::into)
+    }
+
+    pub fn network_info(&self) -> crate::Result<NetworkInfoResponse> {
+        self.0.run_mobile_plugin("networkInfo", ()).map_err(Into::into)
+    }
+
+    pub fn open_install_settings(&self) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin::<()>("openInstallSettings", ())
+            .map_err(Into::into)
+    }
+}
