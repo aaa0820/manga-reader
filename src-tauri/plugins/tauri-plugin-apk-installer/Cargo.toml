@@ -1,0 +1,16 @@
+[package]
+name = "tauri-plugin-apk-installer"
+version = "0.1.0"
+authors = ["manga-reader contributors"]
+description = "漫读 App 内更新：调起安卓系统安装器安装已下载的 APK"
+edition = "2021"
+rust-version = "1.77"
+links = "tauri-plugin-apk-installer"
+
+[dependencies]
+tauri = { version = "2" }
+serde = "1"
+thiserror = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
