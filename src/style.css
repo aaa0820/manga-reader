@@ -1077,8 +1077,8 @@ button:focus-visible, input:focus-visible {
 .part-title { font-size: 16px; font-weight: 700; margin: 18px 0 12px; }
 .load-more-row { display: flex; justify-content: center; padding: 10px 0 4px; }
 
-/* 首页全幅大图轮播：同图模糊垫底贴边铺满，前景封面完整显示不裁切，
-   底部淡出到页面背景，标题/指示点居中 */
+/* 首页全幅大图轮播：封面 cover 铺满裁切，底部淡出到页面背景，
+   标题/指示点居中 */
 .home-carousel {
   position: relative;
   overflow: hidden;
@@ -1102,9 +1102,8 @@ button:focus-visible, input:focus-visible {
      导致当前张右移、左侧露一条上一张的边；钉死宽度严丝合缝 */
   min-width: 0;
   max-width: 100%;
-  /* 高度给完整封面留够纵向空间：顶部胶囊区 + 约 3:4 封面 + 底部标题淡出区 */
-  height: clamp(440px, 56vh, 600px);
-  height: clamp(440px, 56dvh, 600px);
+  height: clamp(340px, 48vh, 540px);
+  height: clamp(340px, 48dvh, 540px);
   padding: 0;
   border: none;
   background: var(--surface-2);
@@ -1112,34 +1111,17 @@ button:focus-visible, input:focus-visible {
   overflow: hidden;
   -webkit-tap-highlight-color: transparent;
 }
-/* 垫底：同图放大模糊填满全幅，保留毛玻璃氛围；放大避免模糊边缘露白 */
-.carousel-slide img.carousel-bg {
+/* 封面铺满整个轮播区，超出部分裁切；偏上对齐保主体/人脸 */
+.carousel-slide img.carousel-cover {
   position: absolute; inset: 0;
   width: 100%; height: 100%;
   max-width: 100%;
   object-fit: cover;
-  object-position: center;
+  object-position: center 28%;
   display: block;
-  filter: blur(30px) saturate(1.25);
-  transform: scale(1.18);
-  opacity: 0.62;
 }
-/* 前景：封面完整显示（竖图/横图都不裁不变形）。
-   顶部让开浮层胶囊不压主体，底部让开标题淡出区不压图 */
-.carousel-slide img.carousel-cover {
-  position: absolute;
-  top: calc(var(--safe-top) + 66px);
-  left: 18px;
-  width: calc(100% - 36px);
-  height: calc(100% - var(--safe-top) - 134px);
-  max-width: calc(100% - 36px);
-  object-fit: contain;
-  object-position: center;
-  display: block;
-  filter: drop-shadow(0 18px 36px rgba(16, 20, 36, 0.30));
-}
-/* 底部渐变淡出到页面背景（浅/深主题各自背景色）：垫在前景封面之下，
-   只淡模糊垫底层、不洗封面；顶部轻微淡入保状态栏可读 */
+/* 底部渐变淡出到页面背景（浅/深主题各自背景色）保标题可读；
+   顶部轻微淡入保胶囊/状态栏可读 */
 .carousel-fade {
   position: absolute; inset: 0;
   pointer-events: none;
@@ -1196,8 +1178,8 @@ button:focus-visible, input:focus-visible {
 }
 .carousel-dot.active { width: 22px; background: var(--text); }
 .carousel-skeleton {
-  height: calc(clamp(440px, 56vh, 600px) + 96px);
-  height: calc(clamp(440px, 56dvh, 600px) + 96px);
+  height: calc(clamp(340px, 48vh, 540px) + 96px);
+  height: calc(clamp(340px, 48dvh, 540px) + 96px);
   margin: 0 calc(-1 * var(--page-pad)) 16px;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -5318,9 +5300,9 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 .chip-row-sections .chip{flex:none;white-space:nowrap}
 .chip-row-sections.expanded{flex-wrap:wrap;overflow-x:visible}
 .chip-expand{color:var(--primary,#e5484d);font-weight:700}
-/* 状态栏遮罩：轮播标题滚动时不压状态栏 */
-.home-page::before{content:"";position:fixed;top:0;left:0;right:0;height:var(--safe-top);background:var(--bg);z-index:4;pointer-events:none}
-.page:not(.home-page):not(.detail-page)::before{content:"";position:fixed;top:0;left:0;right:0;height:var(--safe-top);background:var(--bg);z-index:4;pointer-events:none}
+/* 不要状态栏遮罩条：全 App 沉浸藏栏、内容铺到屏幕边缘，
+   固定 ::before 背景条会在轮播/各页顶部刷出一条白条（v1.0.190 真机反馈）。
+   各页标题已有 safe-top 内边距避开临时唤出的状态栏。 */
 
 /* 章节分组 chips + 详情状态栏遮罩 */
 .detail-ch-groups{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:2px 0 10px;margin-left:calc(-1 * var(--page-pad));margin-right:calc(-1 * var(--page-pad));padding-left:var(--page-pad);padding-right:var(--page-pad)}

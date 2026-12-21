@@ -220,7 +220,7 @@ export function enhancePageImage(
   targetWidth: number,
 ): Promise<string | null> {
   const url = page.url;
-  const key = `${level}|${targetWidth}|${url}|${page.descrambleNum ?? 0}|${page.modifyImage?.length ?? 0}`;
+  const key = `${level}|${targetWidth}|${url}|${page.onResponse ? 1 : 0}|${page.descrambleNum ?? 0}|${page.modifyImage?.length ?? 0}`;
   const hit = enhanceCache.get(key);
   if (hit) {
     // LRU：命中挪到队尾

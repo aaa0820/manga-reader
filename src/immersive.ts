@@ -17,12 +17,11 @@ export const immersiveSupported = isTauri && isAndroid;
 
 interface Bars { hideStatus: boolean; hideNav: boolean }
 let current: Bars = { hideStatus: false, hideNav: false };
-let failed = false;
 let appDesired: Bars = { hideStatus: false, hideNav: false };
 let readerOverride: Bars | null = null;
 
 async function applyBars(target: Bars, force = false): Promise<boolean> {
-  if (!immersiveSupported || failed) return false;
+  if (!immersiveSupported) return false;
   if (!force && current.hideStatus === target.hideStatus && current.hideNav === target.hideNav) {
     return true;
   }
@@ -34,8 +33,8 @@ async function applyBars(target: Bars, force = false): Promise<boolean> {
     });
     return true;
   } catch {
-    // 命令不存在（旧包/插件没编进去）：静默降级，后续不再重试刷屏
-    failed = true;
+    // 命令失败（启动竞态/旧包）：静默降级但不永久锁死，
+    // 回前台 refreshImmersive / 切页时会重试，避免一次失败整程不沉浸
     current = { hideStatus: false, hideNav: false };
     return false;
   }

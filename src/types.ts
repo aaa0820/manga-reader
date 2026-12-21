@@ -68,6 +68,18 @@ export interface PageImage {
    * 脚本等价但不用执行脚本，保存/CBZ 导出走 Rust 同算法。
    */
   descrambleNum?: number;
+  /**
+   * 源声明的响应字节变换（Venera onImageLoad 的 onResponse）：
+   * 宿主取到原始字节后在 JS 侧调用，返回值当图片字节用。
+   * 典型用途是加密图解密（漫蛙2Plus AES-256-CBC）。
+   * 函数不可序列化：下载记录里不存它，下载时变换后明文落
+   * Rust 图片缓存，记录只留 onResponseDone 标记。
+   */
+  onResponse?: (
+    data: ArrayBuffer,
+  ) => ArrayBuffer | Uint8Array | Promise<ArrayBuffer | Uint8Array>;
+  /** 下载记录标记：该页已变换、明文在图片缓存里（离线直读） */
+  onResponseDone?: boolean;
 }
 
 /** 首页发现页的一个分区（如热门 / 最近更新 / 分类 / 排行榜） */

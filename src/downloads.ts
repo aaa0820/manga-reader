@@ -10,9 +10,9 @@
  * 把源站打到限流。取消在页与页之间生效（正在抓的那一页抓完才停）。
  */
 import { reactive } from "vue";
-import { isTauri, resolveImageUrl, trimImageCache } from "./platform";
+import { isTauri, resolveImageUrl, storeCachedImage, trimImageCache } from "./platform";
 import { networkInfo } from "./nativeReader";
-import { needsImageModify, resolvePageImageUrl } from "./imageModify";
+import { needsImageModify, pageImageBlob, resolvePageImageUrl } from "./imageModify";
 import { getSource } from "./sources";
 import { settings } from "./store";
 import type { Chapter, PageImage } from "./types";
@@ -372,20 +372,37 @@ async function runTask(task: DownloadTask) {
     const pages = await getSource(task.sourceId).pages(task.chapter.id, task.mangaId);
     if (!pages.length) throw new Error("这一话没有图片");
     task.totalPages = pages.length;
+    const storedPages: PageImage[] = [];
     for (const [i, page] of pages.entries()) {
       if (cancelRequested.has(task.key)) throw new Error("下载已取消");
       task.donePages = i;
       syncProgressText(task);
-      const resolved = await resolveImageUrl(page.url, page.headers);
-      if (isTauri && resolved === page.url && !page.url.startsWith("data:")) {
-        throw new Error(`第 ${i + 1} 页图片下载失败（源站拦截或网络问题）`);
-      }
-      // 解扰页：原图已落磁盘缓存，记录里带条带数/脚本，
-      // 离线阅读时前端从缓存原图改写；下载时先实跑一遍改写
-      // 验证能解扰（失败让整话下载报错，不存一话乱序图），
-      // 结果进会话缓存，打开阅读直接命中
-      if (needsImageModify(page)) {
-        await resolvePageImageUrl(page);
+      if (page.onResponse) {
+        // 加密图：密文过不了 Rust 魔数校验，先取原始字节在
+        // JS 侧变换（含条带/脚本像素改写），明文落图片缓存；
+        // 记录不存函数/改写声明，只留 onResponseDone，离线
+        // 直读缓存明文。变换失败整话报错，不存一话密文。
+        const blob = await pageImageBlob(page);
+        await storeCachedImage(
+          page.url, new Uint8Array(await blob.arrayBuffer()));
+        storedPages.push({
+          url: page.url,
+          headers: page.headers,
+          onResponseDone: true,
+        });
+      } else {
+        const resolved = await resolveImageUrl(page.url, page.headers);
+        if (isTauri && resolved === page.url && !page.url.startsWith("data:")) {
+          throw new Error(`第 ${i + 1} 页图片下载失败（源站拦截或网络问题）`);
+        }
+        // 解扰页：原图已落磁盘缓存，记录里带条带数/脚本，
+        // 离线阅读时前端从缓存原图改写；下载时先实跑一遍改写
+        // 验证能解扰（失败让整话下载报错，不存一话乱序图），
+        // 结果进会话缓存，打开阅读直接命中
+        if (needsImageModify(page)) {
+          await resolvePageImageUrl(page);
+        }
+        storedPages.push(page);
       }
       task.donePages = i + 1;
     }
@@ -397,7 +414,7 @@ async function runTask(task: DownloadTask) {
       coverUrl: task.coverUrl,
       chapterId: task.chapter.id,
       chapterTitle: task.chapterTitle,
-      pages,
+      pages: storedPages,
       downloadedAt: Date.now(),
     };
     downloads[task.key] = record;

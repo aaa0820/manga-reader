@@ -1,5 +1,7 @@
 /**
- * 源声明的图片改写（Venera onImageLoad 的 modifyImage / descrambleNum）。
+ * 源声明的图片改写（Venera onImageLoad 的 onResponse / modifyImage /
+ * descrambleNum）。onResponse 是字节变换（加密图解密），在像素改写
+ * 之前执行；封面通道的 onResponse 在 platform.resolveImageUrl。
  *
  * 典型场景：禁漫类站点正文图被切成横条乱序下发，源在 onImageLoad 里
  * 逐图声明条带数（descrambleNum）或 modifyImage 脚本，宿主取图后
@@ -16,7 +18,9 @@
  * 脚本哈希/目标宽），大图（960x2249 级）canvas drawImage 条带
  * 拷贝是 GPU/合成器活，不逐像素算；失败抛错由调用方回退原图。
  */
-import { imageDataUrl, resolveImageUrl } from "./platform";
+import {
+  applyOnResponse, fetchImageBytes, imageDataUrl, imageMimeOf, resolveImageUrl,
+} from "./platform";
 import type { PageImage } from "./types";
 
 export interface ImageModifySpec {
@@ -32,8 +36,18 @@ function isGifUrl(url: string): boolean {
   return /\.gif($|[?#])/i.test(url);
 }
 
-/** 这页是否需要改写（GIF 与条带数 ≤1 且无脚本时直通）。 */
+/**
+ * 这页是否需要改写。onResponse 字节变换（加密图解密）最先执行，
+ * GIF 也不豁免；条带解扰/脚本改写对 GIF 直通（canvas 冻首帧）。
+ */
 export function needsImageModify(page: PageImage): boolean {
+  if (page.onResponse) return true;
+  if (isGifUrl(page.url)) return false;
+  return (page.descrambleNum ?? 0) > 1 || !!page.modifyImage?.trim();
+}
+
+/** 是否有像素级改写（条带/脚本），与 onResponse 字节变换区分。 */
+function needsPixelModify(page: PageImage): boolean {
   if (isGifUrl(page.url)) return false;
   return (page.descrambleNum ?? 0) > 1 || !!page.modifyImage?.trim();
 }
@@ -226,7 +240,31 @@ function specKey(page: PageImage): string {
   const script = page.modifyImage ?? "";
   let h = 0;
   for (let i = 0; i < script.length; i += 31) h = (h * 33 + script.charCodeAt(i)) | 0;
-  return `${page.descrambleNum ?? 0}|${script.length}:${h}`;
+  return `${page.onResponse ? 1 : 0}|${page.descrambleNum ?? 0}|${script.length}:${h}`;
+}
+
+/**
+ * 取一页的原始图片 Blob：有 onResponse 时取原始字节（密文）
+ * 在 JS 侧变换；没有时走 imageDataUrl（Rust 缓存原图）。
+ * 变换结果校验图片魔数，非图片抛错不显示坏图。
+ */
+async function pageRawBlob(page: PageImage): Promise<Blob> {
+  if (page.onResponse) {
+    const raw = await fetchImageBytes(page.url, page.headers ?? {});
+    const plain = await applyOnResponse(page.onResponse, raw);
+    return new Blob([plain as BlobPart], { type: imageMimeOf(plain) });
+  }
+  const dataUrl = await imageDataUrl(page.url, page.headers ?? {});
+  return (await fetch(dataUrl)).blob();
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("图片读取失败"));
+    reader.readAsDataURL(blob);
+  });
 }
 
 const objectUrlCache = new Map<string, Promise<string>>();
@@ -253,7 +291,12 @@ export function resolvePageImageUrl(
     return hit;
   }
   const task = withModifySlot(async () => {
-    const dataUrl = await imageDataUrl(page.url, page.headers ?? {});
+    const rawBlob = await pageRawBlob(page);
+    // 只有 onResponse 变换、无像素改写：变换后原图直出，
+    // 不经 canvas 重编码（保画质/动图）；有条带/脚本才改写，
+    // maxWidth 降采样在改写时一并做。
+    if (!needsPixelModify(page)) return URL.createObjectURL(rawBlob);
+    const dataUrl = await blobToDataUrl(rawBlob);
     const blob = await modifyImageBlob(dataUrl, modifySpecOf(page), maxWidth);
     return URL.createObjectURL(blob);
   });
@@ -272,22 +315,16 @@ export function resolvePageImageUrl(
   return task;
 }
 
-/** 改写后的整页 Blob（分享/保存脚本型源/CBZ 前端打包用）。 */
+/** 改写后的整页 Blob（分享/保存脚本型源/CBZ 前端打包/下载落盘用）。 */
 export async function pageImageBlob(page: PageImage): Promise<Blob> {
-  const dataUrl = await imageDataUrl(page.url, page.headers ?? {});
-  if (!needsImageModify(page)) return (await fetch(dataUrl)).blob();
+  const rawBlob = await pageRawBlob(page);
+  if (!needsPixelModify(page)) return rawBlob;
+  const dataUrl = await blobToDataUrl(rawBlob);
   return withModifySlot(() => modifyImageBlob(dataUrl, modifySpecOf(page)));
 }
 
 /** 改写后的 data URL（AI 翻译/画质增强/智能暗色取像素用）。 */
 export async function pageImageDataUrl(page: PageImage): Promise<string> {
-  const dataUrl = await imageDataUrl(page.url, page.headers ?? {});
-  if (!needsImageModify(page) || dataUrl.startsWith("data:image/gif")) return dataUrl;
-  const blob = await withModifySlot(() => modifyImageBlob(dataUrl, modifySpecOf(page)));
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error("图片读取失败"));
-    reader.readAsDataURL(blob);
-  });
+  const blob = await pageImageBlob(page);
+  return blobToDataUrl(blob);
 }

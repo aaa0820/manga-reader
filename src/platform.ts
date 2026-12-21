@@ -6,7 +6,7 @@
  * 普通 fetch / 直连图片 URL。
  */
 
-import { lookupImageConfig } from "./imageConfig";
+import { lookupImageConfig, type ImageOnResponse } from "./imageConfig";
 
 interface TauriWindow extends Window {
   __TAURI_INTERNALS__?: unknown;
@@ -176,6 +176,8 @@ export async function httpGetJson<T>(
  */
 /** 同一 URL 的并发请求合并，避免列表页多图重复下载 */
 const inflight = new Map<string, Promise<string>>();
+/** onResponse 变换封面的 object URL 缓存（LRU 64） */
+const transformedCoverCache = new Map<string, Promise<string>>();
 
 const APP_UA =
   "MangaReader/1.0.0 (open-source manga reader; +https://github.com/aaa0820/manga-reader)";
@@ -208,13 +210,92 @@ function withImageUa(url: string, h: Record<string, string>): Record<string, str
 function withRegisteredConfig(
   url: string,
   headers: Record<string, unknown>,
-): { url: string; headers: Record<string, unknown> } {
+): { url: string; headers: Record<string, unknown>; onResponse?: ImageOnResponse } {
   let u = url.startsWith("//") ? `https:${url}` : url;
   const cfg = lookupImageConfig(url) ?? lookupImageConfig(u);
   if (!cfg) return { url: u, headers };
   if (cfg.url) u = cfg.url.startsWith("//") ? `https:${cfg.url}` : cfg.url;
   const hasOwn = Object.keys(headers ?? {}).length > 0;
-  return { url: u, headers: hasOwn ? headers : (cfg.headers ?? headers) };
+  return {
+    url: u,
+    headers: hasOwn ? headers : (cfg.headers ?? headers),
+    onResponse: cfg.onResponse,
+  };
+}
+
+/** 按文件头魔数猜图片 MIME；不是图片返回空串。 */
+export function imageMimeOf(b: Uint8Array): string {
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b.length >= 4 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return "image/gif";
+  if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[8] === 0x57 && b[9] === 0x45) return "image/webp";
+  if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return "image/avif";
+  if (b.length >= 2 && b[0] === 0x42 && b[1] === 0x4d) return "image/bmp";
+  return "";
+}
+
+function base64ToBytes(s: string): Uint8Array {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function bytesToBase64(bytes: Uint8Array): Promise<string> {
+  return blobToBase64(new Blob([bytes as BlobPart]));
+}
+
+/**
+ * 取图片原始字节（不校验是不是图片）：加密图源的密文过不了
+ * Rust cache_image 的魔数校验，onResponse 变换前必须走这里。
+ * Tauri 下 Rust 代抓（带防盗链头、限并发、403 退避与 cache_image
+ * 同通道）以 base64 回传；浏览器预览 fetch。
+ * 不查注册表变换：调用方决定变换（正文页自带 onResponse，
+ * 封面通道在 resolveImageUrl/imageDataUrl 内变换）。
+ */
+export async function fetchImageBytes(
+  url: string,
+  headers: Record<string, unknown> = {},
+): Promise<Uint8Array> {
+  const u = url.startsWith("//") ? `https:${url}` : url;
+  if (isTauri) {
+    const h = withImageUa(u, await normalizeHeaders(headers));
+    const b64 = await invoke<string>("fetch_bytes_base64", { url: u, headers: h });
+    return base64ToBytes(b64);
+  }
+  const h = await normalizeHeaders(headers);
+  const res = await fetch(u, { headers: h });
+  if (!res.ok) throw new Error(`下载图片失败 ${u}: HTTP ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+/**
+ * 把变换后的明文图片写进 Rust 图片缓存（按 URL 索引，与
+ * cache_image 同一文件）：下载/封面变换后落盘，重启后无
+ * onResponse 函数也能命中明文缓存离线显示。浏览器预览无缓存，
+ * 返回 false。明文不是图片时 Rust 拒绝并抛错。
+ */
+export async function storeCachedImage(url: string, bytes: Uint8Array): Promise<boolean> {
+  if (!isTauri) return false;
+  const u = url.startsWith("//") ? `https:${url}` : url;
+  await invoke("store_cached_image", { url: u, dataBase64: await bytesToBase64(bytes) });
+  return true;
+}
+
+/** 执行源的 onResponse 字节变换并校验结果是图片。 */
+export async function applyOnResponse(
+  onResponse: ImageOnResponse,
+  bytes: Uint8Array,
+): Promise<Uint8Array> {
+  const input = bytes.buffer.slice(
+    bytes.byteOffset, bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+  const out = await onResponse(input);
+  const result = out instanceof Uint8Array ? out : new Uint8Array(out);
+  if (!imageMimeOf(result)) {
+    throw new Error("图片变换（onResponse）后仍不是图片，可能是源规则失效或密钥已更换");
+  }
+  return result;
 }
 
 export function resolveImageUrl(
@@ -245,6 +326,35 @@ export function resolveImageUrl(
   const reg = withRegisteredConfig(url, headers);
   url = reg.url;
   headers = reg.headers;
+  // 封面 onResponse 变换（加密图）：取原始字节在 JS 侧变换成
+  // blob 显示，明文顺手落 Rust 缓存，重启后无函数也能命中。
+  // maxWidth 降采样对变换图不做（原图显示，封面尺寸本就不大）。
+  if (reg.onResponse) {
+    const onResponse = reg.onResponse;
+    const key = `onresp|${url}|${JSON.stringify(headers)}`;
+    const hit = transformedCoverCache.get(key);
+    if (hit) return hit;
+    const task = (async () => {
+      const raw = await fetchImageBytes(url, headers);
+      const plain = await applyOnResponse(onResponse, raw);
+      void storeCachedImage(url, plain).catch(() => undefined);
+      return URL.createObjectURL(
+        new Blob([plain as BlobPart], { type: imageMimeOf(plain) }),
+      );
+    })();
+    transformedCoverCache.set(key, task);
+    while (transformedCoverCache.size > 64) {
+      const oldest = transformedCoverCache.keys().next().value;
+      if (oldest === undefined || oldest === key) break;
+      const evicted = transformedCoverCache.get(oldest);
+      transformedCoverCache.delete(oldest);
+      void evicted?.then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
+    }
+    void task.catch(() => {
+      if (transformedCoverCache.get(key) === task) transformedCoverCache.delete(key);
+    });
+    return strict ? task : task.catch(() => url);
+  }
   if (!isTauri) return Promise.resolve(url);
   const task = (async () => {
     const h = withImageUa(url, await normalizeHeaders(headers));
@@ -292,6 +402,12 @@ export async function imageDataUrl(
   const reg = withRegisteredConfig(url, headers);
   url = reg.url;
   headers = reg.headers;
+  if (reg.onResponse) {
+    const plain = await applyOnResponse(
+      reg.onResponse, await fetchImageBytes(url, headers),
+    );
+    return `data:${imageMimeOf(plain)};base64,${await bytesToBase64(plain)}`;
+  }
   if (isTauri) {
     const h = withImageUa(url, await normalizeHeaders(headers));
     return invoke<string>("image_data_url", { url, headers: h });

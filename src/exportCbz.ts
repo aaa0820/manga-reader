@@ -147,9 +147,13 @@ export async function exportChapterCbz(rec: DownloadedChapter): Promise<string> 
   if (!rec.pages.length) throw new Error("这一话没有已下载的页面");
   if (!isTauri) return exportInBrowser(rec);
   // 只有 modifyImage 脚本、没有条带数的页 Rust 改不了，
-  // 前端逐页改写后打包落盘；条带数页走 Rust 同算法重排
+  // 前端逐页改写后打包落盘；条带数页走 Rust 同算法重排。
+  // 带 onResponse 函数的页（未走下载落盘）同理走前端变换；
+  // 已下载的加密页记录只有 onResponseDone、明文在图片缓存，
+  // Rust 直接打包明文。
   const scriptOnly = rec.pages.some(
-    (p) => needsImageModify(p) && !(p.descrambleNum && p.descrambleNum > 1),
+    (p) => p.onResponse
+      || (needsImageModify(p) && !(p.descrambleNum && p.descrambleNum > 1)),
   );
   if (scriptOnly) return exportInBrowser(rec);
   return tauriInvoke<string>("export_cbz", {
