@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { listSources } from "../sources";
-import { ACCENTS, settings, setAccent, setHomeSource, setTheme } from "../store";
+import { ACCENTS, homeSourceIdFor, settings, setAccent, setContentMode, setHomeSource, setTheme } from "../store";
 import type { MangaSummary } from "../types";
 import MangaCard from "../components/MangaCard.vue";
 import HomeCarousel from "../components/HomeCarousel.vue";
@@ -19,11 +19,15 @@ const emit = defineEmits<{
   goRepo: [];
 }>();
 
-const sources = computed(() => listSources());
+const sources = computed(() => listSources(settings.contentMode));
+const allSourceCount = computed(() => listSources().length);
+const isNovel = computed(() => settings.contentMode === "novel");
+const modeLabel = computed(() => isNovel.value ? "小说" : "漫画");
+const sourceLabel = computed(() => isNovel.value ? "书源" : "漫画源");
 
 /** 当前首页源：设置里选的（且有 explore），否则第一个有 explore 的插件源；无源时 undefined */
 const current = computed(() => {
-  const picked = sources.value.find((s) => s.id === settings.homeSourceId);
+  const picked = sources.value.find((s) => s.id === homeSourceIdFor(settings.contentMode));
   if (picked?.explore?.length) return picked;
   return sources.value.find((s) => s.explore?.length) ?? sources.value[0];
 });
@@ -31,7 +35,7 @@ const sections = computed(() => current.value?.explore ?? []);
 
 /** 首页源指向已删除的源（如旧演示源）时，自动改记为第一个插件源（优先有 explore 的） */
 watch(
-  [sources, () => settings.homeSourceId],
+  [sources, () => homeSourceIdFor(settings.contentMode)],
   ([list, pickedId]) => {
     if (!pickedId || !list.length) return;
     if (list.some((s) => s.id === pickedId)) return;
@@ -75,12 +79,12 @@ watch([showPicker, showQuick], ([picker, quick]) => {
 });
 onBeforeUnmount(() => unregisterOverlay?.());
 
-/** 快捷入口：分类跳到第一个带分类的分区，没有就回第一个分区 */
-function goCategories() {
+/** 快捷入口「切换」：漫画/小说两体系互切，首页源切到该体系上次用的源 */
+function switchMode() {
   showQuick.value = false;
-  const i = sections.value.findIndex((sec) => sec.categories?.length);
-  pickSection(i >= 0 ? i : 0);
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  setContentMode(isNovel.value ? "comic" : "novel");
+  sectionIdx.value = 0; categoryIdx.value = 0;
+  window.scrollTo({ top: 0 });
 }
 function quickAction(fn: () => void) {
   showQuick.value = false;
@@ -269,7 +273,7 @@ onMounted(() => {
       <div class="home-top-capsule">
         <button
           class="home-source-btn" aria-label="快捷入口"
-          @click="sources.length ? (showQuick = true) : emit('goRepo')"
+          @click="allSourceCount ? (showQuick = true) : emit('goRepo')"
         >
           <span class="home-source-icon"><Icon name="grid" :size="20" /></span>
           <span class="home-source-name">{{ current?.name ?? "未添加源" }}</span>
@@ -308,9 +312,10 @@ onMounted(() => {
 
     <div v-if="!sources.length" class="empty-state">
       <div class="empty-icon"><Icon name="compass" :size="34" /></div>
-      <div class="empty-title">还没有漫画源</div>
-      <p>软件本身不带漫画内容，去插件仓库安装一个源就能开始看。</p>
+      <div class="empty-title">还没有{{ sourceLabel }}</div>
+      <p>软件本身不带{{ modeLabel }}内容，去插件仓库安装一个{{ sourceLabel }}就能开始看。</p>
       <button class="btn-tonal" @click="emit('goRepo')">去插件仓库安装</button>
+      <button v-if="allSourceCount" class="btn-tonal" @click="switchMode">切换到{{ isNovel ? "漫画" : "小说" }}</button>
     </div>
 
     <div v-else-if="loading" class="manga-grid" aria-label="加载中">
@@ -331,7 +336,7 @@ onMounted(() => {
     <div v-else-if="!sections.length" class="empty-state">
       <div class="empty-icon"><Icon name="compass" :size="34" /></div>
       <div class="empty-title">这个源没有发现页</div>
-      <p>点左上角换一个源，或点底部搜索找漫画。</p>
+      <p>点左上角换一个源，或点底部搜索找{{ modeLabel }}。</p>
     </div>
 
     <template v-else>
@@ -390,16 +395,16 @@ onMounted(() => {
 
     <!-- 切换漫画源：底部弹层 -->
     <div v-if="showPicker" class="sheet-mask" @click.self="showPicker = false">
-      <section class="source-sheet" role="dialog" aria-label="切换漫画源">
+      <section class="source-sheet" role="dialog" aria-label="切换源">
         <div class="sheet-handle" aria-hidden="true"></div>
         <div class="sheet-head">
           <div class="sheet-head-main">
-            <h2>切换漫画源</h2>
+            <h2>切换{{ sourceLabel }}</h2>
             <p>共 {{ sources.length }} 个</p>
           </div>
           <button
             class="sheet-round-btn"
-            aria-label="漫画源管理"
+            aria-label="源管理"
             @click="showPicker = false; emit('goSources')"
           >
             <Icon name="settings" :size="20" />
@@ -452,7 +457,7 @@ onMounted(() => {
           <span class="home-source-icon"><Icon name="grid" :size="16" /></span>
           <span class="quick-source-main">
             <span class="quick-source-name">{{ current?.name ?? "未添加源" }}</span>
-            <small>{{ sources.length }} 个源 · 轻点切换漫画源</small>
+            <small>{{ sources.length }} 个{{ sourceLabel }} · 轻点切换{{ sourceLabel }}</small>
           </span>
           <Icon name="chevronRight" :size="18" class="quick-source-chev" />
         </button>
@@ -472,8 +477,8 @@ onMounted(() => {
           <button class="quick-item" @click="quickAction(() => emit('goLatest'))">
             <span class="quick-circle"><Icon name="sparkles" :size="19" /></span>最新
           </button>
-          <button class="quick-item" @click="goCategories">
-            <span class="quick-circle"><Icon name="grid" :size="16" /></span>全部分类
+          <button class="quick-item" @click="switchMode">
+            <span class="quick-circle"><Icon name="swap" :size="19" /></span>切换{{ isNovel ? "漫画" : "小说" }}
           </button>
           <button class="quick-item" @click="quickAction(() => loadFirst(true))">
             <span class="quick-circle"><Icon name="refresh" :size="19" /></span>刷新

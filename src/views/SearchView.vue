@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { t } from "../i18n";
+import { settings } from "../store";
 import { getSource, listSources } from "../sources";
 import type { MangaSummary } from "../types";
 import MangaCard from "../components/MangaCard.vue";
@@ -29,7 +30,7 @@ const MODE_KEY = "manga-reader.search-source.v1";
 const AGG_CONCURRENCY = 4;
 const AGG_TIMEOUT_MS = 45_000;
 
-const sources = computed(() => listSources());
+const sources = computed(() => listSources(settings.contentMode));
 const canAggregate = computed(() => sources.value.length >= 2);
 
 function initialSelection(): string {

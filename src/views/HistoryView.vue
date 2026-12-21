@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { t } from "../i18n";
-import { clearHistory, deleteProgress, store } from "../store";
+import { deleteProgress, settings, store } from "../store";
 import { getSource } from "../sources";
 import type { Chapter } from "../types";
 import CachedImage from "../components/CachedImage.vue";
@@ -32,6 +32,11 @@ const items = computed(() => {
   // 书架先建索引，避免每条历史线性扫书架（O(n²)）
   const shelfMap = new Map(store.shelf.map((i) => [`${i.sourceId}:${i.mangaId}`, i]));
   return Object.values(store.progress)
+    .filter((p) => {
+      let kind = p.kind;
+      if (!kind) { try { kind = getSource(p.sourceId).type; } catch { kind = "comic"; } }
+      return (kind ?? "comic") === settings.contentMode;
+    })
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .map((p) => {
       const onShelf = shelfMap.get(`${p.sourceId}:${p.mangaId}`);
@@ -58,14 +63,18 @@ const active = computed<Item | undefined>(
   () => flowItems.value[Math.min(activeIdx.value, flowItems.value.length - 1)],
 );
 
-/** 整体进度百分比：有总话数才算（话内页数有则细化），没有返回 null */
+/**
+ * 进度百分比：进度条紧跟「第 X 页 / 共 Y 页」，算的是本话页进度
+ * （第 3/78 页 ≈ 4%）；旧的全书比例在第 1 话时恒为 0%，看着像坏了。
+ * 没有总页数时退回全书话数比例，都没有返回 null。
+ */
 function percent(item: Item): number | null {
+  if (item.pageTotal && item.pageTotal > 0) {
+    const ratio = Math.min((item.pageIndex + 1) / item.pageTotal, 1);
+    return Math.max(0, Math.min(100, Math.round(ratio * 100)));
+  }
   if (!item.chapterTotal || item.chapterIndex == null) return null;
-  const inChapter =
-    item.pageTotal && item.pageTotal > 0
-      ? Math.min(item.pageIndex / item.pageTotal, 1)
-      : 0;
-  const ratio = (item.chapterIndex + inChapter) / item.chapterTotal;
+  const ratio = (item.chapterIndex + 1) / item.chapterTotal;
   return Math.max(0, Math.min(100, Math.round(ratio * 100)));
 }
 
@@ -178,7 +187,7 @@ function onClearAll() {
   clearTimeout(clearTimer);
   confirmClear.value = false;
   exitSelectMode();
-  clearHistory();
+  for (const item of items.value) deleteProgress(item.sourceId, item.mangaId); // 只清当前体系
 }
 watch(() => flowItems.value.length, remeasureAndUpdate);
 
@@ -207,6 +216,16 @@ function exitSelectMode() {
   confirmBatchDelete.value = false;
   clearTimeout(batchTimer);
 }
+/* 多选时大封面区收起（列表直接顶上来）；退出后 coverflow 重挂，
+   恢复到原来那张并重新量几何 */
+watch(selectMode, (on) => {
+  if (on) return;
+  void nextTick(() => {
+    measureFlow();
+    scrollToIdx(activeIdx.value, false);
+    updateFlow();
+  });
+});
 function toggleSelect(item: Item) {
   const next = new Set(selectedKeys.value);
   const key = itemKey(item);
@@ -314,7 +333,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page">
+  <div class="page history-page" :class="{ selecting: selectMode }">
     <div class="page-head-lg page-head-back">
       <button class="round-btn" aria-label="返回首页" @click="emit('back')">
         <Icon name="back" :size="22" />
@@ -322,7 +341,7 @@ onBeforeUnmount(() => {
       <div>
         <h1>{{ t("page.history") }}</h1>
         <p v-if="items.length">{{ items.length }} 条记录 · 接着上次的进度继续看</p>
-        <p v-else>读过的漫画会出现在这里</p>
+        <p v-else>读过的{{ settings.contentMode === "novel" ? "小说" : "漫画" }}会出现在这里</p>
       </div>
       <span class="spacer"></span>
       <button
@@ -339,14 +358,14 @@ onBeforeUnmount(() => {
       v-if="items.length === 0"
       icon="history"
       title="还没有阅读记录"
-      desc="读过的漫画会出现在这里，方便接着上次的进度继续看"
-      action-label="去搜索漫画"
+      desc="读过的内容会出现在这里，方便接着上次的进度继续看"
+      action-label="去搜索"
       @action="emit('goSearch')"
     />
 
     <template v-else>
-      <!-- coverflow -->
-      <div ref="track" class="history-flow" @scroll.passive="onScroll">
+      <!-- coverflow（多选时收起，列表顶上来多露几条） -->
+      <div v-if="!selectMode" ref="track" class="history-flow" @scroll.passive="onScroll">
         <button
           v-for="(item, i) in flowItems"
           :key="`${item.sourceId}:${item.mangaId}`"
@@ -374,7 +393,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div v-if="active" class="history-meta">
+      <div v-if="active && !selectMode" class="history-meta">
         <div class="history-meta-tag">
           <span class="meta-dot"></span>继续阅读
           <span class="meta-time">· {{ timeLabel(active.updatedAt) }}</span>
@@ -475,7 +494,7 @@ onBeforeUnmount(() => {
         <button class="history-select-quick" @click="toggleSelectAll">
           {{ allSelected ? "取消全选" : "全选" }}
         </button>
-        <span class="history-select-count">已选 {{ selectedKeys.size }} 条</span>
+        <span class="spacer"></span>
         <button
           class="history-select-clear"
           :class="{ confirm: confirmClear }"

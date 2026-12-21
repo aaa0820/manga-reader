@@ -7,6 +7,7 @@ import MangaCard from "../components/MangaCard.vue";
 import EmptyState from "../components/EmptyState.vue";
 import Icon from "../components/Icon.vue";
 import { coverBlurred, filterByPrivacy } from "../privacy";
+import { settings } from "../store";
 
 /**
  * 多源最新混排：各启用源的「最新/更新」分区聚合到一页，
@@ -112,7 +113,7 @@ async function loadGroup(group: SourceLatest, seq: number) {
 let loadSeq = 0;
 async function loadAll() {
   const seq = ++loadSeq;
-  const sources = listSources();
+  const sources = listSources(settings.contentMode);
   groups.value = sources.map((source) => ({
     source,
     sectionTitle: "",
@@ -171,7 +172,7 @@ const progress = computed(() =>
 onMounted(loadAll);
 // KeepAlive 回来时源可能增减：源数对不上就重拉
 onActivated(() => {
-  if (!loading.value && groups.value.length !== listSources().length) void loadAll();
+  if (!loading.value && groups.value.length !== listSources(settings.contentMode).length) void loadAll();
 });
 </script>
 

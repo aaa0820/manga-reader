@@ -11,6 +11,8 @@ import {
   removeSourceRepo, setCurrentSourceRepo, type SavedSourceRepo,
 } from "../sourceRepos";
 import { registerBackHandler } from "../back";
+import { settings } from "../store";
+import type { SourceType } from "../types";
 
 /**
  * 插件仓库（参考图）：源库地址卡片 + 搜索扩展名称 + 条目列表，
@@ -24,6 +26,7 @@ const currentUrl = ref(getSavedSourceRepos().currentUrl);
 const entries = ref<RepoEntry[]>([]);
 const loading = ref(false);
 const keyword = ref("");
+const typeFilter = ref<SourceType>(settings.contentMode);
 const msg = ref("");
 const addOpen = ref(false);
 const newRepoUrl = ref("");
@@ -123,11 +126,21 @@ function stateOf(e: RepoEntry): EntryState {
   return "uninstall";
 }
 
+/** 条目体系：type 字段优先；旧索引靠 .json/Legado key/名称描述含小说推断 */
+function entryType(e: RepoEntry): SourceType {
+  if (e.type === "novel" || e.type === "comic") return e.type;
+  const file = e.fileName ?? e.filename ?? e.url ?? "";
+  if (/\.json($|\?)/i.test(file) || e.key?.startsWith("legado:") || /小说|书源/.test(`${e.name} ${e.description ?? ""}`)) return "novel";
+  return "comic";
+}
+const typeCounts = computed(() => ({
+  comic: entries.value.filter((e) => entryType(e) === "comic").length,
+  novel: entries.value.filter((e) => entryType(e) === "novel").length,
+}));
 const visibleEntries = computed(() => {
   const k = keyword.value.trim().toLowerCase();
-  if (!k) return entries.value;
-  return entries.value.filter((e) =>
-    e.name.toLowerCase().includes(k) || (e.description ?? "").toLowerCase().includes(k));
+  return entries.value.filter((e) => entryType(e) === typeFilter.value &&
+    (!k || e.name.toLowerCase().includes(k) || (e.description ?? "").toLowerCase().includes(k)));
 });
 
 function refreshStored() {
@@ -234,6 +247,10 @@ onMounted(() => {
       </template>
       <p v-else class="repo-empty">软件不内置源库。粘贴你自己的源配置库 index.json 地址，点「添加源库」。</p>
 
+      <div class="src-filter repo-type-filter" role="tablist" aria-label="按体系筛选">
+        <button :class="{ active: typeFilter === 'comic' }" @click="typeFilter = 'comic'">漫画源 {{ typeCounts.comic }}</button>
+        <button :class="{ active: typeFilter === 'novel' }" @click="typeFilter = 'novel'">小说书源 {{ typeCounts.novel }}</button>
+      </div>
       <input
         v-model="keyword" class="repo-search" type="search"
         placeholder="搜索扩展名称" :disabled="!entries.length"
@@ -262,7 +279,7 @@ onMounted(() => {
         </div>
       </div>
       <p v-else-if="currentUrl && !loading" class="repo-empty">
-        {{ entries.length ? "没有匹配的扩展" : "这个源库暂时没有条目" }}
+        {{ entries.length ? (typeCounts[typeFilter] ? "没有匹配的扩展" : (typeFilter === "novel" ? "这个源库没有小说书源" : "这个源库没有漫画源")) : "这个源库暂时没有条目" }}
       </p>
       <p class="manager-note repo-note">只安装可信来源的源：源代码会在本机运行并联网请求漫画站点。软件本身不带漫画内容。</p>
     </div>

@@ -19,6 +19,7 @@ import SourceSwitchSheet from "../components/SourceSwitchSheet.vue";
 import type { ChapterHint, SwitchOutcome } from "../switchSource";
 import { registerBackHandler } from "../back";
 import { getPageCache, setPageCache } from "../pageCache";
+import { readingStats, formatDuration } from "../stats";
 
 const props = defineProps<{ sourceId: string; mangaId: string }>();
 const emit = defineEmits<{
@@ -37,6 +38,23 @@ const chapters = ref<Chapter[]>([]);
 const loading = ref(true);
 const error = ref("");
 const descExpanded = ref(false);
+/* 标签默认只显一行（横向溢出隐藏），溢出时才出「展开」；展开后全显可收起 */
+const tagsExpanded = ref(false);
+const tagsOverflow = ref(false);
+const tagsEl = ref<HTMLElement | null>(null);
+function measureTags() {
+  const el = tagsEl.value;
+  if (!el || tagsExpanded.value) return;
+  tagsOverflow.value = el.scrollWidth > el.clientWidth + 1;
+}
+watch(
+  () => detail.value?.tags,
+  () => {
+    tagsExpanded.value = false;
+    tagsOverflow.value = false;
+    void nextTick(measureTags);
+  },
+);
 const menuOpen = ref(false);
 /** 封面主色 "r, g, b"，空 = 回退风格色 */
 const coverRgb = ref("");
@@ -63,6 +81,7 @@ watch(menuOpen, (open) => {
 onBeforeUnmount(() => {
   saveDetailCache();
   window.removeEventListener("scroll", onDetailScroll);
+  window.removeEventListener("resize", measureTags);
   unregisterMenu?.();
   unregisterSelect?.();
   clearTimeout(toastTimer);
@@ -80,6 +99,14 @@ const onShelf = computed(() => isOnShelf(props.sourceId, props.mangaId));
 const sourceName = computed(() => {
   try { return getSource(props.sourceId).name; } catch { return ""; }
 });
+const latestChapterTitle = computed(() => chapters.value[chapters.value.length - 1]?.title ?? "");
+const readDuration = computed(() => {
+  const b = Object.values(readingStats.books).find(x => x.sourceId === props.sourceId && x.mangaId === props.mangaId);
+  return b?.seconds ? formatDuration(b.seconds) : "";
+});
+function scrollToChapters() {
+  document.getElementById("detail-chapters-anchor")?.scrollIntoView({ behavior: "smooth" });
+}
 
 /** 进度章节及之前的都算已读（列表变灰），进度章本身高亮。 */
 const progressIdx = computed(() =>
@@ -475,6 +502,7 @@ function onSwitched(outcome: SwitchOutcome) {
 
 onMounted(() => {
   window.addEventListener("scroll", onDetailScroll, { passive: true });
+  window.addEventListener("resize", measureTags);
   void load();
 });
 </script>
@@ -514,10 +542,41 @@ onMounted(() => {
         </div>
       </div>
 
-      <div v-if="detail" class="detail-head3">
+      <div v-if="detail && isNovel" class="novel-detail-head">
+        <div class="novel-detail-cover">
+          <span class="cover-placeholder"><Icon name="book" :size="36" /></span>
+          <CachedImage v-if="detail.coverUrl" :src="detail.coverUrl" :alt="detail.title" loading="eager" />
+        </div>
+        <div class="novel-detail-info">
+          <h1>{{ detail.title }}</h1>
+          <div class="novel-detail-author">{{ detail.author ?? "作者未知" }}</div>
+          <div v-if="latestChapterTitle" class="novel-detail-latest">最新：{{ latestChapterTitle }}</div>
+          <div v-if="readDuration" class="novel-detail-latest">阅读时长：{{ readDuration }}</div>
+          <div class="novel-detail-tags">
+            <span v-if="chapters.length">共 {{ chapters.length }} 章</span>
+            <span v-if="statusLabel">{{ statusLabel }}</span>
+            <button v-for="t in (detail.tags ?? []).slice(0, 6)" :key="t" @click="emit('search', props.sourceId, t)">{{ t }}</button>
+          </div>
+        </div>
+      </div>
+      <div v-else-if="detail" class="detail-head3">
         <div class="detail-cover3">
           <span class="cover-placeholder"><Icon name="book" :size="44" /></span>
-          <CachedImage v-if="detail.coverUrl" :src="detail.coverUrl" :alt="detail.title" loading="eager" />
+          <!-- 大圆不裁封面：模糊放大层铺满圆，前景 contain 完整显示整张竖封面 -->
+          <CachedImage
+            v-if="detail.coverUrl"
+            class="detail-cover3-blur"
+            :src="detail.coverUrl"
+            loading="eager"
+            aria-hidden="true"
+          />
+          <CachedImage
+            v-if="detail.coverUrl"
+            class="detail-cover3-img"
+            :src="detail.coverUrl"
+            :alt="detail.title"
+            loading="eager"
+          />
         </div>
         <h1 class="detail-title3">{{ detail.title }}</h1>
         <div class="detail-meta3">
@@ -542,8 +601,19 @@ onMounted(() => {
     </div>
 
     <template v-else-if="detail">
-      <div class="detail-body">
-        <div v-if="detail.description" class="desc-block">
+      <div class="detail-body" :class="{ 'novel-detail-body': isNovel }">
+        <template v-if="isNovel">
+          <div class="novel-detail-cards">
+            <button @click="showSwitch = true"><strong>{{ sourceName || "书源" }}</strong><span>书源</span></button>
+            <button @click="scrollToChapters"><strong>{{ chapters.length }} <small>章</small></strong><span>目录</span></button>
+            <button @click="showToast(detail.coverUrl ? '暂无更多图片，只有封面' : '暂无图片')"><strong>{{ detail.coverUrl ? "封面" : "暂无图片" }}</strong><span>图库</span></button>
+          </div>
+          <div v-if="detail.description" class="novel-intro-card">
+            <p :class="{ clamped: descLong && !descExpanded }">{{ detail.description }}</p>
+            <button v-if="descLong" @click="descExpanded = !descExpanded">{{ descExpanded ? "收起" : "展开" }}</button>
+          </div>
+        </template>
+        <div v-if="detail.description && !isNovel" class="desc-block">
           <p class="desc-text" :class="{ clamped: descLong && !descExpanded }">
             {{ detail.description }}
           </p>
@@ -557,14 +627,8 @@ onMounted(() => {
           </button>
         </div>
 
-        <div v-if="detail.tags?.length" class="detail-tags">
-          <button
-            v-for="t in detail.tags" :key="t"
-            @click="emit('search', props.sourceId, t)"
-          >{{ t }}</button>
-        </div>
-
         <button
+          v-if="!isNovel"
           class="detail-read-btn"
           :disabled="chapters.length === 0"
           @click="continueReading"
@@ -574,7 +638,7 @@ onMounted(() => {
         </button>
 
         <!-- 圆钮排：书架 / 下载继续话 / 智能换源 / 原网页 -->
-        <div class="detail-rounds">
+        <div v-if="!isNovel" class="detail-rounds">
           <button class="detail-round" :class="{ on: onShelf }" @click="toggle">
             <span class="detail-round-btn"><Icon name="heart" :size="23" :filled="onShelf" /></span>
             <span>{{ onShelf ? "已在书架" : "书架" }}</span>
@@ -604,6 +668,29 @@ onMounted(() => {
           </button>
         </div>
 
+        <!-- 标签：默认只显一行，溢出才出展开，别占满屏把章节挤下去 -->
+        <div v-if="detail.tags?.length && !isNovel" class="detail-tags-wrap">
+          <div
+            ref="tagsEl"
+            class="detail-tags"
+            :class="{ expanded: tagsExpanded }"
+          >
+            <button
+              v-for="t in detail.tags" :key="t"
+              @click="emit('search', props.sourceId, t)"
+            >{{ t }}</button>
+          </div>
+          <button
+            v-if="tagsOverflow || tagsExpanded"
+            class="detail-tags-toggle"
+            :aria-expanded="tagsExpanded"
+            @click="tagsExpanded = !tagsExpanded"
+          >
+            {{ tagsExpanded ? "收起" : `展开 ${detail.tags.length}` }}
+            <Icon :name="tagsExpanded ? 'chevronUp' : 'chevronDown'" :size="15" />
+          </button>
+        </div>
+
         <div v-if="onShelf && store.categories.length" class="detail-categories">
           <span class="detail-categories-label">分类</span>
           <button
@@ -614,7 +701,7 @@ onMounted(() => {
         </div>
 
         <!-- 章节 -->
-        <div class="detail-ch-head">
+        <div id="detail-chapters-anchor" class="detail-ch-head">
           <h2>共 {{ chapters.length }} 章</h2>
           <span v-if="unreadCount && progress" class="detail-ch-sub">{{ unreadCount }} 话未读</span>
           <span class="spacer"></span>
@@ -641,7 +728,7 @@ onMounted(() => {
           </button>
         </div>
 
-        <div v-else class="detail-ch-list">
+        <div v-else class="detail-ch-list" :class="{ 'novel-ch-list': isNovel }">
           <button
             v-for="c in displayChapters"
             :key="c.id"
@@ -692,7 +779,7 @@ onMounted(() => {
         </div>
 
         <!-- 建议：同源 explore 推荐，标注分区名 -->
-        <template v-if="recommendations.length">
+        <template v-if="recommendations.length && !isNovel">
           <div class="detail-rec-head">
             <h2>建议</h2>
             <span class="detail-rec-sub">同源 · {{ recommendSection }}</span>
@@ -748,6 +835,10 @@ onMounted(() => {
         </div>
       </div>
     </template>
+    <div v-if="detail && isNovel" class="novel-detail-bottom">
+      <button class="shelf" @click="toggle">{{ onShelf ? "已在书架" : "放入书架" }}</button>
+      <button class="read" :disabled="!chapters.length" @click="continueReading">{{ progress ? "继续阅读" : "阅读" }}</button>
+    </div>
     <SourceSwitchSheet
       v-if="showSwitch"
       :current-source-id="props.sourceId"

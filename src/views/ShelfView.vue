@@ -207,9 +207,14 @@ function toggleShowHidden() {
   ) activeCategory.value = "all";
 }
 
+function itemKind(i: ShelfItem) {
+  if (i.kind) return i.kind;
+  try { return getSource(i.sourceId).type ?? "comic"; } catch { return "comic"; }
+}
+const modeShelf = computed(() => store.shelf.filter((i) => itemKind(i) === settings.contentMode));
 /** 书架排序（设置页可调）：最近添加 / 最近阅读 / 名称 */
 const sortedShelf = computed(() => {
-  const list = [...store.shelf];
+  const list = [...modeShelf.value];
   if (settings.shelfSort === "title") {
     list.sort((a, b) => a.title.localeCompare(b.title, "zh"));
   } else if (settings.shelfSort === "recent") {
@@ -610,15 +615,15 @@ onDeactivated(() => {
       <Icon name="chevronRight" :size="16" class="shelf-stats-chev" />
     </button>
 
-    <template v-if="store.shelf.length === 0">
+    <template v-if="modeShelf.length === 0">
       <EmptyState
         icon="heart"
         title="还没有收藏"
-        desc="在详情页点按爱心收藏，或点右上角 + 导入本地漫画"
+        desc="在详情页点按爱心收藏"
       />
       <div class="shelf-empty-actions">
         <button class="btn-tonal" @click="emit('goSearch')">
-          <Icon name="compass" :size="19" />去发现漫画
+          <Icon name="compass" :size="19" />去发现{{ settings.contentMode === "novel" ? "小说" : "漫画" }}
         </button>
       </div>
     </template>
