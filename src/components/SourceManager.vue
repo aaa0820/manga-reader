@@ -5,7 +5,7 @@ import {
   bumpSources, isPinnedSource, listSources, togglePinnedSource,
 } from "../sources";
 import {
-  addSourceFromUrl, getSourceSettings, loadStoredSources,
+  addSourceFromCode, addSourceFromUrl, getSourceSettings, loadStoredSources,
   removeStoredSource, runSourceSettingCallback, setSourceSetting,
   setStoredSourceAdult, setStoredSourceEnabled,
   type SourceSettingDef, type StoredSource,
@@ -99,8 +99,10 @@ async function addByUrl(url: string, description?: string, remember = false) {
   if (remember) setLastSourceUrl(url); // 手动输入的单个源地址记住，下次自动带出
   busy.value = true; msg.value = "";
   try {
-    const added = await addSourceFromUrl(url.trim(), description);
-    msg.value = `已添加源「${added.name}」v${added.version}`;
+    const added = /^[{[]/.test(url.trim())
+      ? addSourceFromCode(url.trim())
+      : await addSourceFromUrl(url.trim(), description);
+    msg.value = `已添加源「${added.name}」${added.version ? "v" + added.version : ""}`;
     refresh();
   } catch (e) {
     msg.value = e instanceof Error ? e.message : String(e);
@@ -249,6 +251,7 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
             <span v-if="card.pinned" class="src-badge src-badge-pin">顶置</span>
             <span class="src-card-name">{{ card.name }}</span>
             <span v-if="card.id === homeSourceId" class="src-badge src-badge-home">首页源</span>
+            <span v-if="card.stored.type === 'novel'" class="src-badge">小说</span>
             <span v-if="card.stored.adult" class="src-badge src-badge-adult">18+</span>
             <span class="src-card-spacer" />
             <button
