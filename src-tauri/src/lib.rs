@@ -413,11 +413,58 @@ async fn cache_original_image(
         std::fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败: {e}"))?;
     }
 
-    let req = apply_headers(client().get(url), &headers)?;
-    let resp = send_with_retry(req, url, true).await?;
-    if !resp.status().is_success() {
-        return Err(format!("下载图片失败 {url}: HTTP {}", resp.status()));
-    }
+    // 图片下载并发上限 2：阅读页会同时预加载 5+ 页，源探测
+    // 只是单发请求。哔哩图床/自建代理真机实测单发能过、
+    // 阅读器并发突发整批 403（CF 按突发速率拦），串行化到
+    // 2 并发贴近探测形态。封面走同一通道，懒加载下无感。
+    static IMAGE_SEMAPHORE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    let semaphore = IMAGE_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(2));
+    let _permit = semaphore
+        .acquire()
+        .await
+        .map_err(|e| format!("图片下载排队失败: {e}"))?;
+
+    // 403/429 退避重试：突发被拦后立刻重试仍在拦截窗口，
+    // 等 1.5s/4s 再试；其余状态码不重试。最终失败带响应体
+    // 摘要（与源探测一致），区分上游诊断体（upstream HTTP
+    // 403 colo=..）和 CF 验证页（Just a moment）。
+    let mut attempt = 0;
+    let resp = loop {
+        let req = apply_headers(client().get(url), &headers)?;
+        let resp = send_with_retry(req, url, true).await?;
+        let status = resp.status();
+        if status.is_success() {
+            break resp;
+        }
+        let retryable = status.as_u16() == 403 || status.as_u16() == 429;
+        if retryable && attempt < 2 {
+            attempt += 1;
+            tokio::time::sleep(Duration::from_millis(if attempt == 1 { 1500 } else { 4000 })).await;
+            continue;
+        }
+        let body = resp.text().await.unwrap_or_default();
+        let mut text = String::with_capacity(body.len());
+        let mut in_tag = false;
+        for c in body.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        let snippet: String = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(100)
+            .collect();
+        return Err(format!(
+            "下载图片失败 {url}: HTTP {status}{}",
+            if snippet.is_empty() { String::new() } else { format!("（{snippet}）") }
+        ));
+    };
     let bytes = resp
         .bytes()
         .await
