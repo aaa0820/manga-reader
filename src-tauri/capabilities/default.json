@@ -5,7 +5,8 @@
   "permissions": [
     "core:default",
     "core:app:allow-exit",
-    "notification:default"
+    "notification:default",
+    "apk-installer:default"
   ],
   "windows": [
     "main"
