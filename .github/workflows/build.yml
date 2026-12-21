@@ -102,6 +102,43 @@ jobs:
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
 
+
+      # App 内更新插件校验：REQUEST_INSTALL_PACKAGES + FileProvider 必须在
+      # 插件 Manifest 里（随库合并进 APK），缺了构建直接失败，别发装不了的包。
+      - name: Verify apk-installer plugin
+        run: |
+          set -euo pipefail
+          MANIFEST=src-tauri/plugins/tauri-plugin-apk-installer/android/src/main/AndroidManifest.xml
+          PATHS=src-tauri/plugins/tauri-plugin-apk-installer/android/src/main/res/xml/apk_installer_file_paths.xml
+          KT=src-tauri/plugins/tauri-plugin-apk-installer/android/src/main/java/io/github/aaa0820/apkinstaller/ApkInstallerPlugin.kt
+          for f in "$MANIFEST" "$PATHS" "$KT"; do
+            test -f "$f" || { echo "更新插件文件缺失：$f"; exit 1; }
+          done
+          grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST" || { echo "Manifest 缺 REQUEST_INSTALL_PACKAGES"; exit 1; }
+          grep -q "androidx.core.content.FileProvider" "$MANIFEST" || { echo "Manifest 缺 FileProvider"; exit 1; }
+          grep -q 'fileprovider' "$MANIFEST" || { echo "Manifest 缺 fileprovider authorities"; exit 1; }
+          grep -q "cache-path" "$PATHS" || { echo "file_paths 缺 cache-path"; exit 1; }
+          grep -q "application/vnd.android.package-archive" "$KT" || { echo "插件缺 APK MIME"; exit 1; }
+          grep -q "setImmersive" "$KT" || { echo "插件缺沉浸式 setImmersive"; exit 1; }
+          grep -q "BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE" "$KT" || { echo "沉浸式缺边缘滑动临时唤出"; exit 1; }
+          grep -q "LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES" "$KT" || { echo "沉浸式缺刘海短边扩展"; exit 1; }
+          grep -q "allow-set-immersive" src-tauri/plugins/tauri-plugin-apk-installer/permissions/default.toml || { echo "插件权限缺 allow-set-immersive"; exit 1; }
+          grep -q "set_immersive" src-tauri/plugins/tauri-plugin-apk-installer/build.rs || { echo "插件 build.rs 缺 set_immersive 命令"; exit 1; }
+          grep -q "ttsSpeak" "$KT" || { echo "插件缺 TTS 朗读 ttsSpeak"; exit 1; }
+          grep -q "UtteranceProgressListener" "$KT" || { echo "TTS 缺段落完成回调"; exit 1; }
+          grep -q "android.intent.action.TTS_SERVICE" "$MANIFEST" || { echo "Manifest 缺 TTS queries（引擎列表会为空）"; exit 1; }
+          grep -q "allow-tts-speak" src-tauri/plugins/tauri-plugin-apk-installer/permissions/default.toml || { echo "插件权限缺 allow-tts-speak"; exit 1; }
+          grep -q "tts_speak" src-tauri/plugins/tauri-plugin-apk-installer/build.rs || { echo "插件 build.rs 缺 tts_speak 命令"; exit 1; }
+          grep -q "ACCESS_NETWORK_STATE" "$MANIFEST" || { echo "Manifest 缺 ACCESS_NETWORK_STATE（下载仅WiFi判不了网络）"; exit 1; }
+          grep -q "FLAG_KEEP_SCREEN_ON" "$KT" || { echo "插件缺原生常亮 FLAG_KEEP_SCREEN_ON"; exit 1; }
+          grep -q "requestedOrientation" "$KT" || { echo "插件缺原生方向锁定"; exit 1; }
+          grep -q "KEYCODE_VOLUME_DOWN" "$KT" || { echo "插件缺音量键原生拦截"; exit 1; }
+          grep -q "TRANSPORT_WIFI" "$KT" || { echo "插件缺 WiFi 网络类型判断"; exit 1; }
+          grep -q "allow-network-info" src-tauri/plugins/tauri-plugin-apk-installer/permissions/default.toml || { echo "插件权限缺 allow-network-info"; exit 1; }
+          grep -q "network_info" src-tauri/plugins/tauri-plugin-apk-installer/build.rs || { echo "插件 build.rs 缺 network_info 命令"; exit 1; }
+          grep -q "apk-installer" src-tauri/gen/android/settings.gradle || { echo "gen 工程没包含 apk-installer 插件（android init 没识别本地插件？）"; cat src-tauri/gen/android/settings.gradle; exit 1; }
+          echo "更新插件校验通过"
+
       # 图标：tauri android init 生成的 gen/android 自带默认 mipmap，
       # 不会把 src-tauri/icons/android 同步进 gen 工程（Build #118 真机还是旧图标
       # 就是这个原因：本地图标已是新版，但 APK 打的是 gen 里的旧图）。
@@ -242,6 +279,10 @@ jobs:
           echo "$BADGING" | grep -q "versionCode='$EXPECTED_CODE'" || { echo "versionCode 不符，期望 $EXPECTED_CODE"; exit 1; }
           echo "$BADGING" | grep -q "versionName='1.0.$RUN_NUMBER'" || { echo "versionName 不符，期望 1.0.$RUN_NUMBER"; exit 1; }
           echo "版本号校验通过：1.0.$RUN_NUMBER (versionCode $EXPECTED_CODE)，可覆盖安装"
+          # App 内更新：最终 APK 必须带安装权限 + FileProvider，缺了直接失败
+          "$BT/aapt" dump permissions dist-release/manga-reader-arm64.apk | grep -q "REQUEST_INSTALL_PACKAGES" || { echo "APK 缺 REQUEST_INSTALL_PACKAGES 权限"; exit 1; }
+          "$BT/aapt" dump xmltree dist-release/manga-reader-arm64.apk AndroidManifest.xml | grep -q "fileprovider" || { echo "APK Manifest 缺 FileProvider"; exit 1; }
+          echo "APK 更新权限校验通过：REQUEST_INSTALL_PACKAGES + FileProvider"
           rm -f src-tauri/gen/android/release.p12 src-tauri/gen/android/keystore.properties
           ls -lh dist-release/
 
