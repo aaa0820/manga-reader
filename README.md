@@ -41,13 +41,15 @@ Tauri 2 + Rust + Vue 3 构建，APK 约 11 MB
 
 ## 截图
 
-<!-- TODO: 把真机截图放到 docs/screenshots/ 后取消下行注释，并替换文件名
-| 首页 | 书架 | 详情 | 阅读器 |
-|:---:|:---:|:---:|:---:|
-| ![首页](docs/screenshots/home.jpg) | ![书架](docs/screenshots/shelf.jpg) | ![详情](docs/screenshots/detail.jpg) | ![阅读器](docs/screenshots/reader.jpg) |
--->
+<p align="center">
+  <img src="docs/screenshots/home.jpg" width="19%" alt="首页" />
+  <img src="docs/screenshots/detail.jpg" width="19%" alt="漫画详情" />
+  <img src="docs/screenshots/bookshelf.jpg" width="19%" alt="书架" />
+  <img src="docs/screenshots/quick-panel.jpg" width="19%" alt="快捷入口" />
+  <img src="docs/screenshots/history.jpg" width="19%" alt="阅读历史" />
+</p>
 
-> 📸 截图占位：首页 / 书架 / 详情 / 阅读器真机图待补充，欢迎在 Issue 里投稿你的界面截图。
+<p align="center">首页 · 漫画详情 · 书架 · 快捷入口 · 阅读历史</p>
 
 ## 下载
 
