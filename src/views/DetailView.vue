@@ -510,11 +510,15 @@ onMounted(() => {
 <template>
   <div
     class="detail-page"
+    :class="{ 'manga-detail-page': !isNovel }"
     :style="coverRgb ? { '--detail-rgb': coverRgb } : undefined"
     @click="menuOpen = false"
   >
-    <!-- 顶部：封面模糊背景 + 取色渐变 -->
-    <div class="detail-hero2">
+    <!-- 顶部：漫画封面全幅大图（渐隐到正文）；小说封面模糊背景 + 取色渐变 -->
+    <div
+      class="detail-hero2"
+      :class="{ 'manga-detail-hero': !isNovel && !!detail?.coverUrl }"
+    >
       <div v-if="detail?.coverUrl" class="detail-hero-bg" aria-hidden="true">
         <CachedImage :src="detail.coverUrl" loading="eager" />
       </div>
@@ -559,33 +563,6 @@ onMounted(() => {
           </div>
         </div>
       </div>
-      <div v-else-if="detail" class="detail-head3">
-        <div class="detail-cover3">
-          <span class="cover-placeholder"><Icon name="book" :size="44" /></span>
-          <!-- 大圆不裁封面：模糊放大层铺满圆，前景 contain 完整显示整张竖封面 -->
-          <CachedImage
-            v-if="detail.coverUrl"
-            class="detail-cover3-blur"
-            :src="detail.coverUrl"
-            loading="eager"
-            aria-hidden="true"
-          />
-          <CachedImage
-            v-if="detail.coverUrl"
-            class="detail-cover3-img"
-            :src="detail.coverUrl"
-            :alt="detail.title"
-            loading="eager"
-          />
-        </div>
-        <h1 class="detail-title3">{{ detail.title }}</h1>
-        <div class="detail-meta3">
-          {{ detail.author ?? "作者未知" }}<template v-if="statusLabel"> · {{ statusLabel }}</template><template v-if="sourceName"> · {{ sourceName }}</template>
-        </div>
-        <div v-if="chapters.length" class="detail-sub3">
-          共 {{ chapters.length }} 章<template v-if="latestUpdate"> · {{ latestUpdate }}更新</template><template v-if="readPercent"> · 已读 {{ readPercent }}</template>
-        </div>
-      </div>
     </div>
 
     <div v-if="loading" class="spinner" aria-label="加载中"></div>
@@ -602,6 +579,13 @@ onMounted(() => {
 
     <template v-else-if="detail">
       <div class="detail-body" :class="{ 'novel-detail-body': isNovel }">
+        <!-- 漫画：标题在全幅封面图下，元信息一行（作者 · 状态 · 源 · 章数 · 更新 · 已读） -->
+        <div v-if="!isNovel" class="detail-head3">
+          <h1 class="detail-title3">{{ detail.title }}</h1>
+          <div class="detail-meta3">
+            {{ detail.author ?? "作者未知" }}<template v-if="statusLabel"> · {{ statusLabel }}</template><template v-if="sourceName"> · {{ sourceName }}</template><template v-if="chapters.length"> · 共 {{ chapters.length }} 章</template><template v-if="latestUpdate"> · {{ latestUpdate }}更新</template><template v-if="readPercent"> · 已读 {{ readPercent }}</template>
+          </div>
+        </div>
         <template v-if="isNovel">
           <div class="novel-detail-cards">
             <button @click="showSwitch = true"><strong>{{ sourceName || "书源" }}</strong><span>书源</span></button>
@@ -613,7 +597,10 @@ onMounted(() => {
             <button v-if="descLong" @click="descExpanded = !descExpanded">{{ descExpanded ? "收起" : "展开" }}</button>
           </div>
         </template>
-        <div v-if="detail.description && !isNovel" class="desc-block">
+        <div
+          v-if="detail.description && !isNovel && detail.description.trim() !== detail.title.trim()"
+          class="desc-block"
+        >
           <p class="desc-text" :class="{ clamped: descLong && !descExpanded }">
             {{ detail.description }}
           </p>
