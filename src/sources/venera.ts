@@ -15,7 +15,10 @@
  */
 import { httpGet, httpRequest } from "../platform";
 import { registerImageConfig } from "../imageConfig";
-import { hashBytes, hmacBytes } from "./convert";
+import {
+  decryptAesCbc, decryptAesCfb, decryptAesEcb, decryptAesOfb,
+  hashBytes, hmacBytes,
+} from "./convert";
 import type { Chapter, ChapterText, ExploreSection, MangaDetail, MangaSource, MangaSummary, PageImage, SourceType } from "../types";
 import { adaptLegadoSource, htmlToParagraphs, parseLegadoJson } from "./legado";
 
@@ -326,10 +329,19 @@ const Convert = {
     toBuffer(hmacBytes(new Uint8Array(key), new Uint8Array(value), hash)),
   hmacString: (key: ArrayBuffer, value: ArrayBuffer, hash: string) =>
     bytesToHex(hmacBytes(new Uint8Array(key), new Uint8Array(value), hash)),
-  decryptAesEcb: () => unsupported("Convert.decryptAesEcb"),
-  decryptAesCbc: () => unsupported("Convert.decryptAesCbc"),
-  decryptAesCfb: () => unsupported("Convert.decryptAesCfb"),
-  decryptAesOfb: () => unsupported("Convert.decryptAesOfb"),
+  // AES 解密（纯 JS 同步实现，convert.ts）：参数均为 ArrayBuffer，
+  // 密钥 16/24/32 字节；ECB/CBC 做 PKCS7 去填充
+  decryptAesEcb: (data: ArrayBuffer, key: ArrayBuffer) =>
+    toBuffer(decryptAesEcb(new Uint8Array(data), new Uint8Array(key))),
+  decryptAesCbc: (data: ArrayBuffer, key: ArrayBuffer, iv: ArrayBuffer) =>
+    toBuffer(decryptAesCbc(
+      new Uint8Array(data), new Uint8Array(key), new Uint8Array(iv))),
+  decryptAesCfb: (data: ArrayBuffer, key: ArrayBuffer, iv: ArrayBuffer) =>
+    toBuffer(decryptAesCfb(
+      new Uint8Array(data), new Uint8Array(key), new Uint8Array(iv))),
+  decryptAesOfb: (data: ArrayBuffer, key: ArrayBuffer, iv: ArrayBuffer) =>
+    toBuffer(decryptAesOfb(
+      new Uint8Array(data), new Uint8Array(key), new Uint8Array(iv))),
   decryptRsa: () => unsupported("Convert.decryptRsa"),
   hexEncode: (b: ArrayBuffer) => bytesToHex(b),
 };
@@ -957,10 +969,15 @@ async function registerCoverConfigs(
       resolved = resolved ? absolutize(resolved) : undefined;
       const self = absolutize(url);
       if (self !== url && !resolved) resolved = self;
-      if (headers && Object.keys(headers).length || (resolved && resolved !== url)) {
+      const onResponse = typeof cfg.onResponse === "function"
+        ? cfg.onResponse
+        : undefined;
+      if (headers && Object.keys(headers).length
+        || (resolved && resolved !== url) || onResponse) {
         registerImageConfig(url, {
           url: resolved && resolved !== url ? resolved : undefined,
           headers: headers && Object.keys(headers).length ? headers : undefined,
+          onResponse,
         });
       }
     } catch { /* 单张封面配置失败不拖垮整页列表 */ }
@@ -1241,15 +1258,10 @@ export function adaptSource(stored: StoredSource): MangaSource {
       if (typeof inst.comic.onImageLoad !== "function" || !images.length) {
         return images.map((url): PageImage => ({ url }));
       }
-      let warnedOnResponse = false;
       return Promise.all(images.map(async (url): Promise<PageImage> => {
         try {
           const cfg = await inst.comic.onImageLoad(url, mangaId ?? "", chapterId || null);
           if (!cfg || typeof cfg !== "object") return { url };
-          if (cfg.onResponse && !warnedOnResponse) {
-            warnedOnResponse = true;
-            console.warn(`[源:${stored.name}] onImageLoad 的 onResponse 暂不支持，已忽略`);
-          }
           const headers = cfg.headers && typeof cfg.headers === "object"
             ? Object.fromEntries(
                 Object.entries(cfg.headers as Record<string, unknown>)
@@ -1264,6 +1276,11 @@ export function adaptSource(stored: StoredSource): MangaSource {
               ? cfg.modifyImage
               : undefined,
             descrambleNum: Number.isFinite(num) && num > 1 ? num : undefined,
+            // onResponse 字节变换（加密图解密）：函数随 PageImage
+            // 进阅读/下载管线，在 JS 侧对原始字节执行
+            onResponse: typeof cfg.onResponse === "function"
+              ? cfg.onResponse
+              : undefined,
           };
         } catch (e) {
           console.warn(`[源:${stored.name}] onImageLoad 失败`, e);

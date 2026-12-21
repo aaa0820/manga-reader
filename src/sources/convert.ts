@@ -242,3 +242,226 @@ export function hmacBytes(key: Bytes, value: Bytes, hash: string): Bytes {
   outer.set(innerHash, h.block);
   return h.fn(outer);
 }
+
+/* ---------------- AES 解密（ECB/CBC/CFB/OFB） ----------------
+ * Venera Convert.decryptAes* 同步返回 ArrayBuffer，源在 onResponse
+ * 里直接用结果当图片字节（漫蛙2Plus AES-256-CBC 加密图）。
+ * 纯 JS 实现，密钥 16/24/32 字节（AES-128/192/256），PKCS7 去填充
+ * （ECB/CBC）；S 盒由 GF(2^8) 求逆+仿射生成，InvMixColumns 乘法
+ * 查表，避免手写大表出错。图片级输入（MB 级）性能足够。
+ */
+
+interface AesTables {
+  sbox: Uint8Array;
+  invSbox: Uint8Array;
+  mul9: Uint8Array;
+  mul11: Uint8Array;
+  mul13: Uint8Array;
+  mul14: Uint8Array;
+}
+
+let aesTablesCache: AesTables | null = null;
+function aesTables(): AesTables {
+  if (aesTablesCache) return aesTablesCache;
+  const mul = (a: number, b: number): number => {
+    let r = 0;
+    let aa = a;
+    let bb = b;
+    while (bb) {
+      if (bb & 1) r ^= aa;
+      aa = ((aa << 1) ^ (aa & 0x80 ? 0x1b : 0)) & 0xff;
+      bb >>= 1;
+    }
+    return r;
+  };
+  const sbox = new Uint8Array(256);
+  const invSbox = new Uint8Array(256);
+  const mul9 = new Uint8Array(256);
+  const mul11 = new Uint8Array(256);
+  const mul13 = new Uint8Array(256);
+  const mul14 = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    let inv = 0;
+    if (i !== 0) {
+      for (let j = 1; j < 256; j++) {
+        if (mul(i, j) === 1) { inv = j; break; }
+      }
+    }
+    let s = inv;
+    for (let r = 1; r <= 4; r++) s ^= ((inv << r) | (inv >> (8 - r))) & 0xff;
+    s = (s ^ 0x63) & 0xff;
+    sbox[i] = s;
+    invSbox[s] = i;
+    mul9[i] = mul(i, 9);
+    mul11[i] = mul(i, 11);
+    mul13[i] = mul(i, 13);
+    mul14[i] = mul(i, 14);
+  }
+  aesTablesCache = { sbox, invSbox, mul9, mul11, mul13, mul14 };
+  return aesTablesCache;
+}
+
+/** 密钥扩展：返回轮密钥字节串与轮数 Nr。 */
+function aesRoundKeys(key: Bytes): { roundKeys: Uint8Array; rounds: number } {
+  const nk = key.length / 4;
+  if (![4, 6, 8].includes(nk)) {
+    throw new Error(`AES 密钥长度应为 16/24/32 字节，实际 ${key.length}`);
+  }
+  const rounds = nk + 6;
+  const { sbox } = aesTables();
+  const words: number[][] = [];
+  for (let i = 0; i < nk; i++) words.push([...key.subarray(i * 4, i * 4 + 4)]);
+  let rcon = 1;
+  for (let i = nk; i < 4 * (rounds + 1); i++) {
+    let temp = words[i - 1].slice();
+    if (i % nk === 0) {
+      temp = [sbox[temp[1]] ^ rcon, sbox[temp[2]], sbox[temp[3]], sbox[temp[0]]];
+      rcon = ((rcon << 1) ^ (rcon & 0x80 ? 0x1b : 0)) & 0xff;
+    } else if (nk > 6 && i % nk === 4) {
+      temp = temp.map((b) => sbox[b]);
+    }
+    words.push(words[i - nk].map((b, j) => b ^ temp[j]));
+  }
+  const roundKeys = new Uint8Array(words.length * 4);
+  words.forEach((w, i) => roundKeys.set(w, i * 4));
+  return { roundKeys, rounds };
+}
+
+function aesEncryptBlock(
+  block: Bytes, roundKeys: Uint8Array, rounds: number, out: Uint8Array, outOff: number,
+): void {
+  const { sbox } = aesTables();
+  const xtime = (a: number) => ((a << 1) ^ (a & 0x80 ? 0x1b : 0)) & 0xff;
+  const state = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) state[i] = block[i] ^ roundKeys[i];
+  for (let round = 1; round <= rounds; round++) {
+    // SubBytes + ShiftRows
+    const copy = state.slice();
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        state[c * 4 + r] = sbox[copy[((c + r) % 4) * 4 + r]];
+      }
+    }
+    if (round < rounds) {
+      // MixColumns
+      for (let c = 0; c < 4; c++) {
+        const a0 = state[c * 4];
+        const a1 = state[c * 4 + 1];
+        const a2 = state[c * 4 + 2];
+        const a3 = state[c * 4 + 3];
+        state[c * 4] = xtime(a0) ^ (xtime(a1) ^ a1) ^ a2 ^ a3;
+        state[c * 4 + 1] = a0 ^ xtime(a1) ^ (xtime(a2) ^ a2) ^ a3;
+        state[c * 4 + 2] = a0 ^ a1 ^ xtime(a2) ^ (xtime(a3) ^ a3);
+        state[c * 4 + 3] = (xtime(a0) ^ a0) ^ a1 ^ a2 ^ xtime(a3);
+      }
+    }
+    for (let i = 0; i < 16; i++) state[i] ^= roundKeys[round * 16 + i];
+  }
+  out.set(state, outOff);
+}
+
+function aesDecryptBlock(
+  block: Bytes, roundKeys: Uint8Array, rounds: number, out: Uint8Array, outOff: number,
+): void {
+  const { invSbox, mul9, mul11, mul13, mul14 } = aesTables();
+  const state = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) state[i] = block[i] ^ roundKeys[rounds * 16 + i];
+  for (let round = rounds - 1; round >= 0; round--) {
+    // InvShiftRows + InvSubBytes
+    const copy = state.slice();
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        state[c * 4 + r] = invSbox[copy[((c - r + 4) % 4) * 4 + r]];
+      }
+    }
+    for (let i = 0; i < 16; i++) state[i] ^= roundKeys[round * 16 + i];
+    if (round > 0) {
+      // InvMixColumns
+      for (let c = 0; c < 4; c++) {
+        const a0 = state[c * 4];
+        const a1 = state[c * 4 + 1];
+        const a2 = state[c * 4 + 2];
+        const a3 = state[c * 4 + 3];
+        state[c * 4] = mul14[a0] ^ mul11[a1] ^ mul13[a2] ^ mul9[a3];
+        state[c * 4 + 1] = mul9[a0] ^ mul14[a1] ^ mul11[a2] ^ mul13[a3];
+        state[c * 4 + 2] = mul13[a0] ^ mul9[a1] ^ mul14[a2] ^ mul11[a3];
+        state[c * 4 + 3] = mul11[a0] ^ mul13[a1] ^ mul9[a2] ^ mul14[a3];
+      }
+    }
+  }
+  out.set(state, outOff);
+}
+
+function pkcs7Unpad(data: Bytes): Bytes {
+  if (!data.length) return data;
+  const pad = data[data.length - 1];
+  if (pad < 1 || pad > 16 || pad > data.length) {
+    throw new Error("AES 解密填充无效（密钥/IV 可能不对）");
+  }
+  for (let i = data.length - pad; i < data.length; i++) {
+    if (data[i] !== pad) throw new Error("AES 解密填充无效（密钥/IV 可能不对）");
+  }
+  return data.subarray(0, data.length - pad);
+}
+
+function checkBlockAligned(data: Bytes, mode: string): void {
+  if (data.length % 16 !== 0) {
+    throw new Error(`AES-${mode} 密文长度应为 16 的倍数，实际 ${data.length}`);
+  }
+}
+
+export function decryptAesEcb(data: Bytes, key: Bytes): Bytes {
+  checkBlockAligned(data, "ECB");
+  const { roundKeys, rounds } = aesRoundKeys(key);
+  const out = new Uint8Array(data.length);
+  for (let off = 0; off < data.length; off += 16) {
+    aesDecryptBlock(data.subarray(off, off + 16), roundKeys, rounds, out, off);
+  }
+  return pkcs7Unpad(out);
+}
+
+export function decryptAesCbc(data: Bytes, key: Bytes, iv: Bytes): Bytes {
+  checkBlockAligned(data, "CBC");
+  if (iv.length !== 16) throw new Error(`AES-CBC IV 应为 16 字节，实际 ${iv.length}`);
+  const { roundKeys, rounds } = aesRoundKeys(key);
+  const out = new Uint8Array(data.length);
+  let prev: Bytes = iv;
+  for (let off = 0; off < data.length; off += 16) {
+    const block = data.subarray(off, off + 16);
+    aesDecryptBlock(block, roundKeys, rounds, out, off);
+    for (let i = 0; i < 16; i++) out[off + i] ^= prev[i];
+    prev = block;
+  }
+  return pkcs7Unpad(out);
+}
+
+/** CFB128：整段段长 16，与 Venera/Dart pointycastle 的 CFB 默认一致。 */
+export function decryptAesCfb(data: Bytes, key: Bytes, iv: Bytes): Bytes {
+  if (iv.length !== 16) throw new Error(`AES-CFB IV 应为 16 字节，实际 ${iv.length}`);
+  const { roundKeys, rounds } = aesRoundKeys(key);
+  const out = new Uint8Array(data.length);
+  const keystream = new Uint8Array(16);
+  let prev: Bytes = iv;
+  for (let off = 0; off < data.length; off += 16) {
+    aesEncryptBlock(prev, roundKeys, rounds, keystream, 0);
+    const n = Math.min(16, data.length - off);
+    for (let i = 0; i < n; i++) out[off + i] = data[off + i] ^ keystream[i];
+    prev = data.subarray(off, off + 16);
+  }
+  return out;
+}
+
+export function decryptAesOfb(data: Bytes, key: Bytes, iv: Bytes): Bytes {
+  if (iv.length !== 16) throw new Error(`AES-OFB IV 应为 16 字节，实际 ${iv.length}`);
+  const { roundKeys, rounds } = aesRoundKeys(key);
+  const out = new Uint8Array(data.length);
+  const keystream = new Uint8Array(16);
+  let prev: Bytes = iv;
+  for (let off = 0; off < data.length; off += 16) {
+    aesEncryptBlock(prev, roundKeys, rounds, keystream, 0);
+    const n = Math.min(16, data.length - off);
+    for (let i = 0; i < n; i++) out[off + i] = data[off + i] ^ keystream[i];
+    prev = keystream.slice();
+  }
+  return out;
+}
