@@ -12,11 +12,6 @@ function setNum(k: string, e: Event) {
 </script>
 <template>
   <div class="novel-set">
-    <div class="novel-set-title">原生排版</div>
-    <div class="novel-set-preview"
-      :style="{ background: NOVEL_BGS.find(b => b.bg === novelSettings.bg)?.bg, color: NOVEL_BGS.find(b => b.bg === novelSettings.bg)?.fg, fontSize: Math.min(novelSettings.fontSize, 20) + 'px', lineHeight: 1.5, letterSpacing: novelSettings.letterSpacing + 'px', fontWeight: novelSettings.fontWeight }">
-      <p :style="{ textIndent: novelSettings.indent ? '2em' : '0' }">少年推开窗，山风带着松香涌进来，远处云海翻腾。</p>
-    </div>
     <div class="novel-set-card">
       <div class="novel-slider-grid">
         <label><span>字号 <b>{{ novelSettings.fontSize }}</b></span>
@@ -34,6 +29,11 @@ function setNum(k: string, e: Event) {
         <button v-for="a in anims" :key="a.v" :class="{ on: novelSettings.animation === a.v }"
           @click="updateNovelSettings({ animation: a.v })">{{ a.label }}</button>
       </div>
+      <div class="novel-set-row"><span>动画速度</span>
+        <div class="novel-bgs">
+          <button v-for="a in ([['fast','极速'],['standard','标准'],['slow','舒缓'],['elegant','优雅']] as const)" :key="a[0]" :class="{ on: novelSettings.animSpeed === a[0] }" @click="updateNovelSettings({ animSpeed: a[0] })">{{ a[1] }}</button>
+        </div>
+      </div>
       <label class="novel-weight"><span>字体粗细 <b>{{ novelSettings.fontWeight }}</b></span>
         <input type="range" min="300" max="700" step="100" :value="novelSettings.fontWeight" @input="setNum('fontWeight', $event)"></label>
       <div class="novel-set-row"><span>背景</span>
@@ -48,8 +48,8 @@ function setNum(k: string, e: Event) {
           <button :class="{ on: !novelSettings.indent }" @click="updateNovelSettings({ indent: false })">关</button>
         </div>
       </div>
-      <label class="novel-weight"><span>自动滚动速度 <b>{{ novelSettings.autoSpeed }}</b></span>
-        <input type="range" min="10" max="120" step="5" :value="novelSettings.autoSpeed" @input="setNum('autoSpeed', $event)"></label>
+      <label class="novel-weight"><span>亮度 <b>{{ 100 - novelSettings.brightnessShade }}</b></span>
+        <input type="range" min="20" max="100" step="1" :value="100 - novelSettings.brightnessShade" @input="updateNovelSettings({ brightnessShade: 100 - Number(($event.target as HTMLInputElement).value) })"></label>
     </div>
     <div v-if="showReset" class="novel-set-row"><span>恢复默认</span>
       <div class="novel-bgs"><button @click="resetNovelSettings">恢复</button></div>
