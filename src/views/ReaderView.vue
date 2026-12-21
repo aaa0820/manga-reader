@@ -27,8 +27,10 @@ import {
   type AppSettings,
 } from "../store";
 import ReaderSettings from "../components/ReaderSettings.vue";
+import { immersiveSupported, releaseReaderImmersive, setReaderImmersive } from "../immersive";
+import { setNativeKeepAwake, setNativeOrientation, setNativeVolumeKeys } from "../nativeReader";
 import { registerBackHandler } from "../back";
-import { cancelDownloadTask, downloadChapter, downloadKey, downloading, getDownload, getDownloadTask, isDownloaded, removeDownload } from "../downloads";
+import { cancelDownloadTask, downloadChapter, downloadKey, downloading, enqueueDownloads, getDownload, getDownloadTask, isDownloaded, removeDownload } from "../downloads";
 import { extractCoverRgb } from "../coverColor";
 import type { Chapter, PageImage } from "../types";
 import Icon from "../components/Icon.vue";
@@ -784,6 +786,16 @@ async function load(chapter: Chapter = props.chapter) {
       window.scrollTo(0, 0);
     }
     maybePreloadNext();
+    // 预下载后面几话（设置 downloadAhead）：进下载队列，已下载/已排队自动跳过
+    if (settings.downloadAhead > 0) {
+      const idx = props.chapters.findIndex((c) => c.id === chapter.id);
+      if (idx >= 0) {
+        enqueueDownloads(props.chapters.slice(idx + 1, idx + 1 + settings.downloadAhead).map((c) => ({
+          sourceId: props.sourceId, mangaId: props.mangaId, mangaTitle: props.mangaTitle,
+          coverUrl: props.coverUrl, chapter: c, chapterTitle: c.title, auto: true,
+        })));
+      }
+    }
   } catch (e) {
     if (token !== loadToken) return;
     seg.status = "error";
@@ -1081,6 +1093,11 @@ watch([pageIndex, pageUrls, () => activeChapter.value.id], ([idx]) => {
     markedReadFor = activeChapter.value.id;
     markChapterRead(activeChapter.value.id);
     recordChapterFinished(statsRef(), activeChapter.value.id);
+    // 读完删除下载（设置开启时）：删记录，图片缓存随后可被上限淘汰
+    if (settings.deleteDownloadAfterRead &&
+        isDownloaded(props.sourceId, props.mangaId, activeChapter.value.id)) {
+      removeDownload(downloadKey(props.sourceId, props.mangaId, activeChapter.value.id));
+    }
   }
 });
 /** 自动下一话的目标：开启跳过已读时找后面第一话未读完的 */
@@ -1706,14 +1723,18 @@ function scheduleBarAutoHide() {
   }
 }
 watch([barsVisible, showSettings, showToc, longPressIndex], scheduleBarAutoHide);
+/* 沉浸式真做（原生藏状态栏+导航栏，边缘滑动临时唤出）；
+   菜单/设置/目录打开时系统栏出现，关菜单再藏。Web 环境退回浏览器全屏。 */
+function syncImmersive() {
+  const hide = eff.value.immersiveMode && !barsVisible.value && !showSettings.value && !showToc.value;
+  if (immersiveSupported) { void setReaderImmersive(hide, hide); return; }
+  if (hide) document.documentElement.requestFullscreen?.().catch(() => {});
+  else if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+}
+watch([barsVisible, showSettings, showToc], syncImmersive);
 watch(() => eff.value.immersiveMode, (on) => {
-  if (on) {
-    barsVisible.value = false;
-    document.documentElement.requestFullscreen?.().catch(() => {});
-  } else {
-    barsVisible.value = true;
-    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-  }
+  barsVisible.value = !on;
+  syncImmersive();
 });
 watch(showSettings, (open) => {
   if (!open && eff.value.immersiveMode) barsVisible.value = false;
@@ -2038,9 +2059,10 @@ function preload() {
 }
 watch([pageIndex, pageUrls, () => eff.value.preloadPages], preload);
 
-/* 保持屏幕常亮：WakeLock API，WebView 不支持时静默失效 */
+/* 保持屏幕常亮：优先原生 FLAG_KEEP_SCREEN_ON，Web 环境回退 WakeLock API */
 let wakeLock: { release: () => Promise<void> } | null = null;
 async function syncWakeLock() {
+  if (await setNativeKeepAwake(eff.value.keepScreenOn)) return;
   try {
     if (eff.value.keepScreenOn && document.visibilityState === "visible" && !wakeLock) {
       const nav = navigator as Navigator & {
@@ -2056,15 +2078,26 @@ async function syncWakeLock() {
   }
 }
 watch(() => eff.value.keepScreenOn, syncWakeLock);
+/* 方向锁定（原生 requestedOrientation）+ 音量键原生拦截 */
+watch(() => settings.readerOrientation, (m) => void setNativeOrientation(m), { immediate: true });
+watch(() => eff.value.volumeKeyTurn, (on) => void setNativeVolumeKeys(on), { immediate: true });
+function onNativeVolumeKey(e: Event) {
+  if (!eff.value.volumeKeyTurn) return;
+  const delta = (e as CustomEvent<number>).detail >= 0 ? 1 : -1;
+  if (mode.value === "page") turnPage(delta);
+  else window.scrollBy({ top: delta * window.innerHeight * 0.85, behavior: "smooth" });
+}
 function onVisibility() {
   if (document.visibilityState !== "visible") {
     settleReadingTime();
     statsLastTickAt = 0;
+    // 切后台恢复系统栏由 App 层统一 suspend，这里不重复动
   }
   if (document.visibilityState === "visible") {
     statsLastTickAt = Date.now();
     wakeLock = null; // 切后台后锁会被系统释放，回来重新申请
     syncWakeLock();
+    syncImmersive();
   }
 }
 
@@ -2093,13 +2126,12 @@ watch(
 onMounted(() => {
   loadCoverColor();
   load();
-  if (eff.value.immersiveMode) {
-    barsVisible.value = false;
-    document.documentElement.requestFullscreen?.().catch(() => {});
-  }
+  if (eff.value.immersiveMode) barsVisible.value = false;
+  syncImmersive();
   syncAutoScrollTimer();
   window.addEventListener("scroll", onWindowScroll, { passive: true });
   window.addEventListener("keydown", onKeydown);
+  window.addEventListener("native-volume-key", onNativeVolumeKey);
   window.addEventListener("resize", onResize);
   document.addEventListener("visibilitychange", onVisibility);
   statsLastTickAt = Date.now();
@@ -2118,11 +2150,16 @@ onBeforeUnmount(() => {
   window.clearTimeout(longPressTimer);
   window.clearTimeout(pendingTapTimer);
   window.removeEventListener("scroll", onWindowScroll);
+  void releaseReaderImmersive();
   if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
   unregisterMenu?.();
   window.removeEventListener("keydown", onKeydown);
+  window.removeEventListener("native-volume-key", onNativeVolumeKey);
   window.removeEventListener("resize", onResize);
   document.removeEventListener("visibilitychange", onVisibility);
+  void setNativeKeepAwake(false);
+  void setNativeOrientation("auto");
+  void setNativeVolumeKeys(false);
   wakeLock?.release().catch(() => {});
   wakeLock = null;
   unregisterSettings?.();

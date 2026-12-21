@@ -16,6 +16,8 @@ import type { Chapter, MangaDetail, MangaSummary } from "../types";
 import CachedImage from "../components/CachedImage.vue";
 import Icon from "../components/Icon.vue";
 import SourceSwitchSheet from "../components/SourceSwitchSheet.vue";
+import NovelTocPage from "../components/NovelTocPage.vue";
+import type { Bookmark } from "../bookmarks";
 import type { ChapterHint, SwitchOutcome } from "../switchSource";
 import { registerBackHandler } from "../back";
 import { getPageCache, setPageCache } from "../pageCache";
@@ -78,11 +80,32 @@ watch(menuOpen, (open) => {
     ? registerBackHandler(() => { menuOpen.value = false; return true; })
     : undefined;
 });
+/* 小说目录页：上方「目录」卡直接进，与阅读器内同一套（NovelTocPage） */
+const showToc = ref(false);
+let unregisterToc: (() => void) | undefined;
+watch(showToc, (open) => {
+  unregisterToc?.();
+  unregisterToc = open
+    ? registerBackHandler(() => { showToc.value = false; return true; })
+    : undefined;
+});
+function tocSelect(c: Chapter) {
+  showToc.value = false;
+  if (detail.value) emit("read", c, chapters.value, detail.value.title, detail.value.coverUrl);
+}
+function tocJumpBookmark(b: Bookmark) {
+  const c = chapters.value.find((x) => x.id === b.chapterId);
+  if (!c || !detail.value) { showToast("这一章不在当前目录里"); return; }
+  try { sessionStorage.setItem(`novel-pending-para:${props.sourceId}:${props.mangaId}:${b.chapterId}`, String(b.chapterPos)); } catch {}
+  showToc.value = false;
+  emit("read", c, chapters.value, detail.value.title, detail.value.coverUrl);
+}
 onBeforeUnmount(() => {
   saveDetailCache();
   window.removeEventListener("scroll", onDetailScroll);
   window.removeEventListener("resize", measureTags);
   unregisterMenu?.();
+  unregisterToc?.();
   unregisterSelect?.();
   clearTimeout(toastTimer);
 });
@@ -161,10 +184,6 @@ const readDuration = computed(() => {
   const b = Object.values(readingStats.books).find(x => x.sourceId === props.sourceId && x.mangaId === props.mangaId);
   return b?.seconds ? formatDuration(b.seconds) : "";
 });
-function scrollToChapters() {
-  document.getElementById("detail-chapters-anchor")?.scrollIntoView({ behavior: "smooth" });
-}
-
 /** 进度章节及之前的都算已读（列表变灰），进度章本身高亮。 */
 const progressIdx = computed(() =>
   progress.value
@@ -654,7 +673,7 @@ onMounted(() => {
         <template v-if="isNovel">
           <div class="novel-detail-cards">
             <button @click="showSwitch = true"><strong>{{ sourceName || "书源" }}</strong><span>书源</span></button>
-            <button @click="scrollToChapters"><strong>{{ chapters.length }} <small>章</small></strong><span>目录</span></button>
+            <button @click="showToc = true"><strong>{{ chapters.length }} <small>章</small></strong><span>目录</span></button>
             <button @click="showToast(detail.coverUrl ? '暂无更多图片，只有封面' : '暂无图片')"><strong>{{ detail.coverUrl ? "封面" : "暂无图片" }}</strong><span>图库</span></button>
           </div>
           <div v-if="detail.description" class="novel-intro-card">
@@ -753,7 +772,7 @@ onMounted(() => {
         </div>
 
         <!-- 章节 -->
-        <div id="detail-chapters-anchor" class="detail-ch-head">
+        <div class="detail-ch-head">
           <h2>共 {{ chapters.length }} 章</h2>
           <span v-if="unreadCount && progress" class="detail-ch-sub">{{ unreadCount }} 话未读</span>
           <span class="spacer"></span>
@@ -895,6 +914,18 @@ onMounted(() => {
       <button class="shelf" @click="toggle">{{ onShelf ? "已在书架" : "放入书架" }}</button>
       <button class="read" :disabled="!chapters.length" @click="continueReading">{{ progress ? "继续阅读" : "阅读" }}</button>
     </div>
+    <NovelTocPage
+      v-if="showToc && detail"
+      :source-id="props.sourceId"
+      :manga-id="props.mangaId"
+      :manga-title="detail.title"
+      :source-name="sourceName"
+      :chapters="chapters"
+      :current-chapter-id="progress?.chapterId"
+      @close="showToc = false"
+      @select="tocSelect"
+      @jump-bookmark="tocJumpBookmark"
+    />
     <SourceSwitchSheet
       v-if="showSwitch"
       :current-source-id="props.sourceId"

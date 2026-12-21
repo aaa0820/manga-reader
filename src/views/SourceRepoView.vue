@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "../components/Icon.vue";
-import { bumpSources, isPinnedSource, togglePinnedSource } from "../sources";
+import { bumpSources, removeFromSourceOrder } from "../sources";
 import {
   addSourceFromUrl, fetchRepoIndex, loadStoredSources, removeStoredSource,
   repoEntryUrl, type RepoEntry, type StoredSource,
@@ -176,7 +176,7 @@ function uninstall(e: RepoEntry) {
   }
   confirmUninstallId.value = null;
   removeStoredSource(inst.key);
-  if (isPinnedSource(`venera:${inst.key}`)) togglePinnedSource(`venera:${inst.key}`);
+  removeFromSourceOrder(`venera:${inst.key}`);
   msg.value = `已卸载「${inst.name}」`;
   refreshStored();
 }

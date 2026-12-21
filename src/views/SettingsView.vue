@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { getSource, listSources } from "../sources";
+import { immersiveSupported } from "../immersive";
 import { loadStoredSources } from "../sources/venera";
 import {
   ACCENTS,
@@ -36,7 +37,10 @@ import {
   downloadQueue,
   downloadQueueState,
   downloads,
+  downloadWifiWait,
   kickDownloadQueue,
+  protectedDownloadUrls,
+  trimCacheToLimit,
   removeDownload,
   retryAllFailedDownloads,
   retryDownloadTask,
@@ -82,7 +86,13 @@ import {
   APP_BUILD_ID,
   APP_VERSION,
   appUpdateState,
+  cancelUpdateDownload,
   checkAppUpdate,
+  downloadAndInstallUpdate,
+  installDownloadedUpdate,
+  openAboutRequest,
+  openInstallSettings,
+  updateDownloadState,
 } from "../appUpdate";
 import {
   checkProgressText,
@@ -156,6 +166,10 @@ const confirmState = ref<{
 } | null>(null);
 const toast = ref("");
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+function toggleAppImmersive() {
+  updateSettings({ appImmersive: !settings.appImmersive });
+  if (!immersiveSupported) showToast("沉浸式全屏只在安卓 App 内生效");
+}
 function showToast(msg: string) {
   toast.value = msg;
   clearTimeout(toastTimer);
@@ -510,6 +524,36 @@ async function refreshStorage() {
     cacheLoading.value = false;
   }
 }
+const novelCacheCount = ref(0);
+function refreshNovelCacheCount() {
+  let n = 0;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      if (localStorage.key(i)?.startsWith("manga-reader:novel-cache:")) n++;
+    }
+  } catch { /* 忽略 */ }
+  novelCacheCount.value = n;
+}
+function askClearNovelCache() {
+  confirmState.value = {
+    title: "清空小说章节缓存？",
+    desc: "已缓存的小说正文会被删除，之后打开要重新联网加载。书架、进度和书签不受影响。",
+    actionLabel: "清空",
+    danger: true,
+    run: () => {
+      const keys: string[] = [];
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k?.startsWith("manga-reader:novel-cache:")) keys.push(k);
+        }
+        keys.forEach((k) => localStorage.removeItem(k));
+      } catch { /* 忽略 */ }
+      refreshNovelCacheCount();
+      showToast(`已清空 ${keys.length} 章缓存`);
+    },
+  };
+}
 function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -524,11 +568,11 @@ const storageSummary = computed(() =>
 function askClearCache() {
   confirmState.value = {
     title: "清空图片缓存？",
-    desc: "已缓存的封面和章节图片会被删除，之后浏览会重新下载。书架、历史和源不受影响。",
+    desc: "已缓存的封面和浏览图片会被删除，之后浏览会重新下载。已下载章节的图片保留，离线还能看。",
     actionLabel: "清空缓存",
     danger: true,
     run: async () => {
-      const freed = await clearImageCache();
+      const freed = await clearImageCache(protectedDownloadUrls());
       await refreshStorage();
       showToast(freed == null ? "当前环境没有本地图片缓存" : `已释放 ${fmtBytes(freed)}`);
     },
@@ -617,7 +661,7 @@ async function runAppUpdateCheck() {
     showToast(t("update.failed", { e: e instanceof Error ? e.message : String(e) }));
   }
 }
-async function openUpdatePage() {
+async function copyUpdateLink() {
   const url = APK_URL;
   if (!isTauri) {
     window.open(url, "_blank", "noopener");
@@ -625,20 +669,54 @@ async function openUpdatePage() {
   }
   try {
     await navigator.clipboard.writeText(url);
-    showToast("下载页地址已复制，粘贴到浏览器打开");
+    showToast("APK 直链已复制，粘贴到浏览器打开");
   } catch {
     showToast(url);
   }
 }
+async function startUpdateDownload() {
+  try {
+    await downloadAndInstallUpdate();
+    if (updateDownloadState.phase === "needPermission") {
+      showToast("先允许漫读安装未知应用，回来点继续安装");
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : String(e));
+  }
+}
+async function continueInstall() {
+  try {
+    await installDownloadedUpdate();
+    if (updateDownloadState.phase === "needPermission") {
+      showToast("还没允许安装未知应用");
+    }
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : String(e));
+  }
+}
+async function goInstallSettings() {
+  try {
+    await openInstallSettings();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : String(e));
+  }
+}
 
 onMounted(() => {
+  refreshNovelCacheCount();
   localBytes.value = measureLocalStorage();
   if (isTauri) void refreshStorage();
 });
 // KeepAlive 缓存下 onMounted 只跑一次，回来时刷新占用数据
 onActivated(() => {
+  refreshNovelCacheCount();
   localBytes.value = measureLocalStorage();
   if (isTauri) void refreshStorage();
+  // 自动检查提示点开直达关于页更新区
+  if (openAboutRequest.pending) {
+    openAboutRequest.pending = false;
+    sub.value = "about";
+  }
 });
 onDeactivated(() => { confirmState.value = null; settlePullConfirm(false); });
 
@@ -969,6 +1047,27 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
                 @click="updateSettings({ language: 'en' })">English</button>
             </div>
           </div>
+          <div class="set-row">
+            <span class="set-icon"><Icon name="eyeOff" :size="18" /></span>
+            <span class="set-main">
+              <span class="set-title">沉浸式全屏</span>
+            </span>
+            <button
+              class="switch" :class="{ on: settings.appImmersive }" role="switch"
+              :aria-checked="settings.appImmersive" aria-label="沉浸式全屏"
+              @click="toggleAppImmersive"
+            >
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
+          <div class="set-row set-row-stack">
+            <span class="set-icon"><Icon name="home" :size="18" /></span>
+            <span class="set-main"><span class="set-title">启动页</span></span>
+            <div class="segmented">
+              <button :class="{ active: settings.startPage === 'home' }" @click="updateSettings({ startPage: 'home' })">首页</button>
+              <button :class="{ active: settings.startPage === 'shelf' }" @click="updateSettings({ startPage: 'shelf' })">书架</button>
+            </div>
+          </div>
         </section>
 
         <details class="set-details">
@@ -1159,6 +1258,15 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <span class="switch-thumb"></span>
             </button>
           </div>
+          <div class="set-row set-row-stack">
+            <span class="set-icon"><Icon name="clock" :size="18" /></span>
+            <span class="set-main"><span class="set-title">检查间隔</span></span>
+            <div class="segmented segmented-wrap">
+              <button v-for="h in [1, 6, 12, 24]" :key="h"
+                :class="{ active: settings.updateCheckIntervalH === h }"
+                @click="updateSettings({ updateCheckIntervalH: h })">{{ h }} 小时</button>
+            </div>
+          </div>
           <div class="set-row">
             <span class="set-icon"><Icon name="bell" :size="18" /></span>
             <span class="set-main">
@@ -1220,6 +1328,34 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <button v-for="n in [1, 2, 3]" :key="n"
                 :class="{ active: settings.downloadConcurrency === n }"
                 @click="updateSettings({ downloadConcurrency: n }); kickDownloadQueue()">{{ n }} 话</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <span class="set-icon"><Icon name="cloud" :size="18" /></span>
+            <span class="set-main"><span class="set-title">仅 WiFi 下载</span></span>
+            <span v-if="downloadWifiWait.waiting" class="set-value">等 WiFi 中</span>
+            <button class="switch" :class="{ on: settings.downloadWifiOnly }" role="switch"
+              :aria-checked="settings.downloadWifiOnly" aria-label="仅 WiFi 下载"
+              @click="updateSettings({ downloadWifiOnly: !settings.downloadWifiOnly }); kickDownloadQueue(); if (!isTauri) showToast('仅 WiFi 下载只在安卓 App 内生效')">
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
+          <div class="set-row">
+            <span class="set-icon"><Icon name="check" :size="18" /></span>
+            <span class="set-main"><span class="set-title">读完删除下载</span></span>
+            <button class="switch" :class="{ on: settings.deleteDownloadAfterRead }" role="switch"
+              :aria-checked="settings.deleteDownloadAfterRead" aria-label="读完删除下载"
+              @click="updateSettings({ deleteDownloadAfterRead: !settings.deleteDownloadAfterRead })">
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
+          <div class="set-row set-row-stack">
+            <span class="set-icon"><Icon name="next" :size="18" /></span>
+            <span class="set-main"><span class="set-title">预下载后面</span></span>
+            <div class="segmented">
+              <button v-for="n in [0, 1, 3, 5]" :key="n"
+                :class="{ active: settings.downloadAhead === n }"
+                @click="updateSettings({ downloadAhead: n })">{{ n === 0 ? "关" : `${n} 话` }}</button>
             </div>
           </div>
           <div v-if="queueFailed.length || queueWaiting.length" class="set-row dl-queue-actions">
@@ -1352,6 +1488,17 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         <section class="set-card set-menu-card-gap">
           <div class="set-row set-row-stack">
             <span class="set-icon"><Icon name="shield" :size="18" /></span>
+            <span class="set-main">
+              <span class="set-title">无痕模式</span>
+            </span>
+            <button class="switch" :class="{ on: settings.incognito }" role="switch"
+              :aria-checked="settings.incognito" aria-label="无痕模式"
+              @click="updateSettings({ incognito: !settings.incognito }); showToast(settings.incognito ? '无痕模式已开：阅读不记历史与统计' : '无痕模式已关')">
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
+          <div class="set-row set-row-stack">
+            <span class="set-icon"><Icon name="eyeOff" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">成人内容处理</span>
             </span>
@@ -1536,6 +1683,18 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           class="set-file-input" @change="onImportFile"
         />
         <p class="set-note set-note-standalone">备份可能含登录状态，只自己保管。</p>
+        <section class="set-card">
+          <div class="set-row set-row-stack">
+            <span class="set-icon"><Icon name="refresh" :size="18" /></span>
+            <span class="set-main"><span class="set-title">自动备份</span></span>
+            <div class="segmented">
+              <button :class="{ active: settings.autoBackupDays === 0 }" @click="updateSettings({ autoBackupDays: 0 })">关</button>
+              <button :class="{ active: settings.autoBackupDays === 1 }" @click="updateSettings({ autoBackupDays: 1 }); if (!isTauri) showToast('自动备份只在安卓 App 内生效')">每天</button>
+              <button :class="{ active: settings.autoBackupDays === 7 }" @click="updateSettings({ autoBackupDays: 7 }); if (!isTauri) showToast('自动备份只在安卓 App 内生效')">每周</button>
+              <button :class="{ active: settings.autoBackupDays === 30 }" @click="updateSettings({ autoBackupDays: 30 }); if (!isTauri) showToast('自动备份只在安卓 App 内生效')">每月</button>
+            </div>
+          </div>
+        </section>
         <section class="set-menu-card">
           <button class="set-menu-row" :aria-expanded="davExpanded" @click="davExpanded = !davExpanded">
             <span class="set-menu-icon" style="background: #2f80ed"><Icon name="cloud" :size="19" /></span>
@@ -1624,6 +1783,21 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               清空
             </button>
           </div>
+          <div class="set-row set-row-stack">
+            <span class="set-icon"><Icon name="database" :size="18" /></span>
+            <span class="set-main"><span class="set-title">图片缓存上限</span></span>
+            <div class="segmented segmented-wrap">
+              <button v-for="mb in [0, 256, 512, 1024, 2048]" :key="mb"
+                :class="{ active: settings.imageCacheLimitMb === mb }"
+                @click="updateSettings({ imageCacheLimitMb: mb }); void trimCacheToLimit().then(() => refreshStorage())">{{ mb === 0 ? "不限" : mb >= 1024 ? `${mb / 1024}GB` : `${mb}MB` }}</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <span class="set-icon"><Icon name="book" :size="18" /></span>
+            <span class="set-main"><span class="set-title">小说章节缓存</span></span>
+            <span class="set-value">{{ novelCacheCount }} 章</span>
+            <button class="btn-tonal set-danger-btn" :disabled="!novelCacheCount" @click="askClearNovelCache">清空</button>
+          </div>
           <div class="set-row">
             <span class="set-icon"><Icon name="book" :size="18" /></span>
             <span class="set-main">
@@ -1663,9 +1837,55 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           <div class="set-row">
             <span class="set-icon"><Icon name="download" :size="18" /></span>
             <span class="set-main">
-              <span class="set-title">{{ t("update.open") }}</span>
+              <span class="set-title">应用内更新</span>
+              <button class="update-copy-link" @click="copyUpdateLink">复制直链</button>
             </span>
-            <button class="btn-tonal" @click="openUpdatePage">打开</button>
+            <button
+              v-if="updateDownloadState.phase === 'downloading'"
+              class="btn-tonal"
+              @click="cancelUpdateDownload"
+            >
+              取消
+            </button>
+            <button
+              v-else-if="updateDownloadState.phase === 'needPermission'"
+              class="btn-primary"
+              @click="goInstallSettings"
+            >
+              去授权
+            </button>
+            <button
+              v-else-if="updateInfo?.isNewer"
+              class="btn-primary"
+              :disabled="!isTauri"
+              @click="startUpdateDownload"
+            >
+              {{ updateDownloadState.phase === "failed" ? "重试下载" : "下载并安装" }}
+            </button>
+          </div>
+          <div v-if="updateDownloadState.phase === 'downloading'" class="update-progress">
+            <div class="update-progress-bar">
+              <div
+                class="update-progress-fill"
+                :style="{ width: `${updateDownloadState.percent}%` }"
+              ></div>
+            </div>
+            <span class="update-progress-text">
+              下载中 {{ updateDownloadState.percent }}%
+              <template v-if="updateDownloadState.total">
+                （{{ fmtBytes(updateDownloadState.downloaded) }} / {{ fmtBytes(updateDownloadState.total) }}）
+              </template>
+            </span>
+          </div>
+          <div v-else-if="updateDownloadState.phase === 'needPermission'" class="update-progress">
+            <span class="update-progress-text">更新包已下好。允许安装未知应用后回来继续，不用重下。</span>
+            <button class="btn-tonal" @click="continueInstall">已授权，继续安装</button>
+          </div>
+          <div v-else-if="updateDownloadState.phase === 'installerOpened'" class="update-progress">
+            <span class="update-progress-text">已调起系统安装器，按提示覆盖安装，数据保留。</span>
+          </div>
+          <div v-else-if="updateDownloadState.phase === 'failed'" class="update-progress">
+            <span class="update-progress-text update-progress-error">{{ updateDownloadState.error }}</span>
           </div>
           <div class="set-row">
             <span class="set-icon"><Icon name="bell" :size="18" /></span>
