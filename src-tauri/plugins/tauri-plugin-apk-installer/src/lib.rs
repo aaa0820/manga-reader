@@ -48,7 +48,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::set_keep_awake,
             commands::set_orientation,
             commands::set_volume_keys,
-            commands::network_info
+            commands::network_info,
+            commands::tts_configure,
+            commands::tts_request_phone_permission,
+            commands::tts_floating,
+            commands::open_overlay_settings,
+            commands::open_tts_settings
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

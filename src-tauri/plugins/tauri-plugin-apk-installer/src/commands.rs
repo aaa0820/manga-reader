@@ -81,6 +81,39 @@ pub(crate) async fn set_volume_keys<R: Runtime>(
 }
 
 #[command]
+pub(crate) async fn tts_configure<R: Runtime>(
+    app: AppHandle<R>,
+    payload: TtsConfigureRequest,
+) -> Result<TtsConfigureResponse> {
+    app.apk_installer().tts_configure(payload)
+}
+
+#[command]
+pub(crate) async fn tts_request_phone_permission<R: Runtime>(
+    app: AppHandle<R>,
+) -> Result<TtsConfigureResponse> {
+    app.apk_installer().tts_request_phone_permission()
+}
+
+#[command]
+pub(crate) async fn tts_floating<R: Runtime>(
+    app: AppHandle<R>,
+    payload: TtsFloatingRequest,
+) -> Result<TtsFloatingResponse> {
+    app.apk_installer().tts_floating(payload)
+}
+
+#[command]
+pub(crate) async fn open_overlay_settings<R: Runtime>(app: AppHandle<R>) -> Result<()> {
+    app.apk_installer().open_overlay_settings()
+}
+
+#[command]
+pub(crate) async fn open_tts_settings<R: Runtime>(app: AppHandle<R>) -> Result<()> {
+    app.apk_installer().open_tts_settings()
+}
+
+#[command]
 pub(crate) async fn network_info<R: Runtime>(
     app: AppHandle<R>,
 ) -> Result<NetworkInfoResponse> {

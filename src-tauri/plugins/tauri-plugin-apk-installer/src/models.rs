@@ -88,6 +88,39 @@ pub struct VolumeKeysRequest {
     pub enabled: bool,
 }
 
+/// 朗读设置（照 Legado 朗读设置页）
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsConfigureRequest {
+    pub ignore_audio_focus: bool,
+    pub pause_on_call: bool,
+    pub wake_lock: bool,
+    pub media_buttons: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsConfigureResponse {
+    /// 已授予读取手机状态权限（来电暂停可用）
+    pub phone_permission: bool,
+    /// 已授予悬浮窗权限
+    pub overlay_permission: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsFloatingRequest {
+    pub enabled: bool,
+    pub playing: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsFloatingResponse {
+    /// shown / hidden / need_permission
+    pub status: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkInfoResponse {

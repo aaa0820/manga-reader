@@ -60,6 +60,24 @@ impl<R: Runtime> ApkInstaller<R> {
         Ok(NetworkInfoResponse { connected: true, wifi: true, metered: false })
     }
 
+    pub fn tts_configure(&self, _payload: TtsConfigureRequest) -> crate::Result<TtsConfigureResponse> {
+        Ok(TtsConfigureResponse::default())
+    }
+
+    pub fn tts_request_phone_permission(&self) -> crate::Result<TtsConfigureResponse> {
+        Ok(TtsConfigureResponse::default())
+    }
+
+    pub fn tts_floating(&self, _payload: TtsFloatingRequest) -> crate::Result<TtsFloatingResponse> {
+        Ok(TtsFloatingResponse { status: "hidden".to_string() })
+    }
+
+    pub fn open_overlay_settings(&self) -> crate::Result<()> { Ok(()) }
+
+    pub fn open_tts_settings(&self) -> crate::Result<()> {
+        Err(crate::Error::Message("系统 TTS 设置只支持安卓".to_string()))
+    }
+
     pub fn open_install_settings(&self) -> crate::Result<()> {
         Err(crate::Error::Message("应用内安装只支持安卓".to_string()))
     }

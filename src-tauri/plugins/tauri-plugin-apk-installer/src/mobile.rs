@@ -77,6 +77,26 @@ impl<R: Runtime> ApkInstaller<R> {
         self.0.run_mobile_plugin("networkInfo", ()).map_err(Into::into)
     }
 
+    pub fn tts_configure(&self, payload: TtsConfigureRequest) -> crate::Result<TtsConfigureResponse> {
+        self.0.run_mobile_plugin("ttsConfigure", payload).map_err(Into::into)
+    }
+
+    pub fn tts_request_phone_permission(&self) -> crate::Result<TtsConfigureResponse> {
+        self.0.run_mobile_plugin("ttsRequestPhonePermission", ()).map_err(Into::into)
+    }
+
+    pub fn tts_floating(&self, payload: TtsFloatingRequest) -> crate::Result<TtsFloatingResponse> {
+        self.0.run_mobile_plugin("ttsFloating", payload).map_err(Into::into)
+    }
+
+    pub fn open_overlay_settings(&self) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("openOverlaySettings", ()).map_err(Into::into)
+    }
+
+    pub fn open_tts_settings(&self) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("openTtsSettings", ()).map_err(Into::into)
+    }
+
     pub fn open_install_settings(&self) -> crate::Result<()> {
         self.0
             .run_mobile_plugin::<()>("openInstallSettings", ())
