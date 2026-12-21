@@ -12,6 +12,11 @@ function setNum(k: string, e: Event) {
 </script>
 <template>
   <div class="novel-set">
+    <div class="novel-set-title">原生排版</div>
+    <div class="novel-set-preview"
+      :style="{ background: NOVEL_BGS.find(b => b.bg === novelSettings.bg)?.bg, color: NOVEL_BGS.find(b => b.bg === novelSettings.bg)?.fg, fontSize: Math.min(novelSettings.fontSize, 20) + 'px', lineHeight: 1.5, letterSpacing: novelSettings.letterSpacing + 'px', fontWeight: novelSettings.fontWeight }">
+      <p :style="{ textIndent: novelSettings.indent ? '2em' : '0' }">少年推开窗，山风带着松香涌进来，远处云海翻腾。</p>
+    </div>
     <div class="novel-set-card">
       <div class="novel-slider-grid">
         <label><span>字号 <b>{{ novelSettings.fontSize }}</b></span>
@@ -38,7 +43,7 @@ function setNum(k: string, e: Event) {
         </div>
       </div>
       <div class="novel-set-row"><span>首行缩进</span>
-        <div class="novel-bgs">
+        <div class="novel-bgs novel-indent">
           <button :class="{ on: novelSettings.indent }" @click="updateNovelSettings({ indent: true })">开</button>
           <button :class="{ on: !novelSettings.indent }" @click="updateNovelSettings({ indent: false })">关</button>
         </div>
@@ -46,33 +51,30 @@ function setNum(k: string, e: Event) {
       <label class="novel-weight"><span>自动滚动速度 <b>{{ novelSettings.autoSpeed }}</b></span>
         <input type="range" min="10" max="120" step="5" :value="novelSettings.autoSpeed" @input="setNum('autoSpeed', $event)"></label>
     </div>
-    <div class="novel-set-preview"
-      :style="{ background: NOVEL_BGS.find(b => b.bg === novelSettings.bg)?.bg, color: NOVEL_BGS.find(b => b.bg === novelSettings.bg)?.fg, fontSize: novelSettings.fontSize + 'px', lineHeight: novelSettings.lineHeight, letterSpacing: novelSettings.letterSpacing + 'px', fontWeight: novelSettings.fontWeight }">
-      <p :style="{ marginBottom: novelSettings.paraGap + 'em', textIndent: novelSettings.indent ? '2em' : '0' }">少年推开窗，山风带着松香涌进来，远处云海翻腾。</p>
-      <p :style="{ textIndent: novelSettings.indent ? '2em' : '0' }">他握紧手中的剑，知道这一去，再无回头路。</p>
-    </div>
     <div v-if="showReset" class="novel-set-row"><span>恢复默认</span>
       <div class="novel-bgs"><button @click="resetNovelSettings">恢复</button></div>
     </div>
   </div>
 </template>
 <style scoped>
-.novel-set{display:flex;flex-direction:column;gap:14px;padding:6px 0 10px}
-.novel-set-card{background:rgba(128,128,128,.10);border-radius:20px;padding:16px}
-.novel-slider-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px 18px}
-.novel-slider-grid label,.novel-weight{display:flex;flex-direction:column;gap:8px;font-size:14px}
+.novel-set{display:flex;flex-direction:column;gap:10px;padding:2px 0 4px}
+.novel-set-title{font-size:15px;font-weight:600}
+.novel-set-preview{border-radius:12px;padding:8px 14px;overflow:hidden}
+.novel-set-preview p{margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.novel-set-card{background:rgba(128,128,128,.10);border-radius:16px;padding:10px 14px}
+.novel-slider-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px}
+.novel-slider-grid label,.novel-weight{display:flex;flex-direction:column;gap:2px;font-size:13px}
 .novel-slider-grid span,.novel-weight span{display:flex;justify-content:space-between}
-.novel-slider-grid b,.novel-weight b{color:var(--primary,#e5484d)}
-input[type=range]{width:100%;accent-color:var(--primary,#e5484d)}
-.novel-anim-row{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:16px}
-.novel-anim-row button{border:0;background:transparent;color:inherit;padding:9px 14px;border-radius:12px;font-size:14px}
+.novel-slider-grid b,.novel-weight b{color:var(--primary,#e5484d);font-weight:600}
+input[type=range]{width:100%;height:24px;accent-color:var(--primary,#e5484d);margin:0}
+.novel-anim-row{display:flex;gap:2px;flex-wrap:nowrap;margin-bottom:6px}
+.novel-anim-row button{flex:1;border:0;background:transparent;color:inherit;padding:7px 2px;border-radius:10px;font-size:13.5px;white-space:nowrap}
 .novel-anim-row button.on{background:var(--primary,#e5484d);color:#fff;font-weight:700}
-.novel-weight{margin:12px 0}
-.novel-set-row{display:flex;align-items:center;gap:16px;font-size:14px;margin:12px 0}
-.novel-set-row>span{width:84px;flex:none}
-.novel-bgs{display:flex;gap:8px;flex-wrap:wrap}
-.novel-bgs button{border:1px solid rgba(128,128,128,.4);border-radius:999px;padding:7px 16px;font-size:13px;background:transparent;color:inherit}
+.novel-weight{margin:4px 0}
+.novel-set-row{display:flex;align-items:center;gap:10px;font-size:13.5px;margin:6px 0}
+.novel-set-row>span{width:64px;flex:none}
+.novel-bgs{display:flex;gap:6px;flex-wrap:nowrap;flex:1}
+.novel-bgs button{flex:1;border:1px solid rgba(128,128,128,.4);border-radius:999px;padding:5px 4px;font-size:12.5px;background:transparent;color:inherit;white-space:nowrap}
 .novel-bgs button.on{outline:2px solid currentColor;font-weight:700}
-.novel-set-preview{border-radius:16px;padding:18px 20px}
-.novel-set-preview p{margin:0;text-align:justify;word-break:break-word}
+.novel-indent button{flex:none;width:72px}
 </style>
