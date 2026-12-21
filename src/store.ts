@@ -1,5 +1,5 @@
 import { reactive, ref } from "vue";
-import type { ReadingProgress, ShelfCategory, ShelfItem } from "./types";
+import type { ReadingProgress, ShelfCategory, ShelfItem, SourceType } from "./types";
 
 /**
  * 本地数据层（书架 + 阅读进度）。
@@ -227,6 +227,10 @@ export interface AppSettings {
   accent: string;
   /** 首页展示哪个源的发现页；空 = 第一个有 explore 的源 */
   homeSourceId: string;
+  /** 小说体系上次首页书源 */
+  novelHomeSourceId: string;
+  /** 当前体系：漫画 / 小说（两套源、书架、历史分开） */
+  contentMode: SourceType;
   /** 首页顶部全幅轮播开关；关掉后首页直接从分区网格开始 */
   homeCarousel: boolean;
   /** 书架排序：最近添加 / 最近阅读 / 名称 */
@@ -382,6 +386,7 @@ export function sanitizeSettings(raw: Partial<AppSettings>): Partial<AppSettings
     nsfwSafeMode: ["off", "blur", "hide"],
     imageEnhance: ["off", "light", "strong"],
     language: ["zh", "en"],
+    contentMode: ["comic", "novel"],
   };
   const nums: Record<string, [number, number]> = {
     shelfColumns: [0, 8], readerImageWidth: [30, 100], pageGap: [0, 64],
@@ -423,6 +428,7 @@ export function sanitizeSettings(raw: Partial<AppSettings>): Partial<AppSettings
   }
   if (typeof src.accent === "string") out.accent = src.accent;
   if (typeof src.homeSourceId === "string") out.homeSourceId = src.homeSourceId;
+  if (typeof src.novelHomeSourceId === "string") out.novelHomeSourceId = src.novelHomeSourceId;
   return out as Partial<AppSettings>;
 }
 
@@ -430,6 +436,8 @@ export const settings = reactive<AppSettings>({
   theme: "light",
   accent: "wulan",
   homeSourceId: "",
+  novelHomeSourceId: "",
+  contentMode: "comic",
   homeCarousel: true,
   shelfSort: "added",
   shelfLayout: "grid",
@@ -609,9 +617,17 @@ export function setTheme(theme: AppSettings["theme"]) {
   applyTheme();
 }
 
-export function setHomeSource(id: string) {
-  settings.homeSourceId = id;
+export function setHomeSource(id: string, type: SourceType = settings.contentMode) {
+  if (type === "novel") settings.novelHomeSourceId = id;
+  else settings.homeSourceId = id;
   save(SETTINGS_KEY, settings);
+}
+export function setContentMode(mode: SourceType) {
+  settings.contentMode = mode;
+  save(SETTINGS_KEY, settings);
+}
+export function homeSourceIdFor(mode: SourceType): string {
+  return mode === "novel" ? settings.novelHomeSourceId : settings.homeSourceId;
 }
 
 /** 清空全部阅读历史（进度记录），书架不受影响。 */

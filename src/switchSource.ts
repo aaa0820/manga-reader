@@ -1,4 +1,4 @@
-import { listSources} from "./sources";
+import { getSource, listSources} from "./sources";
 import { getProgress, migrateMangaIdentity, shelfItem} from "./store";
 import type { Chapter, MangaSource, MangaSummary} from "./types";
 
@@ -150,7 +150,8 @@ excludeSourceId: string,
 ): Promise<SwitchSearchResult> {
 return findCandidatesIn(
 title,
-listSources().filter((s) => s.id!== excludeSourceId),
+listSources((() => { try { return getSource(excludeSourceId).type ?? "comic"; } catch { return undefined; } })())
+      .filter((s) => s.id!== excludeSourceId),
 );
 }
 

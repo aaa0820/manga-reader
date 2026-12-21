@@ -18,6 +18,12 @@ export interface NovelReaderSettings {
   bg: string;
   /** 阅读模式：滚动 / 翻页（与漫画 readerMode 无关） */
   mode: "scroll" | "page";
+  letterSpacing: number;
+  fontWeight: number;
+  /** 亮度遮罩 0-80（越大越暗） */
+  brightnessShade: number;
+  animation: "cover" | "slide" | "simulation" | "scroll" | "none";
+  autoSpeed: number;
 }
 
 export const NOVEL_SETTINGS_KEY = "manga-reader:novel-reader";
@@ -35,7 +41,12 @@ export const NOVEL_DEFAULTS: NovelReaderSettings = {
   paraGap: 0.9,
   indent: true,
   bg: NOVEL_BGS[0].bg,
-  mode: "scroll",
+  mode: "page",
+  letterSpacing: 0,
+  fontWeight: 400,
+  brightnessShade: 0,
+  animation: "cover",
+  autoSpeed: 40,
 };
 
 function clamp(n: unknown, min: number, max: number, fallback: number): number {
@@ -52,7 +63,14 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
     paraGap: clamp(src.paraGap, 0, 2, NOVEL_DEFAULTS.paraGap),
     indent: typeof src.indent === "boolean" ? src.indent : NOVEL_DEFAULTS.indent,
     bg: NOVEL_BGS.some((b) => b.bg === src.bg) ? (src.bg as string) : NOVEL_DEFAULTS.bg,
-    mode: src.mode === "page" ? "page" : "scroll",
+    mode: src.animation ? (src.animation === "scroll" ? "scroll" : "page") : (src.mode === "page" ? "page" : "scroll"),
+    letterSpacing: clamp(src.letterSpacing, 0, 4, 0),
+    fontWeight: clamp(src.fontWeight, 300, 700, 400),
+    brightnessShade: clamp(src.brightnessShade, 0, 80, 0),
+    animation: ["cover","slide","simulation","scroll","none"].includes(src.animation as string)
+      ? src.animation as NovelReaderSettings["animation"]
+      : (src.mode === "scroll" ? "scroll" : "cover"),
+    autoSpeed: clamp(src.autoSpeed, 10, 120, 40),
   };
 }
 

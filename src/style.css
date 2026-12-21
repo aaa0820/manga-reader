@@ -5095,3 +5095,125 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 .history-list-head { margin-top: 20px; }
 .history-select-count { white-space: nowrap; }
 .history-select-quick, .history-select-clear, .history-select-delete { white-space: nowrap; }
+
+/* ---------- 详情页参考图二次改版（2026-12-21）：大圆完整封面 + 简介去卡 + 按钮紧跟 + 标签一行折叠 ----------
+   参考图顺序：大圆图 → 居中标题 → 简介纯文字 → 继续大胶囊 → 圆钮一排 → 章节紧跟。
+   上一版问题：圆封面 object-fit:cover 裁掉竖封面上下、简介套白卡、二十几个标签全展开
+   把开始阅读和章节挤出首屏。 */
+.detail-topbar2 {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 3;
+}
+.detail-head3 { padding: 10px 20px 0; }
+.detail-cover3 { width: min(68vw, 282px); }
+.detail-cover3 img.detail-cover3-blur {
+  object-fit: cover;
+  transform: scale(1.3);
+  filter: blur(20px) saturate(1.35);
+  opacity: 0.8;
+}
+.detail-cover3 img.detail-cover3-img {
+  /* contain 且元素本身内缩 9%：整张竖封面完整落在圆内，四角不被圆裁掉。
+     不能用 padding 内缩——img 内容会被 padding 盒裁掉上下。 */
+  inset: 9%; width: 82%; height: 82%;
+  object-fit: contain;
+  border-radius: 14px;
+  filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.28));
+}
+/* hero 模糊底向下渐隐，和正文区取色晕染接上，不硬切一条线 */
+.detail-hero-bg, .detail-hero-shade {
+  -webkit-mask-image: linear-gradient(180deg, #000 72%, transparent);
+  mask-image: linear-gradient(180deg, #000 72%, transparent);
+}
+.detail-title3 { margin: 14px 0 5px; }
+.detail-meta3 { font-size: 14px; }
+.detail-body { padding: 0 20px; }
+/* 简介直接文字，不套卡 */
+.detail-page .desc-block {
+  margin-top: 14px; padding: 0 2px;
+  background: transparent; box-shadow: none; border-radius: 0;
+}
+.detail-page .desc-text {
+  font-size: 14.5px; line-height: 1.6; color: var(--text-2);
+}
+.detail-page .desc-text.clamped { -webkit-line-clamp: 3; }
+.desc-toggle2 { margin-top: 0; }
+/* 继续阅读大胶囊紧跟简介，圆钮紧跟，章节紧跟 */
+.detail-read-btn { margin-top: 14px; height: 56px; }
+.detail-rounds { margin-top: 14px; }
+.detail-round-btn { width: 54px; height: 54px; }
+.detail-page .detail-categories { margin-top: 12px; }
+.detail-ch-head { margin-top: 16px; }
+/* 标签只显一行：横向溢出隐藏 + 右侧渐隐，展开后换行全显 */
+.detail-tags-wrap {
+  display: flex; align-items: flex-start; gap: 8px; margin-top: 14px;
+}
+.detail-tags {
+  flex: 1; min-width: 0; margin-top: 0;
+  flex-wrap: nowrap; overflow: hidden; justify-content: flex-start;
+  -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent);
+  mask-image: linear-gradient(90deg, #000 88%, transparent);
+}
+.detail-tags.expanded {
+  flex-wrap: wrap; overflow: visible;
+  -webkit-mask-image: none; mask-image: none;
+}
+.detail-tags button { flex-shrink: 0; white-space: nowrap; }
+.detail-tags-toggle {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 2px;
+  padding: 7px 10px; border-radius: 999px;
+  font-size: 12px; font-weight: 700; color: var(--detail-accent);
+  background: color-mix(in srgb, var(--surface) 62%, transparent);
+  border: 1px solid rgba(var(--detail-rgb), 0.25);
+}
+.detail-tags-toggle:active { background: rgba(var(--detail-rgb), 0.18); }
+@media (max-width: 360px) {
+  .detail-cover3 { width: min(66vw, 240px); }
+  .detail-body { padding: 0 16px; }
+}
+
+/* 历史页多选修复（2026-12-21）：底栏改固定贴底 + 列表底部留白，
+   原 sticky bottom:96px 浮在列表中间遮条目、末尾条目滚不出来；
+   「已选 N 条」与列表头重复且挤重叠，已从底栏去掉（模板 spacer 撑开） */
+.history-page.selecting { padding-bottom: calc(104px + var(--safe-bottom)); }
+.history-page.selecting .history-list-head { margin-top: 8px; }
+.history-select-bar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(calc(100% - 2 * var(--page-pad)), 1168px);
+  bottom: calc(14px + var(--safe-bottom));
+  z-index: 45;
+  margin: 0;
+}
+.history-select-bar .spacer { flex: 1; }
+
+.repo-type-filter { margin: 10px 0; }
+
+/* 小说详情（参考图 2026-12-21）：封面背景+左竖封面+右标题标签+三卡+简介卡+底部双钮 */
+.novel-detail-head{position:relative;z-index:1;display:flex;gap:16px;align-items:flex-end;padding:64px 18px 18px}
+.novel-detail-cover{position:relative;width:34vw;max-width:138px;aspect-ratio:3/4;border-radius:16px;overflow:hidden;flex:none;background:var(--surface-2);box-shadow:0 14px 34px rgba(0,0,0,.28)}
+.novel-detail-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.novel-detail-info{flex:1;min-width:0;color:#fff;text-shadow:0 1px 10px rgba(0,0,0,.45)}
+.novel-detail-info h1{font-size:25px;line-height:1.25;margin:0 0 8px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.novel-detail-author{font-size:15px;opacity:.95}
+.novel-detail-latest{font-size:13px;opacity:.9;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.novel-detail-tags{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+.novel-detail-tags span,.novel-detail-tags button{border:0;padding:7px 13px;border-radius:11px;background:rgba(0,0,0,.42);color:#fff;font-size:13px;backdrop-filter:blur(8px)}
+.novel-detail-body{padding-bottom:104px}
+.novel-detail-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:16px}
+.novel-detail-cards button{border:0;border-radius:18px;padding:20px 8px 16px;background:color-mix(in srgb,rgb(var(--detail-rgb)) 22%,var(--surface));color:var(--text);display:flex;flex-direction:column;gap:7px;align-items:center;min-width:0}
+.novel-detail-cards strong{font-size:19px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.novel-detail-cards strong small{font-size:13px}
+.novel-detail-cards span{font-size:13px;color:var(--muted)}
+.novel-intro-card{margin-top:16px;border-radius:18px;padding:18px;background:color-mix(in srgb,rgb(var(--detail-rgb)) 13%,var(--surface));font-size:15px;line-height:1.7;color:var(--text-2)}
+.novel-intro-card p{margin:0}
+.novel-intro-card p.clamped{display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+.novel-intro-card button{border:0;background:transparent;color:var(--detail-accent);font-weight:700;padding:8px 0 0}
+.detail-ch-list.novel-ch-list{flex-direction:column;flex-wrap:nowrap;gap:0}
+.detail-ch-list.novel-ch-list .detail-ch-item{width:100%;border-radius:14px;justify-content:flex-start}
+.novel-detail-bottom{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;gap:14px;padding:12px 18px calc(14px + var(--safe-bottom));background:color-mix(in srgb,var(--bg) 72%,transparent);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+.novel-detail-bottom button{flex:1;height:56px;border:0;border-radius:16px;font-size:16px;font-weight:750}
+.novel-detail-bottom .shelf{background:color-mix(in srgb,rgb(var(--detail-rgb)) 24%,var(--surface));color:var(--text)}
+.novel-detail-bottom .read{background:rgb(var(--detail-rgb));color:#fff}
+.novel-detail-bottom button:disabled{opacity:.45}
+.detail-hero2:has(.novel-detail-head) .detail-hero-shade{background:linear-gradient(180deg,rgba(0,0,0,.28),rgba(0,0,0,.08) 55%,transparent)}

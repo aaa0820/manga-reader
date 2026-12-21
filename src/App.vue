@@ -17,7 +17,7 @@ import NovelReaderView from "./views/NovelReaderView.vue";
 import Icon from "./components/Icon.vue";
 import { consumeBackByOverlay } from "./back";
 import { isAndroid, isTauri } from "./platform";
-import { settings, setTheme } from "./store";
+import { homeSourceIdFor, settings, setTheme } from "./store";
 import { t } from "./i18n";
 import LockScreen from "./components/LockScreen.vue";
 import { installAutoLock, lockNow, lockState } from "./appLock";
@@ -93,8 +93,8 @@ function openSearch(sourceId: string, keyword: string, from: Page) {
 
 /** 当前首页源（与 HomeView 同一规则）：设置里选的且有 explore，否则第一个有 explore 的源 */
 const currentHomeSourceId = computed(() => {
-  const all = listSources();
-  const picked = all.find((s) => s.id === settings.homeSourceId);
+  const all = listSources(settings.contentMode);
+  const picked = all.find((s) => s.id === homeSourceIdFor(settings.contentMode));
   if (picked?.explore?.length) return picked.id;
   return (all.find((s) => s.explore?.length) ?? all[0])?.id ?? "";
 });
@@ -468,6 +468,7 @@ function openReaderFromHistory(
     :cover-url="route.coverUrl"
     @back="route = { name: 'detail', sourceId: route.sourceId, mangaId: route.mangaId, from: route.from }"
     @change-chapter="(c) => route.name === 'reader' && (route = { ...route, chapter: c })"
+    @switch-source="switchReaderSource"
   />
   <ReaderView
     v-else-if="route.name === 'reader'"
