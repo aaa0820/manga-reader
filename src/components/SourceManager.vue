@@ -11,7 +11,8 @@ import {
   type SourceSettingDef, type StoredSource,
 } from "../sources/venera";
 import { getLastSourceUrl, setLastSourceUrl } from "../sourceRepos";
-import { settings } from "../store";
+import { homeSourceIdFor, settings } from "../store";
+import type { SourceType } from "../types";
 import { registerBackHandler } from "../back";
 
 /**
@@ -39,6 +40,7 @@ const addUrl = ref(getLastSourceUrl());
 const busy = ref(false);
 const msg = ref("");
 const stateFilter = ref<"all" | "enabled" | "disabled">("all");
+const typeFilter = ref<SourceType>(settings.contentMode);
 /** 打开 ⋮ 菜单的卡片 id */
 const menuId = ref<string | null>(null);
 /** 展开设置编辑的源 key，及该源的设置项（定义+当前值） */
@@ -77,22 +79,30 @@ const cards = computed<SourceCard[]>(() => {
 });
 
 /** 当前首页源 id（与 HomeView 同一规则：选中的且有 explore，否则第一个有 explore 的） */
-const homeSourceId = computed(() => {
-  const all = listSources();
-  const picked = all.find((s) => s.id === settings.homeSourceId);
-  if (picked?.explore?.length) return picked.id;
-  return (all.find((s) => s.explore?.length) ?? all[0])?.id ?? "";
+const homeSourceIds = computed(() => {
+  const pick = (t: SourceType) => {
+    const all = listSources(t);
+    const picked = all.find((s) => s.id === homeSourceIdFor(t));
+    if (picked?.explore?.length) return picked.id;
+    return (all.find((s) => s.explore?.length) ?? all[0])?.id ?? "";
+  };
+  return { comic: pick("comic"), novel: pick("novel") };
 });
+const typeCounts = computed(() => ({
+  comic: cards.value.filter((c) => (c.stored.type ?? "comic") === "comic").length,
+  novel: cards.value.filter((c) => c.stored.type === "novel").length,
+}));
+const typeCards = computed(() => cards.value.filter((c) => (c.stored.type ?? "comic") === typeFilter.value));
 
 const stateCounts = computed(() => ({
-  all: cards.value.length,
-  enabled: cards.value.filter((c) => c.enabled).length,
-  disabled: cards.value.filter((c) => !c.enabled).length,
+  all: typeCards.value.length,
+  enabled: typeCards.value.filter((c) => c.enabled).length,
+  disabled: typeCards.value.filter((c) => !c.enabled).length,
 }));
 const visibleCards = computed(() =>
   stateFilter.value === "all"
-    ? cards.value
-    : cards.value.filter((c) => c.enabled === (stateFilter.value === "enabled")));
+    ? typeCards.value
+    : typeCards.value.filter((c) => c.enabled === (stateFilter.value === "enabled")));
 
 async function addByUrl(url: string, description?: string, remember = false) {
   if (!url.trim()) { msg.value = "先粘贴源 .js 文件的 URL"; return; }
@@ -103,6 +113,7 @@ async function addByUrl(url: string, description?: string, remember = false) {
       ? addSourceFromCode(url.trim())
       : await addSourceFromUrl(url.trim(), description);
     msg.value = `已添加源「${added.name}」${added.version ? "v" + added.version : ""}`;
+    typeFilter.value = added.type ?? "comic";
     refresh();
   } catch (e) {
     msg.value = e instanceof Error ? e.message : String(e);
@@ -237,6 +248,10 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
     <p v-if="msg" class="manager-msg">{{ msg }}</p>
 
     <div class="src-filters">
+      <div class="src-filter" role="tablist" aria-label="按体系筛选">
+        <button :class="{ active: typeFilter === 'comic' }" @click="typeFilter = 'comic'">漫画源 {{ typeCounts.comic }}</button>
+        <button :class="{ active: typeFilter === 'novel' }" @click="typeFilter = 'novel'">小说书源 {{ typeCounts.novel }}</button>
+      </div>
       <div class="src-filter" role="tablist" aria-label="按状态筛选">
         <button :class="{ active: stateFilter === 'all' }" @click="stateFilter = 'all'">全部 {{ stateCounts.all }}</button>
         <button :class="{ active: stateFilter === 'enabled' }" @click="stateFilter = 'enabled'">已启用 {{ stateCounts.enabled }}</button>
@@ -250,8 +265,8 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
           <div class="src-card-head">
             <span v-if="card.pinned" class="src-badge src-badge-pin">顶置</span>
             <span class="src-card-name">{{ card.name }}</span>
-            <span v-if="card.id === homeSourceId" class="src-badge src-badge-home">首页源</span>
-            <span v-if="card.stored.type === 'novel'" class="src-badge">小说</span>
+            <span v-if="card.id === homeSourceIds[card.stored.type ?? 'comic']" class="src-badge src-badge-home">首页源</span>
+            
             <span v-if="card.stored.adult" class="src-badge src-badge-adult">18+</span>
             <span class="src-card-spacer" />
             <button
@@ -339,8 +354,8 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
         </div>
       </template>
       <p v-if="!visibleCards.length" class="src-empty">
-        {{ !cards.length
-          ? "还没有漫画源，点右上角地球去插件仓库安装"
+        {{ !typeCards.length
+          ? (typeFilter === "novel" ? "还没有小说书源，点右上角地球去插件仓库安装" : "还没有漫画源，点右上角地球去插件仓库安装")
           : "没有符合筛选的源" }}
       </p>
     </div>
