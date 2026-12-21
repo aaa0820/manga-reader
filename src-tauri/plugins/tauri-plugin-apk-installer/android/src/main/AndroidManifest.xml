@@ -12,8 +12,8 @@
     </queries>
     <application>
         <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
+            android:name="io.github.aaa0820.apkinstaller.ApkInstallerFileProvider"
+            android:authorities="${applicationId}.apkinstaller.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data
