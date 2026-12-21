@@ -413,24 +413,42 @@ async fn cache_original_image(
         std::fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败: {e}"))?;
     }
 
-    // 图片下载并发上限 2：阅读页会同时预加载 5+ 页，源探测
-    // 只是单发请求。哔哩图床/自建代理真机实测单发能过、
-    // 阅读器并发突发整批 403（CF 按突发速率拦），串行化到
-    // 2 并发贴近探测形态。封面走同一通道，懒加载下无感。
+    let bytes = download_image_bytes(url, &headers).await?;
+    if !looks_like_image(&bytes) {
+        return Err(format!(
+            "下载图片失败 {url}: 返回的不是图片（可能是站点拦截页）"
+        ));
+    }
+
+    // 先写临时文件再改名，避免中断留下半截文件被当成缓存命中
+    let tmp = path.with_extension(format!("part-{}-{}", std::process::id(), TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("写缓存失败: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("缓存落盘失败: {e}"))?;
+
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 下载图片原始字节（不限魔数）：并发上限 2 + 403/429 退避重试，
+/// cache_image 与 fetch_bytes_base64 共用同一通道形态。
+/// 并发限制原因：阅读页会同时预加载 5+ 页，源探测只是单发请求；
+/// 哔哩图床/自建代理真机实测单发能过、阅读器并发突发整批 403
+/// （CF 按突发速率拦），串行化到 2 并发贴近探测形态。封面走
+/// 同一通道，懒加载下无感。403/429 退避：突发被拦后立刻重试
+/// 仍在拦截窗口，等 1.5s/4s 再试；其余状态码不重试。最终失败
+/// 带响应体摘要（与源探测一致），区分上游诊断体与 CF 验证页。
+async fn download_image_bytes(
+    url: &str,
+    headers: &HashMap<String, String>,
+) -> Result<Vec<u8>, String> {
     static IMAGE_SEMAPHORE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     let semaphore = IMAGE_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(2));
     let _permit = semaphore
         .acquire()
         .await
         .map_err(|e| format!("图片下载排队失败: {e}"))?;
-
-    // 403/429 退避重试：突发被拦后立刻重试仍在拦截窗口，
-    // 等 1.5s/4s 再试；其余状态码不重试。最终失败带响应体
-    // 摘要（与源探测一致），区分上游诊断体（upstream HTTP
-    // 403 colo=..）和 CF 验证页（Just a moment）。
     let mut attempt = 0;
     let resp = loop {
-        let req = apply_headers(client().get(url), &headers)?;
+        let req = apply_headers(client().get(url), headers)?;
         let resp = send_with_retry(req, url, true).await?;
         let status = resp.status();
         if status.is_success() {
@@ -465,21 +483,61 @@ async fn cache_original_image(
             if snippet.is_empty() { String::new() } else { format!("（{snippet}）") }
         ));
     };
-    let bytes = resp
-        .bytes()
+    resp.bytes()
         .await
-        .map_err(|e| network_error(&url, &e))?;
-    if !looks_like_image(&bytes) {
-        return Err(format!(
-            "下载图片失败 {url}: 返回的不是图片（可能是站点拦截页）"
-        ));
-    }
+        .map(|b| b.to_vec())
+        .map_err(|e| network_error(url, &e))
+}
 
-    // 先写临时文件再改名，避免中断留下半截文件被当成缓存命中
+/// 取图片原始字节（base64 回传），不校验魔数、不落缓存：
+/// 加密图源（Venera onResponse 变换）密文过不了 cache_image
+/// 的图片校验，前端拿到字节后在 JS 侧解密/变换再显示或落盘。
+#[tauri::command]
+async fn fetch_bytes_base64(
+    url: String,
+    headers: serde_json::Value,
+) -> Result<String, String> {
+    let headers = parse_headers(&headers);
+    let bytes = download_image_bytes(&url, &headers).await?;
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err("图片过大（超过 32MB），已拒绝".to_string());
+    }
+    Ok(base64_encode(&bytes))
+}
+
+/// 把前端变换后的明文图片写进图片缓存（与 cache_image 同一文件，
+/// 按 URL 索引）：加密图下载/封面变换后落盘，重启后无 onResponse
+/// 函数也能命中明文缓存离线显示。明文必须过魔数校验；旧的降采样
+/// 变体一并删除，避免变体与新明文不一致。
+#[tauri::command]
+async fn store_cached_image(
+    app: AppHandle,
+    url: String,
+    data_base64: String,
+) -> Result<String, String> {
+    let bytes = base64_decode(&data_base64)?;
+    if !looks_like_image(&bytes) {
+        return Err("变换后的数据不是图片，拒绝写入缓存".to_string());
+    }
+    let path = cache_file_path(&app, &url)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建缓存目录失败: {e}"))?;
+    }
     let tmp = path.with_extension(format!("part-{}-{}", std::process::id(), TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::write(&tmp, &bytes).map_err(|e| format!("写缓存失败: {e}"))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("缓存落盘失败: {e}"))?;
-
+    // 删同 hash 的降采样变体（{hash}.w{宽}.jpg）
+    if let (Some(dir), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with(stem) && name.contains(".w") && name.ends_with(".jpg") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -2445,7 +2503,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_apk_installer::init())
-        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, trim_image_cache, export_backup_file, save_image_file, save_binary_file, image_data_url, local_import_begin, local_import_chunk, local_import_cancel, local_import_finish, local_book_manifest, local_delete_book, local_image_path, local_image_data_url, local_save_image, export_cbz, download_update_apk, cancel_update_download])
+        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, trim_image_cache, export_backup_file, save_image_file, save_binary_file, image_data_url, fetch_bytes_base64, store_cached_image, local_import_begin, local_import_chunk, local_import_cancel, local_import_finish, local_book_manifest, local_delete_book, local_image_path, local_image_data_url, local_save_image, export_cbz, download_update_apk, cancel_update_download])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
