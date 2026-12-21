@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// 缓存临时文件唯一后缀计数，避免并发写同一图片时临时文件互相覆盖。
@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// 默认 UA 用桌面 Chrome 样式：不少漫画站（如包子漫画）会按 UA 拦截
 /// 非浏览器客户端并返回 403；也不能用移动 UA——绅士漫画等站会按移动 UA
@@ -525,24 +525,119 @@ fn cache_stats_inner(app: &AppHandle) -> Result<CacheStats, String> {
     Ok(CacheStats { bytes, files })
 }
 
-/// 清空图片缓存（只删 images 目录里的文件），返回清掉的字节数。
-#[tauri::command]
-async fn clear_image_cache(app: AppHandle) -> Result<u64, String> {
-    tokio::task::spawn_blocking(move || clear_image_cache_inner(&app))
-        .await
-        .map_err(|e| format!("清空缓存失败: {e}"))?
+/// 已下载章节图片的缓存文件名集合（原图 + 降采样变体）：
+/// 清缓存/上限淘汰都不能删它们，否则离线下载记录还在、图没了。
+fn protected_cache_names(app: &AppHandle, protected_urls: &[String]) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    for url in protected_urls {
+        if let Ok(path) = cache_file_path(app, url) {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                names.insert(name.to_string());
+            }
+        }
+        // 变体名 = 同 hash + .w{宽}.jpg，宽度未知，按 hash 前缀保护
+        let mut hasher = Sha256::new();
+        hasher.update(url.as_bytes());
+        names.insert(format!("{:x}", hasher.finalize()));
+    }
+    names
 }
 
-fn clear_image_cache_inner(app: &AppHandle) -> Result<u64, String> {
+fn is_protected(name: &str, protected: &std::collections::HashSet<String>) -> bool {
+    if protected.contains(name) {
+        return true;
+    }
+    // 变体文件 <hash>.w800.jpg：hash 段在保护集里即保护
+    name.split('.').next().map(|h| protected.contains(h)).unwrap_or(false)
+}
+
+/// 清空图片缓存（只删 images 目录里的文件，已下载章节图片保留），
+/// 返回清掉的字节数。protected_urls 为已下载章节的页 URL 列表。
+#[tauri::command]
+async fn clear_image_cache(
+    app: AppHandle,
+    protected_urls: Option<Vec<String>>,
+) -> Result<u64, String> {
+    tokio::task::spawn_blocking(move || {
+        clear_image_cache_inner(&app, &protected_urls.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| format!("清空缓存失败: {e}"))?
+}
+
+fn clear_image_cache_inner(app: &AppHandle, protected_urls: &[String]) -> Result<u64, String> {
     let dir = image_cache_dir(app)?;
+    let protected = protected_cache_names(app, protected_urls);
     let mut freed = 0u64;
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if is_protected(&name, &protected) {
+                continue;
+            }
             if let Ok(meta) = entry.metadata() {
                 if meta.is_file() && std::fs::remove_file(entry.path()).is_ok() {
                     freed += meta.len();
                 }
             }
+        }
+    }
+    Ok(freed)
+}
+
+/// 图片缓存上限淘汰：总量超 limit_bytes 时按修改时间最旧先删，
+/// 已下载章节图片受保护（保护部分本身超限也不删）。返回清掉字节数。
+#[tauri::command]
+async fn trim_image_cache(
+    app: AppHandle,
+    limit_bytes: u64,
+    protected_urls: Option<Vec<String>>,
+) -> Result<u64, String> {
+    tokio::task::spawn_blocking(move || {
+        trim_image_cache_inner(&app, limit_bytes, &protected_urls.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| format!("缓存淘汰失败: {e}"))?
+}
+
+fn trim_image_cache_inner(
+    app: &AppHandle,
+    limit_bytes: u64,
+    protected_urls: &[String],
+) -> Result<u64, String> {
+    if limit_bytes == 0 {
+        return Ok(0);
+    }
+    let dir = image_cache_dir(app)?;
+    let protected = protected_cache_names(app, protected_urls);
+    let mut total = 0u64;
+    let mut candidates: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if !meta.is_file() {
+                    continue;
+                }
+                total += meta.len();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !is_protected(&name, &protected) {
+                    let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                    candidates.push((mtime, meta.len(), entry.path()));
+                }
+            }
+        }
+    }
+    if total <= limit_bytes {
+        return Ok(0);
+    }
+    candidates.sort_by_key(|(mtime, _, _)| *mtime);
+    let mut freed = 0u64;
+    for (_, len, path) in candidates {
+        if total - freed <= limit_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            freed += len;
         }
     }
     Ok(freed)
@@ -2182,11 +2277,175 @@ async fn export_cbz(
     .map_err(|e| format!("导出 CBZ 失败: {e}"))?
 }
 
+
+/* ---------- App 内更新：下载 APK（安装交给 apk-installer 插件） ---------- */
+
+/// 更新包只下本仓库滚动 Release 的固定直链，白名单写死，
+/// 前端传什么 URL 都不接受，避免被源插件/网页内容诱导装任意 APK。
+const UPDATE_APK_URL: &str =
+    "https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-arm64.apk";
+/// GitHub 下载重定向落点域名（初始地址已白名单，这里再核最终落点）
+const UPDATE_REDIRECT_HOSTS: &[&str] = &[
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+
+static UPDATE_DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
+static UPDATE_DOWNLOADING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct UpdateProgress {
+    downloaded: u64,
+    total: u64,
+    percent: u32,
+}
+
+#[tauri::command]
+fn cancel_update_download() {
+    UPDATE_DOWNLOAD_CANCEL.store(true, Ordering::SeqCst);
+}
+
+/// 流式下载更新 APK 到应用缓存 update/，进度经 app-update-progress 事件回传，
+/// 可取消；下完校验大小（与 Release 资产 size 对照）、ZIP 魔数，
+/// 前端给了 sha256 digest 时再校验哈希。返回本地路径给安装插件。
+#[tauri::command]
+async fn download_update_apk(
+    app: AppHandle,
+    expected_size: Option<u64>,
+    expected_sha256: Option<String>,
+) -> Result<String, String> {
+    if UPDATE_DOWNLOADING.swap(true, Ordering::SeqCst) {
+        return Err("更新包正在下载中".to_string());
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            UPDATE_DOWNLOADING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = Guard;
+    UPDATE_DOWNLOAD_CANCEL.store(false, Ordering::SeqCst);
+
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| format!("拿不到缓存目录: {e}"))?
+        .join("update");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("建更新目录失败: {e}"))?;
+    let part = dir.join("manga-reader-update.apk.part");
+    let dest = dir.join("manga-reader-update.apk");
+
+    // 下载专用 client：不设总超时（11MB 在慢网下可能超过通用 client 的 30 秒），
+    // 只设连接超时；读超时靠前端取消 + 系统网络错误兜底。
+    let dl_client = reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("建下载连接失败: {e}"))?;
+    let mut resp = dl_client
+        .get(UPDATE_APK_URL)
+        .send()
+        .await
+        .map_err(|e| format!("下载更新包失败：{}", network_error(UPDATE_APK_URL, &e)))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "下载更新包失败：GitHub 返回 HTTP {}，稍后再试",
+            resp.status().as_u16()
+        ));
+    }
+    let final_host = resp.url().host_str().unwrap_or("").to_string();
+    if !UPDATE_REDIRECT_HOSTS.contains(&final_host.as_str()) {
+        return Err(format!("下载地址异常（落到 {final_host}），已停止"));
+    }
+    let total = resp.content_length().unwrap_or(expected_size.unwrap_or(0));
+
+    let result = async {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&part)
+            .map_err(|e| format!("写更新包失败: {e}"))?;
+        let mut hasher = Sha256::new();
+        let mut downloaded: u64 = 0;
+        let mut head: Vec<u8> = Vec::new();
+        let mut last_emit = std::time::Instant::now();
+        let _ = app.emit(
+            "app-update-progress",
+            UpdateProgress { downloaded: 0, total, percent: 0 },
+        );
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("下载中断：{}", network_error(UPDATE_APK_URL, &e)))?
+        {
+            if UPDATE_DOWNLOAD_CANCEL.load(Ordering::SeqCst) {
+                return Err("已取消下载".to_string());
+            }
+            if head.len() < 4 {
+                head.extend_from_slice(&chunk[..chunk.len().min(4 - head.len())]);
+            }
+            hasher.update(&chunk);
+            file.write_all(&chunk)
+                .map_err(|e| format!("写更新包失败: {e}"))?;
+            downloaded += chunk.len() as u64;
+            if last_emit.elapsed() >= Duration::from_millis(120) {
+                last_emit = std::time::Instant::now();
+                let percent = if total > 0 {
+                    ((downloaded * 100) / total).min(100) as u32
+                } else {
+                    0
+                };
+                let _ = app.emit(
+                    "app-update-progress",
+                    UpdateProgress { downloaded, total, percent },
+                );
+            }
+        }
+        file.flush().map_err(|e| format!("写更新包失败: {e}"))?;
+        drop(file);
+        if downloaded == 0 {
+            return Err("下载到的更新包是空的，请重试".to_string());
+        }
+        if let Some(expected) = expected_size {
+            if expected > 0 && downloaded != expected {
+                return Err(format!(
+                    "更新包大小对不上（下到 {downloaded} 字节，应为 {expected}），请重试"
+                ));
+            }
+        }
+        // APK 本质是 ZIP：魔数 PK\x03\x04，不对多半下到了错误页
+        if head.len() < 4 || &head[..4] != b"PK\x03\x04" {
+            return Err("下载到的不是安装包（文件头不对），请重试".to_string());
+        }
+        if let Some(expected) = expected_sha256.as_deref() {
+            let expected = expected.trim().trim_start_matches("sha256:").to_ascii_lowercase();
+            if !expected.is_empty() {
+                let actual = format!("{:x}", hasher.finalize());
+                if actual != expected {
+                    return Err("更新包校验失败（哈希对不上），已丢弃，请重试".to_string());
+                }
+            }
+        }
+        std::fs::rename(&part, &dest).map_err(|e| format!("保存更新包失败: {e}"))?;
+        let _ = app.emit(
+            "app-update-progress",
+            UpdateProgress { downloaded, total: total.max(downloaded), percent: 100 },
+        );
+        Ok::<String, String>(dest.to_string_lossy().into_owned())
+    }
+    .await;
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, export_backup_file, save_image_file, save_binary_file, image_data_url, local_import_begin, local_import_chunk, local_import_cancel, local_import_finish, local_book_manifest, local_delete_book, local_image_path, local_image_data_url, local_save_image, export_cbz])
+        .plugin(tauri_plugin_apk_installer::init())
+        .invoke_handler(tauri::generate_handler![http_get, http_request, cache_image, cache_stats, clear_image_cache, trim_image_cache, export_backup_file, save_image_file, save_binary_file, image_data_url, local_import_begin, local_import_chunk, local_import_cancel, local_import_finish, local_book_manifest, local_delete_book, local_image_path, local_image_data_url, local_save_image, export_cbz, download_update_apk, cancel_update_download])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
