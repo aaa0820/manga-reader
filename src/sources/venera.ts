@@ -739,7 +739,7 @@ export async function addSourceFromUrl(url: string, description?: string): Promi
   return stored;
 }
 
-export interface RepoEntry { name: string; key?: string; version?: string; description?: string; fileName?: string; filename?: string; url?: string }
+export interface RepoEntry { type?: SourceType; name: string; key?: string; version?: string; description?: string; fileName?: string; filename?: string; url?: string }
 
 /** 源库条目对应的源 .js 完整 URL（条目自带 url 优先，否则按索引地址拼接文件名）。 */
 export function repoEntryUrl(indexUrl: string, e: RepoEntry): string {

@@ -38,7 +38,8 @@ export interface LegadoSourceJson {
   bookSourceComment?: string;
   header?: string;
   searchUrl?: string;
-  exploreUrl?: string;
+  /** 字符串（多行/&&/JSON 数组）或少数源直接写的数组 */
+  exploreUrl?: string | AnyObj[];
   ruleSearch?: AnyObj;
   ruleExplore?: AnyObj;
   ruleBookInfo?: AnyObj;
@@ -437,10 +438,19 @@ async function renderTemplate(tpl: string, ctx: Ctx): Promise<string> {
 
 /* ---------- 请求 ---------- */
 
-function parseHeader(header?: string): Record<string, string> {
+async function parseHeader(
+  header: string | undefined, ctx: Ctx, source: LegadoSourceJson,
+): Promise<Record<string, string>> {
   if (!header) return {};
   try {
-    const obj = JSON.parse(header) as AnyObj;
+    let text = header.trim();
+    // @js:/<js> 形式的 header（幻梦等）：执行后应返回 JSON 字符串或对象
+    const js = text.match(/^@js:([\s\S]*)$/i) ?? text.match(/^<js>([\s\S]*)<\/js>$/i);
+    if (js) {
+      const r = await runJs(js[1], { ...ctx, baseUrl: source.bookSourceUrl }, "");
+      text = typeof r === "string" ? r : JSON.stringify(r ?? {});
+    }
+    const obj = JSON.parse(text) as AnyObj;
     return Object.fromEntries(
       Object.entries(obj).map(([k, v]) => [k, String(v)]));
   } catch { return {}; }
@@ -454,7 +464,7 @@ async function resolveUrl(
   // <第一页,后续页> 段
   s = s.replace(/<([^,<>]*),([^<>]*)>/g, (_, a, b) => ((ctx.page ?? 1) <= 1 ? a : b));
   let method = "GET", body: string | undefined;
-  let headers = { ...parseHeader(source.header) };
+  let headers = { ...(await parseHeader(source.header, ctx, source)) };
   const optAt = s.indexOf(",{");
   if (optAt > 0) {
     try {
@@ -465,7 +475,8 @@ async function resolveUrl(
       if (opt.headers) {
         headers = {
           ...headers,
-          ...(typeof opt.headers === "string" ? parseHeader(opt.headers) : opt.headers),
+          ...(typeof opt.headers === "string"
+            ? await parseHeader(opt.headers, ctx, source) : opt.headers),
         };
       }
     } catch { /* 不是选项后缀，按普通 URL */ }
@@ -480,14 +491,25 @@ async function fetchCtx(
   tpl: string, ctx: Ctx, source: LegadoSourceJson,
 ): Promise<Ctx> {
   const { url, method, body, headers } = await resolveUrl(tpl, ctx, source);
-  const r = await httpRequest(method, url, {
-    "User-Agent":
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-      "(KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
-    ...headers,
-  }, body);
+  // 总超时兜底：Rust 层 GET 网络失败重试 5 次×单次超时，被 CF 拦/掐连接时
+  // 不兜底会骨架屏转几分钟。35 秒没结果就报错（后台请求自行结束）。
+  const r = await Promise.race([
+    httpRequest(method, url, {
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
+      ...headers,
+    }, body, { timeoutMs: 20000 }),
+    new Promise<never>((_, reject) => setTimeout(
+      () => reject(new Error(
+        `请求超时（35 秒）：${url}。站点可能拦截当前网络（VPN 出口/地区），可关 VPN/换节点或换个书源重试`,
+      )), 35000)),
+  ]);
   if (r.status < 200 || r.status >= 400) {
-    throw new Error(`请求失败（HTTP ${r.status}）：${url}`);
+    const hint = r.status === 403
+      ? "。站点拦截当前网络（常见于 Cloudflare 拦 VPN 出口），可关 VPN/换节点或换个书源"
+      : "";
+    throw new Error(`请求失败（HTTP ${r.status}）：${url}${hint}`);
   }
   return makeCtx(r.body, url, ctx, source);
 }
@@ -565,6 +587,108 @@ export function htmlToParagraphs(html: string): string[] {
     .filter((p) => p && !/^(请记住|本站|最新章节|手机阅读|一秒记住|天才一秒|笔趣阁|www\.|https?:\/\/)/.test(p));
 }
 
+export interface ExploreEntry { title: string; url: string }
+
+/** 清理一条 explore URL：去包裹的引号/括号/尾逗号、反转义 \/（保留 {{page}} 与 ,{选项} 后缀） */
+function cleanExploreUrl(raw: string): string {
+  let u = (raw ?? "").trim().replace(/\\\//g, "/");
+  u = u.replace(/^[[{("'\s]+/, "").replace(/[\s"',\]]+$/, "");
+  // JSON 片段残留的尾 }（但 {{page}} 的 }}、,{选项} 后缀的 } 不能动）
+  if (u.endsWith("}") && !u.endsWith("}}") && !/,\s*\{/.test(u)) {
+    u = u.slice(0, -1).replace(/[\s"',\]]+$/, "");
+  }
+  return u.trim();
+}
+
+function cleanExploreTitle(raw: string): string {
+  return (raw ?? "").trim().replace(/^[[{("'\s]+/, "").replace(/[\s"'\]},]+$/, "").trim();
+}
+
+/** JSON 字符串字面量反转义（容错提取 title/url 时用） */
+function unescapeJsonString(s: string): string {
+  try { return JSON.parse(`"${s}"`) as string; }
+  catch { return s.replace(/\\\//g, "/").replace(/\\"/g, '"').replace(/\\\\/g, "\\"); }
+}
+
+/**
+ * 解析 Legado exploreUrl，兼容常见写法：
+ * 1) JSON 数组字符串 [{"title":"校园","url":"https://…/page/{{page}}","style":{…}}, …]
+ *    （幻梦轻小说等；含空 url 的分隔标题会被过滤，style 忽略）
+ * 2) 多行 标题::URL（新笔趣阁等）
+ * 3) && 分隔 标题::URL&&标题::URL（URL 内的 && 不误拆：后段须像新条目）
+ * 4) 单个 URL / 相对路径（标题给「发现」）；exploreUrl 直接是数组也认
+ */
+export function parseExploreUrl(raw: unknown): ExploreEntry[] {
+  const out: ExploreEntry[] = [];
+  const seen = new Set<string>();
+  const push = (title: unknown, url: unknown) => {
+    const u = cleanExploreUrl(typeof url === "string" ? url : "");
+    if (!u || u === "[" || u === "]") return; // 空 url 是分隔标题，不是分区
+    const t = cleanExploreTitle(typeof title === "string" ? title : "") || "发现";
+    const k = `${t}\n${u}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ title: t, url: u });
+  };
+  const pushAny = (item: AnyObj) => {
+    if (typeof item === "string") {
+      for (const e of parseExploreUrl(item)) push(e.title, e.url);
+    } else if (item && typeof item === "object") {
+      push(item.title ?? item.name, item.url ?? item.href);
+    }
+  };
+
+  if (Array.isArray(raw)) { raw.forEach(pushAny); return out; }
+  if (raw && typeof raw === "object") { pushAny(raw); return out; }
+  if (typeof raw !== "string") return out;
+  const text = raw.trim();
+  if (!text) return out;
+
+  // JSON 数组/对象（可能带尾逗号等小毛病，失败走容错提取）
+  if (text.startsWith("[") || text.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(text) as AnyObj;
+      (Array.isArray(parsed) ? parsed : [parsed]).forEach(pushAny);
+      if (out.length) return out;
+    } catch { /* 落到容错提取 */ }
+    // 容错：逐个抓 {"title": "…", "url": "…"}（两种字段顺序都认）
+    const pairRe =
+      /"title"\s*:\s*"((?:\\.|[^"\\])*)"\s*,\s*"url"\s*:\s*"((?:\\.|[^"\\])*)"|"url"\s*:\s*"((?:\\.|[^"\\])*)"\s*,\s*"title"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+    for (const m of text.matchAll(pairRe)) {
+      if (m[1] !== undefined) push(unescapeJsonString(m[1]), unescapeJsonString(m[2]));
+      else push(unescapeJsonString(m[4]), unescapeJsonString(m[3]));
+    }
+    if (out.length) return out;
+    // 抓不到就别把 [ { 等碎片当 URL（旧 bug：base + "/[" 404）
+    if (text.startsWith("[")) return out;
+  }
+
+  // 多行 / && 分隔的 标题::URL
+  for (const lineRaw of text.split(/\r?\n/)) {
+    const line = lineRaw.trim();
+    if (!line) continue;
+    // && 拆分：后段含 :: 且 :: 前不像 URL 片段（无 / ? =）才算新条目
+    const parts: string[] = [];
+    for (const seg of line.split("&&")) {
+      const s = seg.trim();
+      if (!s) continue;
+      const i = s.indexOf("::");
+      const looksEntry = i > 0 && !/[\/?=]/.test(s.slice(0, i));
+      if (looksEntry || !parts.length) parts.push(s);
+      else parts[parts.length - 1] += `&&${s}`;
+    }
+    for (const part of parts) {
+      const i = part.indexOf("::");
+      if (i > 0 && !/^https?:$/i.test(part.slice(0, i).trim())) {
+        push(part.slice(0, i), part.slice(i + 2));
+      } else {
+        push("发现", part);
+      }
+    }
+  }
+  return out;
+}
+
 /** 把 Legado 书源适配成 MangaSource（type=novel） */
 export function adaptLegadoSource(
   storedKey: string, source: LegadoSourceJson,
@@ -583,15 +707,8 @@ export function adaptLegadoSource(
   };
   const explore: ExploreSection[] = [];
   if (source.exploreUrl && source.ruleExplore?.bookList) {
-    // exploreUrl 格式：标题::URL 多行/&& 分隔
-    const entries = source.exploreUrl.split(/\n|&&/).map((x) => x.trim()).filter(Boolean)
-      .map((line) => {
-        const i = line.indexOf("::");
-        return i > 0
-          ? { title: line.slice(0, i), url: line.slice(i + 2) }
-          : { title: "发现", url: line };
-      });
-    for (const e of entries.slice(0, 12)) {
+    // exploreUrl：JSON 数组 / 多行标题::URL / && 分隔，见 parseExploreUrl
+    for (const e of parseExploreUrl(source.exploreUrl).slice(0, 100)) {
       explore.push({
         title: e.title,
         async load(page) {

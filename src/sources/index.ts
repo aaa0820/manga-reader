@@ -1,5 +1,5 @@
 import { ref } from "vue";
-import type { MangaSource } from "../types";
+import type { MangaSource, SourceType } from "../types";
 import { customSources } from "./venera";
 import { LOCAL_SOURCE_ID, localSource } from "../local";
 
@@ -56,9 +56,9 @@ export function replacePinnedSources(ids: string[]) {
 }
 
 /** 启用中的插件源：置顶排前（按置顶顺序），其余保持添加顺序 */
-export function listSources(): MangaSource[] {
+export function listSources(type?: SourceType): MangaSource[] {
   void sourcesVersion.value;
-  const all = customSources();
+  const all = customSources().filter((s) => !type || (s.type ?? "comic") === type);
   const pinned = pinnedSourceIds();
   if (!pinned.length) return all;
   const rank = (id: string) => {
