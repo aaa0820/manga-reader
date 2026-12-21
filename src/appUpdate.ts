@@ -55,6 +55,21 @@ function loadPersisted(): Persisted {
 }
 
 const persisted = loadPersisted();
+{
+  const cached = persisted.latest;
+  const cachedBuild = cached
+    ? Number(cached.label.replace(/^#/, "")) || 0
+    : 0;
+  if (
+    cached &&
+    APP_BUILD_NUMBER > 0 &&
+    cachedBuild > 0 &&
+    cachedBuild < APP_BUILD_NUMBER
+  ) {
+    persisted.latest = undefined;
+    persisted.lastCheckAt = 0;
+  }
+}
 
 export const appUpdateState = reactive({
   checking: false,

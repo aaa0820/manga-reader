@@ -374,7 +374,7 @@ const pageHandlers = {
   goShelf: () => (route.value = { name: "shelf" }),
   goRepo: () => (route.value = { name: "sourceRepo" }),
   goSearch: () => openSearch(currentHomeSourceId.value, "", route.value.name as Page),
-  back: () => (route.value = { name: route.value.name === "stats" ? "settings" : "home" }),
+  back: () => (route.value = { name: route.value.name === "stats" ? "shelf" : "home" }),
   read: (s: string, m: string, t: string, c: string | undefined, ch: Chapter, chs: Chapter[]) =>
     openReaderFromHistory(
       s, m, t, c, ch, chs,

@@ -518,7 +518,7 @@ export const localSource: MangaSource = {
       status: `本地 · ${m.format.toUpperCase()}`,
       description:
         m.description ??
-        `本地导入的漫画，共 ${m.chapters.length} 章 · ${m.page_count} 页。文件保存在本机，删除入口在设置 → 书架与历史 → 本地漫画。`,
+        `本地导入的漫画，共 ${m.chapters.length} 章 · ${m.page_count} 页。文件保存在本机，删除入口在本页右上角菜单。`,
       tags: [
         ...(m.series ? [`系列：${m.series}${m.volume ? ` 第${m.volume}卷` : ""}`] : []),
         ...m.tags,
