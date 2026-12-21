@@ -50,6 +50,18 @@ export interface NovelReaderSettings {
   ttsPitch: number;
   /** 朗读完一章自动下一章 */
   ttsAutoNext: boolean;
+  /** 朗读设置（照 Legado）：忽略音频焦点，允许与其他应用同时播放 */
+  ttsIgnoreAudioFocus: boolean;
+  /** 来电期间暂停朗读（需读取手机状态权限） */
+  ttsPauseOnCall: boolean;
+  /** 朗读服务唤醒锁 */
+  ttsWakeLock: boolean;
+  /** 媒体按钮：上一首/下一首=上一段/下一段，双击下一首=下一章 */
+  ttsMediaButtons: boolean;
+  /** 按页朗读：读完当前页再翻页（关=按段跟随） */
+  ttsByPage: boolean;
+  /** 朗读悬浮窗（需悬浮窗权限） */
+  ttsFloating: boolean;
   /** 正文字体：系统 / 宋体 / 导入字体 */
   fontFamily: "system" | "serif" | "custom";
   /** 导入字体名（文件存 IndexedDB，见 novelFont.ts） */
@@ -119,6 +131,12 @@ export const NOVEL_DEFAULTS: NovelReaderSettings = {
   ttsRate: 1,
   ttsPitch: 1,
   ttsAutoNext: true,
+  ttsIgnoreAudioFocus: false,
+  ttsPauseOnCall: false,
+  ttsWakeLock: false,
+  ttsMediaButtons: true,
+  ttsByPage: false,
+  ttsFloating: false,
   fontFamily: "system",
   customFontName: "",
   margin: 18,
@@ -172,6 +190,12 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
     ttsRate: clamp(src.ttsRate, 0.5, 2, 1),
     ttsPitch: clamp(src.ttsPitch, 0.5, 2, 1),
     ttsAutoNext: src.ttsAutoNext !== false,
+    ttsIgnoreAudioFocus: src.ttsIgnoreAudioFocus === true,
+    ttsPauseOnCall: src.ttsPauseOnCall === true,
+    ttsWakeLock: src.ttsWakeLock === true,
+    ttsMediaButtons: src.ttsMediaButtons !== false,
+    ttsByPage: src.ttsByPage === true,
+    ttsFloating: src.ttsFloating === true,
     fontFamily: ["system", "serif", "custom"].includes(src.fontFamily as string)
       ? src.fontFamily as NovelReaderSettings["fontFamily"] : "system",
     customFontName: typeof src.customFontName === "string" ? src.customFontName.slice(0, 80) : "",
