@@ -145,6 +145,12 @@ function scrollToIdx(i: number, smooth = true) {
   });
 }
 function onSlideClick(i: number, item: Item) {
+  if (consumeSuppressedClick()) return;
+  if (selectMode.value) {
+    toggleSelect(item);
+    if (i !== activeIdx.value) scrollToIdx(i);
+    return;
+  }
   if (i !== activeIdx.value) scrollToIdx(i);
   else void continueRead(item);
 }
@@ -157,7 +163,7 @@ onMounted(() => {
   window.addEventListener("resize", remeasureAndUpdate);
 });
 onActivated(remeasureAndUpdate);
-onDeactivated(() => { confirmDelete.value = false; confirmClear.value = false; });
+onDeactivated(() => { confirmDelete.value = false; confirmClear.value = false; exitSelectMode(); });
 
 /* 清空全部历史：顶栏垃圾桶两段确认（原在设置，现归历史页） */
 const confirmClear = ref(false);
@@ -171,9 +177,95 @@ function onClearAll() {
   }
   clearTimeout(clearTimer);
   confirmClear.value = false;
+  exitSelectMode();
   clearHistory();
 }
 watch(() => flowItems.value.length, remeasureAndUpdate);
+
+/* ---------- 多选删除 ----------
+ * 入口：顶栏「选择」按钮，或长按列表条目（自动勾上长按那条）。
+ * 多选时点条目/封面只切换勾选；底栏全选、取消、删除选中（两段确认）。
+ * 清空全部仍是顶栏垃圾桶，单条删除仍在继续阅读按钮旁。 */
+const selectMode = ref(false);
+const selectedKeys = ref<Set<string>>(new Set());
+const confirmBatchDelete = ref(false);
+let batchTimer: ReturnType<typeof setTimeout> | undefined;
+const itemKey = (item: Item) => `${item.sourceId}:${item.mangaId}`;
+const allSelected = computed(
+  () => items.value.length > 0 && selectedKeys.value.size === items.value.length,
+);
+function enterSelectMode(item?: Item) {
+  selectMode.value = true;
+  confirmDelete.value = false;
+  confirmClear.value = false;
+  selectedKeys.value = new Set(item ? [itemKey(item)] : []);
+}
+function exitSelectMode() {
+  confirmClear.value = false;
+  selectMode.value = false;
+  selectedKeys.value = new Set();
+  confirmBatchDelete.value = false;
+  clearTimeout(batchTimer);
+}
+function toggleSelect(item: Item) {
+  const next = new Set(selectedKeys.value);
+  const key = itemKey(item);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  selectedKeys.value = next;
+  confirmBatchDelete.value = false;
+}
+function toggleSelectAll() {
+  selectedKeys.value = allSelected.value
+    ? new Set()
+    : new Set(items.value.map(itemKey));
+  confirmBatchDelete.value = false;
+}
+function onBatchDelete() {
+  if (!selectedKeys.value.size) return;
+  if (!confirmBatchDelete.value) {
+    confirmBatchDelete.value = true;
+    clearTimeout(batchTimer);
+    batchTimer = setTimeout(() => (confirmBatchDelete.value = false), 3000);
+    return;
+  }
+  const picked = items.value.filter((i) => selectedKeys.value.has(itemKey(i)));
+  exitSelectMode();
+  for (const item of picked) deleteProgress(item.sourceId, item.mangaId);
+  nextTick(updateFlow);
+}
+/* 长按进多选：500ms 触发，移动/松手取消；触发后吞掉随后的 click */
+let pressTimer: ReturnType<typeof setTimeout> | undefined;
+let pressStart = { x: 0, y: 0 };
+let suppressClick = false;
+function onPressStart(e: PointerEvent, item: Item) {
+  if (selectMode.value) return;
+  pressStart = { x: e.clientX, y: e.clientY };
+  clearTimeout(pressTimer);
+  pressTimer = setTimeout(() => {
+    suppressClick = true;
+    setTimeout(() => (suppressClick = false), 400);
+    enterSelectMode(item);
+    if (navigator.vibrate) navigator.vibrate(10);
+  }, 500);
+}
+function onPressMove(e: PointerEvent) {
+  if (Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) > 10)
+    clearTimeout(pressTimer);
+}
+function onPressEnd() {
+  clearTimeout(pressTimer);
+}
+function consumeSuppressedClick(): boolean {
+  if (!suppressClick) return false;
+  suppressClick = false;
+  return true;
+}
+function onItemClick(item: Item) {
+  if (consumeSuppressedClick()) return;
+  if (selectMode.value) toggleSelect(item);
+  else emit("open", item.sourceId, item.mangaId);
+}
 
 /* ---------- 继续阅读 / 删除 ---------- */
 const busyKey = ref("");
@@ -215,6 +307,8 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(raf);
   clearTimeout(confirmTimer);
   clearTimeout(clearTimer);
+  clearTimeout(batchTimer);
+  clearTimeout(pressTimer);
   window.removeEventListener("resize", remeasureAndUpdate);
 });
 </script>
@@ -233,13 +327,11 @@ onBeforeUnmount(() => {
       <span class="spacer"></span>
       <button
         v-if="items.length"
-        class="round-btn history-clear-btn"
-        :class="{ confirm: confirmClear }"
-        :aria-label="confirmClear ? '确认清空全部历史记录' : '清空全部历史记录'"
-        @click="onClearAll"
+        class="history-select-btn"
+        :class="{ active: selectMode }"
+        @click="selectMode ? exitSelectMode() : enterSelectMode()"
       >
-        <template v-if="confirmClear">确认清空</template>
-        <Icon v-else name="trash" :size="20" />
+        {{ selectMode ? "取消" : "管理" }}
       </button>
     </div>
 
@@ -259,12 +351,25 @@ onBeforeUnmount(() => {
           v-for="(item, i) in flowItems"
           :key="`${item.sourceId}:${item.mangaId}`"
           class="flow-slide"
+          :class="{ selected: selectMode && selectedKeys.has(itemKey(item)) }"
           :aria-label="item.title"
           @click="onSlideClick(i, item)"
+          @pointerdown="onPressStart($event, item)"
+          @pointermove="onPressMove"
+          @pointerup="onPressEnd"
+          @pointercancel="onPressEnd"
+          @contextmenu.prevent
         >
           <span class="flow-cover">
             <span class="cover-placeholder"><Icon name="book" :size="44" /></span>
             <CachedImage v-if="item.coverUrl" :src="item.coverUrl" :alt="item.title" :max-width="640" />
+            <span
+              v-if="selectMode"
+              class="history-check flow-check"
+              :class="{ on: selectedKeys.has(itemKey(item)) }"
+            >
+              <Icon v-if="selectedKeys.has(itemKey(item))" name="check" :size="16" />
+            </span>
           </span>
         </button>
       </div>
@@ -289,7 +394,7 @@ onBeforeUnmount(() => {
           <span class="progress-label">{{ percent(active) }}%</span>
         </div>
 
-        <div class="history-actions">
+        <div v-if="!selectMode" class="history-actions">
           <button
             class="history-continue"
             :disabled="!!busyKey"
@@ -324,18 +429,33 @@ onBeforeUnmount(() => {
 
       <!-- 全部列表 -->
       <div class="history-list-head">
-        <h2>继续阅读</h2>
-        <span class="list-head-sub">还没看完的</span>
+        <h2>{{ selectMode ? "选择要删除的" : "继续阅读" }}</h2>
+        <span v-if="!selectMode" class="list-head-sub">还没看完的</span>
         <span class="spacer"></span>
-        <span class="list-head-count">{{ items.length }} 部</span>
+        <span class="list-head-count">
+          {{ selectMode ? `已选 ${selectedKeys.size} / ${items.length}` : `${items.length} 部` }}
+        </span>
       </div>
       <div class="history-list">
         <button
           v-for="item in items"
           :key="`${item.sourceId}:${item.mangaId}`"
           class="history-item"
-          @click="emit('open', item.sourceId, item.mangaId)"
+          :class="{ selected: selectMode && selectedKeys.has(itemKey(item)) }"
+          @click="onItemClick(item)"
+          @pointerdown="onPressStart($event, item)"
+          @pointermove="onPressMove"
+          @pointerup="onPressEnd"
+          @pointercancel="onPressEnd"
+          @contextmenu.prevent
         >
+          <span
+            v-if="selectMode"
+            class="history-check"
+            :class="{ on: selectedKeys.has(itemKey(item)) }"
+          >
+            <Icon v-if="selectedKeys.has(itemKey(item))" name="check" :size="14" />
+          </span>
           <span class="thumb">
             <span class="cover-placeholder"><Icon name="book" :size="20" /></span>
             <CachedImage v-if="item.coverUrl" :src="item.coverUrl" :alt="item.title" loading="lazy" :max-width="160" />
@@ -347,6 +467,30 @@ onBeforeUnmount(() => {
             </span>
           </span>
           <span class="h-time">{{ timeLabel(item.updatedAt) }}</span>
+        </button>
+      </div>
+
+      <!-- 多选底栏 -->
+      <div v-if="selectMode" class="history-select-bar">
+        <button class="history-select-quick" @click="toggleSelectAll">
+          {{ allSelected ? "取消全选" : "全选" }}
+        </button>
+        <span class="history-select-count">已选 {{ selectedKeys.size }} 条</span>
+        <button
+          class="history-select-clear"
+          :class="{ confirm: confirmClear }"
+          @click="onClearAll"
+        >
+          {{ confirmClear ? "确认清空全部" : "清空全部" }}
+        </button>
+        <button
+          class="history-select-delete"
+          :class="{ confirm: confirmBatchDelete }"
+          :disabled="!selectedKeys.size"
+          @click="onBatchDelete"
+        >
+          <Icon name="trash" :size="16" />
+          {{ confirmBatchDelete ? `确认删除 ${selectedKeys.size} 条` : "删除所选" }}
         </button>
       </div>
     </template>

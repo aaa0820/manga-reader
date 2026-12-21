@@ -72,6 +72,9 @@ const displayChapters = computed(() =>
   reversed.value ? [...chapters.value].reverse() : chapters.value,
 );
 const isLocal = computed(() => props.sourceId === LOCAL_SOURCE_ID);
+const isNovel = computed(() => {
+  try { return getSource(props.sourceId).type === "novel"; } catch { return false; }
+});
 const progress = computed(() => getProgress(props.sourceId, props.mangaId));
 const onShelf = computed(() => isOnShelf(props.sourceId, props.mangaId));
 const sourceName = computed(() => {
@@ -288,6 +291,7 @@ function toggle() {
     mangaId: props.mangaId,
     title: detail.value.title,
     coverUrl: detail.value.coverUrl,
+    kind: isNovel.value ? "novel" : undefined,
   });
   showToast(onShelf.value ? "已加入书架" : "已移出书架");
 }
@@ -576,7 +580,7 @@ onMounted(() => {
             <span>{{ onShelf ? "已在书架" : "书架" }}</span>
           </button>
           <button
-            v-if="chapters.length && !isLocal"
+            v-if="chapters.length && !isLocal && !isNovel"
             class="detail-round"
             :class="{ on: continueDownloaded }"
             :title="continueChapter ? `下载${chapterLabel(continueChapter)}` : '下载'"
@@ -615,7 +619,7 @@ onMounted(() => {
           <span v-if="unreadCount && progress" class="detail-ch-sub">{{ unreadCount }} 话未读</span>
           <span class="spacer"></span>
           <button
-            v-if="!isLocal && chapters.length"
+            v-if="!isLocal && !isNovel && chapters.length"
             class="detail-select-btn"
             :class="{ active: selectMode }"
             @click="selectMode ? exitSelectMode() : enterSelectMode()"
@@ -667,7 +671,7 @@ onMounted(() => {
               <span v-if="chapterSub(c)" class="detail-ch-sub2">{{ chapterSub(c) }}</span>
             </span>
             <span
-              v-if="!isLocal && !selectMode"
+              v-if="!isLocal && !isNovel && !selectMode"
               class="detail-ch-download"
               :class="{ done: isDownloaded(props.sourceId, props.mangaId, c.id), failed: getDownloadTask(props.sourceId, props.mangaId, c.id)?.status === 'failed' }"
               role="button"
