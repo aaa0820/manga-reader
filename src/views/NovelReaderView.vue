@@ -204,7 +204,7 @@ async function load(force = false) {
     if (settings.mode === "scroll" && currentPara.value > 0) paraEls.value[currentPara.value]?.scrollIntoView({ block: "start" });
     else scrollEl.value?.scrollTo(0, 0);
     if (settings.autoCacheNext && nextChapter.value) void cacheChapterText(nextChapter.value);
-    if (ttsResume) { ttsState.value = "playing"; void speakPara(0).catch(e => { ttsState.value = "paused"; ttsError.value = e instanceof Error ? e.message : String(e); }); }
+    if (ttsResume) { ttsState.value = "playing"; void speakPara(0).catch(e => { ttsState.value = "paused"; ttsError.value = friendlyTtsError(e); }); }
   } catch (e) { error.value = e instanceof Error ? e.message : String(e); }
   finally { loading.value = false; }
 }
@@ -607,6 +607,95 @@ const ttsLoading = ref(false);
 let ttsSeq = 0;
 let ttsListener: { unregister: () => Promise<void> } | null = null;
 const ttsNative = immersiveSupported; // 安卓 App 内走原生引擎
+const ttsPhonePerm = ref(false);
+const ttsOverlayPerm = ref(false);
+let ttsPausedByCall = false;
+let ttsPausedByFocus = false;
+/** 原生报错翻成中文可操作提示，不再红字裸奔英文 */
+function friendlyTtsError(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e);
+  if (/registerListener|not allowed by ACL/i.test(m))
+    return "朗读监听没开通（旧版本权限缺失），更新到新版后重试";
+  if (/[\u4e00-\u9fff]/.test(m)) return m;
+  return `朗读出错：${m}。可换个引擎或发音人，或到系统设置「文字转语音」检查后重试`;
+}
+async function applyTtsConfig() {
+  if (!ttsNative) return;
+  try {
+    const r = await ttsInvoke<{ phonePermission: boolean; overlayPermission: boolean }>(
+      "tts_configure", {
+        ignoreAudioFocus: settings.ttsIgnoreAudioFocus,
+        pauseOnCall: settings.ttsPauseOnCall,
+        wakeLock: settings.ttsWakeLock,
+        mediaButtons: settings.ttsMediaButtons,
+      });
+    ttsPhonePerm.value = r.phonePermission;
+    ttsOverlayPerm.value = r.overlayPermission;
+  } catch (e) { ttsError.value = friendlyTtsError(e); }
+}
+async function syncFloating() {
+  if (!ttsNative) return;
+  try {
+    const r = await ttsInvoke<{ status: string }>("tts_floating", {
+      enabled: settings.ttsFloating, playing: ttsState.value === "playing",
+    });
+    if (r.status === "need_permission") {
+      ttsOverlayPerm.value = false;
+      showToast("悬浮窗还没授权：点面板里「去授权悬浮窗」，允许后回来再开");
+    } else if (settings.ttsFloating) ttsOverlayPerm.value = true;
+  } catch (e) { ttsError.value = friendlyTtsError(e); }
+}
+async function onTtsSetting(key: string, checked: boolean) {
+  updateNovelSettings({ [key]: checked } as never);
+  if (key === "ttsPauseOnCall" && checked && ttsNative && !ttsPhonePerm.value) {
+    try {
+      const r = await ttsInvoke<{ phonePermission: boolean }>("tts_request_phone_permission");
+      ttsPhonePerm.value = r.phonePermission;
+      if (!r.phonePermission)
+        showToast("请在弹窗里允许「读取手机状态」，来电暂停才能生效；拒绝了可到系统设置里开");
+    } catch (e) { ttsError.value = friendlyTtsError(e); }
+  }
+  await applyTtsConfig();
+  if (key === "ttsFloating") await syncFloating();
+}
+async function openOverlaySettings() {
+  try { await ttsInvoke("open_overlay_settings"); }
+  catch (e) { ttsError.value = friendlyTtsError(e); }
+}
+async function openSystemTtsSettings() {
+  if (!ttsNative) { showToast("浏览器环境没有系统 TTS 设置页"); return; }
+  try { await ttsInvoke("open_tts_settings"); }
+  catch (e) { ttsError.value = friendlyTtsError(e); }
+}
+function onTtsControl(action: string) {
+  if (action === "play") { if (ttsState.value !== "playing") void startTts(); }
+  else if (action === "toggle") {
+    if (ttsState.value === "playing") pauseTts(); else void startTts();
+  }
+  else if (action === "pause") { if (ttsState.value === "playing") pauseTts(); }
+  else if (action === "prev") ttsJump(-1);
+  else if (action === "next") ttsJump(1);
+  else if (action === "nextChapter") {
+    if (nextChapter.value) {
+      stopTts();
+      try { sessionStorage.setItem(`novel-tts-resume:${props.sourceId}:${props.mangaId}:${nextChapter.value.id}`, "1"); } catch {}
+      emit("changeChapter", nextChapter.value);
+    } else showToast("已经是最后一章");
+  }
+  else if (action === "close") { stopTts(); updateNovelSettings({ ttsFloating: false }); void syncFloating(); }
+  else if (action === "callPause") {
+    if (ttsState.value === "playing") { ttsPausedByCall = true; pauseTts(); }
+  }
+  else if (action === "callResume") {
+    if (ttsPausedByCall) { ttsPausedByCall = false; void startTts(); }
+  }
+  else if (action === "focusPause") {
+    if (ttsState.value === "playing") { ttsPausedByFocus = true; pauseTts(); }
+  }
+  else if (action === "focusResume") {
+    if (ttsPausedByFocus) { ttsPausedByFocus = false; void startTts(); }
+  }
+}
 async function ttsInvoke<T>(cmd: string, payload?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(`plugin:apk-installer|${cmd}`, payload ? { payload } : {});
@@ -623,6 +712,8 @@ async function ensureTtsListener() {
       else { ttsState.value = "paused"; ttsError.value = "这一段朗读失败，换个引擎或发音人试试"; }
     },
   );
+  await addPluginListener<{ action: string }>(
+    "apk-installer", "tts-control", (e) => onTtsControl(e.action));
 }
 async function loadTtsEngines() {
   if (!ttsNative) {
@@ -640,7 +731,7 @@ async function loadTtsEngines() {
     }
     if (!settings.ttsEngine && res.defaultEngine) updateNovelSettings({ ttsEngine: res.defaultEngine });
     await initTtsEngine();
-  } catch (e) { ttsError.value = e instanceof Error ? e.message : String(e); }
+  } catch (e) { ttsError.value = friendlyTtsError(e); }
   finally { ttsLoading.value = false; }
 }
 async function initTtsEngine() {
@@ -655,17 +746,25 @@ async function pickTtsEngine(name: string) {
   updateNovelSettings({ ttsEngine: name, ttsVoice: "" });
   ttsLoading.value = true; ttsError.value = "";
   try { await initTtsEngine(); }
-  catch (e) { ttsError.value = e instanceof Error ? e.message : String(e); }
+  catch (e) { ttsError.value = friendlyTtsError(e); }
   finally { ttsLoading.value = false; }
 }
 function ttsFollow(para: number) {
   saveProgress(para);
-  if (settings.mode === "page") pageIndex.value = pageOfPara(para);
+  if (settings.mode === "page") {
+    // 按页朗读（Legado）：读完当前页才翻页；按段则逐段跟随翻页
+    const pg = pageOfPara(para);
+    if (!settings.ttsByPage || pg !== pageIndex.value) pageIndex.value = pg;
+  }
   else void nextTick(() => paraEls.value[para]?.scrollIntoView({ block: "center", behavior: "smooth" }));
 }
 async function speakPara(para: number) {
   const text = (plainParas.value[para] ?? "").trim();
+  const pageBefore = pageIndex.value;
   ttsPara.value = para; ttsFollow(para);
+  // 按页朗读翻页时停顿一下再读（Legado 同款）
+  if (settings.ttsByPage && settings.mode === "page" && pageIndex.value !== pageBefore)
+    await new Promise(r => setTimeout(r, 350));
   if (!text) { await ttsAdvance(para + 1); return; }
   ttsSeq++;
   if (ttsNative) {
@@ -691,7 +790,7 @@ async function ttsAdvance(next: number) {
   if (ttsState.value !== "playing") return;
   if (next < plainParas.value.length) {
     try { await speakPara(next); }
-    catch (e) { ttsState.value = "paused"; ttsError.value = e instanceof Error ? e.message : String(e); }
+    catch (e) { ttsState.value = "paused"; ttsError.value = friendlyTtsError(e); }
     return;
   }
   // 本章读完：自动下一章（可关），跨章用 sessionStorage 标记续读
@@ -708,11 +807,14 @@ async function startTts(fromPara?: number) {
   try {
     if (ttsNative && !ttsVoices.value.length && !ttsEngines.value.length) await loadTtsEngines();
     if (ttsError.value) { showTts.value = true; return; }
+    await applyTtsConfig();
+    if (ttsNative) await ensureTtsListener();
     ttsState.value = "playing";
+    void syncFloating();
     await speakPara(fromPara ?? (ttsPara.value >= 0 ? ttsPara.value : currentPara.value));
   } catch (e) {
     ttsState.value = "idle";
-    ttsError.value = e instanceof Error ? e.message : String(e);
+    ttsError.value = friendlyTtsError(e);
     showTts.value = true;
   }
 }
@@ -722,6 +824,7 @@ function pauseTts() {
   if (ttsNative) void ttsInvoke("tts_stop").catch(() => {});
   else try { window.speechSynthesis?.cancel(); } catch {}
   if (ttsState.value === "playing") ttsState.value = "paused";
+  void syncFloating();
 }
 function stopTts() {
   pauseTts();
@@ -735,6 +838,8 @@ function ttsJump(delta: number) {
 }
 function openTtsPanel() {
   showTts.value = true;
+  void applyTtsConfig();
+  if (ttsNative) void ensureTtsListener().catch(e => { ttsError.value = friendlyTtsError(e); });
   if (!ttsEngines.value.length && !ttsVoices.value.length) void loadTtsEngines();
 }
 
@@ -1040,7 +1145,7 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
           <h4 class="novel-set-group">语音引擎</h4>
           <div class="novel-tts-list">
             <button v-for="e in ttsEngines" :key="e.name" :class="{ on: settings.ttsEngine === e.name }"
-              @click="pickTtsEngine(e.name)">{{ e.label }}</button>
+              @click="pickTtsEngine(e.name)">{{ e.label || e.name }}</button>
           </div>
         </template>
         <template v-if="ttsVoices.length">
@@ -1063,7 +1168,18 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
           <button class="novel-btn" @click="ttsJump(1)">下一段</button>
           <button v-if="ttsState !== 'idle'" class="novel-btn" @click="stopTts">停止</button>
         </div>
-        <p class="novel-hint">暂停会停在当前段，继续时从这一段重读（安卓语音引擎没有真暂停）。</p>
+        <h4 class="novel-set-group">朗读设置</h4>
+        <section class="novel-set-card">
+          <label class="novel-set-row"><span>忽略音频焦点<small class="novel-set-desc">允许与其他应用同时播放音频</small></span><input type="checkbox" class="novel-switch" :checked="settings.ttsIgnoreAudioFocus" @change="onTtsSetting('ttsIgnoreAudioFocus', ($event.target as HTMLInputElement).checked)"></label>
+          <label class="novel-set-row"><span>来电期间暂停朗读<small class="novel-set-desc">在通话期间暂停朗读，需要读取手机状态权限{{ ttsNative && settings.ttsPauseOnCall && !ttsPhonePerm ? '（还没授权，不会生效）' : '' }}</small></span><input type="checkbox" class="novel-switch" :checked="settings.ttsPauseOnCall" @change="onTtsSetting('ttsPauseOnCall', ($event.target as HTMLInputElement).checked)"></label>
+          <label class="novel-set-row"><span>朗读服务唤醒锁<small class="novel-set-desc">开启朗读的时候启用唤醒锁，有些手机开启唤醒锁会被杀后台</small></span><input type="checkbox" class="novel-switch" :checked="settings.ttsWakeLock" @change="onTtsSetting('ttsWakeLock', ($event.target as HTMLInputElement).checked)"></label>
+          <label class="novel-set-row"><span>媒体按钮·上一首|下一首<small class="novel-set-desc">上一段|下一段，双击下一首=下一章</small></span><input type="checkbox" class="novel-switch" :checked="settings.ttsMediaButtons" @change="onTtsSetting('ttsMediaButtons', ($event.target as HTMLInputElement).checked)"></label>
+          <label class="novel-set-row"><span>按页朗读<small class="novel-set-desc">及时翻页，翻页时会停顿一下</small></span><input type="checkbox" class="novel-switch" :checked="settings.ttsByPage" @change="onTtsSetting('ttsByPage', ($event.target as HTMLInputElement).checked)"></label>
+          <label class="novel-set-row"><span>启用朗读悬浮窗<small class="novel-set-desc">切到其他应用也能暂停/上下段{{ ttsNative && settings.ttsFloating && !ttsOverlayPerm ? '（还没授权）' : '' }}</small></span><input type="checkbox" class="novel-switch" :checked="settings.ttsFloating" @change="onTtsSetting('ttsFloating', ($event.target as HTMLInputElement).checked)"></label>
+          <button v-if="ttsNative && settings.ttsFloating && !ttsOverlayPerm" class="novel-btn" @click="openOverlaySettings">去授权悬浮窗</button>
+          <button class="novel-set-row novel-set-link" @click="openSystemTtsSettings"><span>系统TTS设置<small class="novel-set-desc">打开系统TTS设置界面</small></span><span aria-hidden="true">›</span></button>
+        </section>
+        <p class="novel-hint">流式播放（边下边播）仅在线 TTS 源有效，我们没有在线朗读引擎，所以不放这个开关。暂停会停在当前段，继续时从这一段重读（安卓语音引擎没有真暂停）。</p>
       </div>
     </div>
     <div v-if="showSearch" class="novel-mask" @click.self="showSearch = false">
@@ -1164,6 +1280,8 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 .novel-set-group{margin:0 0 4px;font-size:13px;font-weight:700;color:var(--muted,#8a93a5);letter-spacing:.04em}
 .novel-para.tts-current,.novel-line.tts-current{background:color-mix(in srgb,var(--primary,#e5484d) 16%,transparent);border-radius:6px}
 .novel-tts-error{color:#d81e3c;font-size:14px;line-height:1.5;margin:0}
+.novel-set-desc{display:block;font-size:12.5px;font-weight:400;opacity:.55;margin-top:2px;line-height:1.4}
+.novel-set-link{width:100%;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .novel-tts-list{display:flex;flex-direction:column;max-height:180px;overflow-y:auto}
 .novel-tts-list button{text-align:left;border:0;background:transparent;color:inherit;padding:12px 10px;font-size:14.5px;border-radius:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:46px}
 .novel-tts-list button.on{color:var(--primary);font-weight:700;background:color-mix(in srgb,var(--primary) 12%,transparent)}
