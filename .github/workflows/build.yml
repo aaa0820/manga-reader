@@ -136,6 +136,15 @@ jobs:
           grep -q "TRANSPORT_WIFI" "$KT" || { echo "插件缺 WiFi 网络类型判断"; exit 1; }
           grep -q "allow-network-info" src-tauri/plugins/tauri-plugin-apk-installer/permissions/default.toml || { echo "插件权限缺 allow-network-info"; exit 1; }
           grep -q "network_info" src-tauri/plugins/tauri-plugin-apk-installer/build.rs || { echo "插件 build.rs 缺 network_info 命令"; exit 1; }
+          # 插件事件监听（tts-utterance/volume-key/tts-control）走 registerListener，
+          # 必须在 build.rs COMMANDS + default.toml 里声明（官方 notification 同款），
+          # 缺了真机报 "registerListener not allowed by ACL"（v1.0.195 朗读红字）
+          grep -q "register_listener" src-tauri/plugins/tauri-plugin-apk-installer/build.rs || { echo "插件 build.rs 缺 register_listener（事件监听会被 ACL 拦）"; exit 1; }
+          grep -q "allow-register-listener" src-tauri/plugins/tauri-plugin-apk-installer/permissions/default.toml || { echo "插件权限缺 allow-register-listener（事件监听会被 ACL 拦）"; exit 1; }
+          grep -q "allow-remove-listener" src-tauri/plugins/tauri-plugin-apk-installer/permissions/default.toml || { echo "插件权限缺 allow-remove-listener"; exit 1; }
+          grep -q "ttsConfigure" "$KT" || { echo "插件缺朗读设置 ttsConfigure"; exit 1; }
+          grep -q "READ_PHONE_STATE" "$MANIFEST" || { echo "Manifest 缺 READ_PHONE_STATE（来电暂停）"; exit 1; }
+          grep -q "SYSTEM_ALERT_WINDOW" "$MANIFEST" || { echo "Manifest 缺 SYSTEM_ALERT_WINDOW（朗读悬浮窗）"; exit 1; }
           # 注意：gen/android/settings.gradle 永远只有 include ':app' +
           # apply from: 'tauri.settings.gradle'，插件不在这里。
           # tauri.settings.gradle 由 tauri-build 在 cargo build 阶段生成
