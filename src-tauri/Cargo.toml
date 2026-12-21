@@ -21,7 +21,7 @@ serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli"] }
 sha2 = "0.10"
 # 网络重试的异步等待 + spawn_blocking 跑同步文件/图片处理
-tokio = { version = "1", features = ["time", "rt"] }
+tokio = { version = "1", features = ["time", "rt", "sync"] }
 # 阅读页降采样变体：只开 jpeg/png/webp 解码 + jpeg 编码，不引默认全家桶
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # 本地漫画 CBZ/ZIP 解压：只开 deflate（CBZ 绝大多数是 store/deflate）
