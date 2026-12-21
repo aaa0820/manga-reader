@@ -638,6 +638,9 @@ async function resolveDisplayPage(page: PageImage, maxWidth: number): Promise<st
   try {
     return await withTimeout(resolvePageImageUrl(page, maxWidth, true));
   } catch (e) {
+    // onResponse 加密图没有可回退的原图（原图是密文），
+    // 直接抛错落失败占位重试，不假装显示原图
+    if (page.onResponse) throw e;
     const warnKey = `${props.sourceId}:${props.mangaId}`;
     if (modifyWarnedFor !== warnKey) {
       modifyWarnedFor = warnKey;
@@ -1384,9 +1387,11 @@ async function saveLongPressed() {
   try {
     const segChapter = segments.value.find((x) => x.chapter.id === longPressChapterId.value)?.chapter;
     const name = `${props.mangaTitle}-${chapterLabel(segChapter ?? activeChapter.value)}-p${idx + 1}`;
-    // 解扰页保存解扰后的图：有条带数走 Rust 同算法，
-    // 只有 modifyImage 脚本的前端改写成 Blob 落盘
-    const path = needsImageModify(raw) && !(raw.descrambleNum && raw.descrambleNum > 1)
+    // 解扰/解密页保存处理后的图：纯条带数走 Rust 同算法，
+    // modifyImage 脚本或 onResponse 加密图前端变换成 Blob 落盘
+    // （Rust 直接抓只会拿到密文/乱序原图）
+    const path = needsImageModify(raw)
+      && (raw.onResponse || !(raw.descrambleNum && raw.descrambleNum > 1))
       ? await saveImageBlob(await pageImageBlob(raw), name)
       : await saveImageFile(raw.url, raw.headers ?? {}, name, raw.descrambleNum);
     showToast(`已保存：${path}`);
@@ -1424,7 +1429,7 @@ async function doSharePage(raw: PageImage, idx: number, chapter: Chapter) {
   try {
     const name = `${props.mangaTitle}-${chapterLabel(chapter)}-p${idx + 1}`;
     const text = `《${props.mangaTitle}》${chapterLabel(chapter)} 第 ${idx + 1} 页`;
-    // 解扰页分享解扰后的图，不分享乱序原图/原链接
+    // 解扰/解密页分享处理后的图，不分享乱序/密文原图与原链接
     const result = needsImageModify(raw)
       ? await shareImageBlob(await pageImageBlob(raw), name, text)
       : await shareImageFile(raw.url, raw.headers ?? {}, name, text);
