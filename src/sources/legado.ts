@@ -1989,6 +1989,20 @@ function absUrl(v: string, base: string): string {
   try { return new URL(v, base).href; } catch { return v; }
 }
 
+
+/** kind 标签拆分：不拆「总字数:9.9 万」这类带空格的词 */
+function splitKind(kind: string): string[] {
+  const out: string[] = [];
+  for (const part of kind.split(/[,，、|/\n]+/)) {
+    for (const tok of part.trim().split(/\s+/).filter(Boolean)) {
+      const prev = out[out.length - 1];
+      if (prev && (/[:：\d]$/.test(prev) || /^[万千百亿字]$/.test(tok))) out[out.length - 1] = prev + tok;
+      else out.push(tok);
+    }
+  }
+  return out;
+}
+
 async function bookList(
   rule: AnyObj, ctx: Ctx, sourceId: string,
 ): Promise<MangaSummary[]> {
@@ -2006,7 +2020,7 @@ async function bookList(
       coverUrl: absUrl(await getString(rule.coverUrl, item), item.baseUrl) || undefined,
       author: author || undefined,
       status: [kind, last].filter(Boolean).join(" · ") || undefined,
-      tags: kind ? kind.split(/[,，、\s]+/).filter(Boolean) : undefined,
+      tags: kind ? splitKind(kind) : undefined,
     });
   }
   return out;
@@ -2228,7 +2242,7 @@ export function adaptLegadoSource(
         author: (await getString(rule.author, ctx)) || undefined,
         description: (await getString(rule.intro, ctx)) || undefined,
         status: lastChapter || undefined,
-        tags: kind ? kind.split(/[,，、\s]+/).filter(Boolean) : undefined,
+        tags: kind ? splitKind(kind) : undefined,
       };
       if (ctx.book) {
         Object.assign(ctx.book, {
