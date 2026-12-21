@@ -24,6 +24,18 @@ export interface NovelReaderSettings {
   brightnessShade: number;
   animation: "cover" | "slide" | "simulation" | "scroll" | "none";
   autoSpeed: number;
+  /** 阅读设置页（与界面排版分开） */
+  keepAwake: boolean;
+  volumeKeys: boolean;
+  justify: boolean;
+  showBrightness: boolean;
+  longPressSelect: boolean;
+  clickTurn: boolean;
+  showSubbar: boolean;
+  swipeThreshold: number;
+  menuOpacity: number;
+  animSpeed: "fast" | "standard" | "slow" | "elegant";
+  orientation: "auto" | "portrait" | "landscape";
 }
 
 export const NOVEL_SETTINGS_KEY = "manga-reader:novel-reader";
@@ -37,7 +49,7 @@ export const NOVEL_BGS = [
 
 export const NOVEL_DEFAULTS: NovelReaderSettings = {
   fontSize: 19,
-  lineHeight: 1.75,
+  lineHeight: 1.6,
   paraGap: 0.5,
   indent: true,
   bg: NOVEL_BGS[0].bg,
@@ -47,6 +59,17 @@ export const NOVEL_DEFAULTS: NovelReaderSettings = {
   brightnessShade: 0,
   animation: "cover",
   autoSpeed: 40,
+  keepAwake: false,
+  volumeKeys: true,
+  justify: true,
+  showBrightness: true,
+  longPressSelect: true,
+  clickTurn: true,
+  showSubbar: true,
+  swipeThreshold: 26,
+  menuOpacity: 100,
+  animSpeed: "standard",
+  orientation: "auto",
 };
 
 function clamp(n: unknown, min: number, max: number, fallback: number): number {
@@ -63,7 +86,7 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
     paraGap: clamp(src.paraGap, 0, 2, NOVEL_DEFAULTS.paraGap),
     indent: typeof src.indent === "boolean" ? src.indent : NOVEL_DEFAULTS.indent,
     bg: NOVEL_BGS.some((b) => b.bg === src.bg) ? (src.bg as string) : NOVEL_DEFAULTS.bg,
-    mode: src.animation ? (src.animation === "scroll" ? "scroll" : "page") : (src.mode === "page" ? "page" : "scroll"),
+    mode: src.animation ? (src.animation === "scroll" ? "scroll" : "page") : (src.mode === "scroll" ? "scroll" : "page"),
     letterSpacing: clamp(src.letterSpacing, 0, 4, 0),
     fontWeight: clamp(src.fontWeight, 300, 700, 400),
     brightnessShade: clamp(src.brightnessShade, 0, 80, 0),
@@ -71,6 +94,17 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
       ? src.animation as NovelReaderSettings["animation"]
       : (src.mode === "scroll" ? "scroll" : "cover"),
     autoSpeed: clamp(src.autoSpeed, 10, 120, 40),
+    keepAwake: src.keepAwake === true,
+    volumeKeys: src.volumeKeys !== false,
+    justify: src.justify !== false,
+    showBrightness: src.showBrightness !== false,
+    longPressSelect: src.longPressSelect !== false,
+    clickTurn: src.clickTurn !== false,
+    showSubbar: src.showSubbar !== false,
+    swipeThreshold: clamp(src.swipeThreshold, 10, 80, 26),
+    menuOpacity: clamp(src.menuOpacity, 60, 100, 100),
+    animSpeed: ["fast","standard","slow","elegant"].includes(src.animSpeed as string) ? src.animSpeed as NovelReaderSettings["animSpeed"] : "standard",
+    orientation: ["auto","portrait","landscape"].includes(src.orientation as string) ? src.orientation as NovelReaderSettings["orientation"] : "auto",
   };
 }
 
@@ -81,6 +115,11 @@ function load(): NovelReaderSettings {
     if (raw && raw.paraGap === 0.9 && !localStorage.getItem(NOVEL_SETTINGS_KEY + ":para05")) {
       raw.paraGap = 0.5;
       localStorage.setItem(NOVEL_SETTINGS_KEY + ":para05", "1");
+    }
+    // 旧默认行高 1.75 太疏（Legado 约 1.5、Readest CJK 1.6），只迁移一次
+    if (raw && raw.lineHeight === 1.75 && !localStorage.getItem(NOVEL_SETTINGS_KEY + ":lh16")) {
+      raw.lineHeight = 1.6;
+      localStorage.setItem(NOVEL_SETTINGS_KEY + ":lh16", "1");
     }
     return sanitizeNovelSettings(raw);
   } catch {

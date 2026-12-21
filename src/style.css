@@ -5310,3 +5310,33 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 .manga-detail-page .detail-head3{padding-top:0}
 @media (max-width:360px){.manga-detail-page .manga-detail-hero{height:clamp(360px,54vh,520px)}}
 @media (min-width:720px){.manga-detail-page .manga-detail-hero{height:clamp(460px,60vh,660px)}}
+
+/* 章节胶囊固定两列等宽：此前 flex-wrap 按内容宽排，三位数话号超半宽就独占一排，
+   出现有的一个有的两个。改 grid 两列，标题单行截断，下载钮固定不挤。小说整行列表不变。 */
+.detail-ch-list:not(.novel-ch-list){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.detail-ch-list:not(.novel-ch-list) .detail-ch-item{width:100%;min-width:0;box-sizing:border-box}
+.detail-ch-list:not(.novel-ch-list) .detail-ch-main{flex:1 1 auto;min-width:0}
+.detail-ch-title-text{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.detail-ch-list:not(.novel-ch-list) .detail-ch-title{max-width:none;min-width:0}
+.detail-ch-list:not(.novel-ch-list) .detail-ch-sub2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.detail-ch-list:not(.novel-ch-list) .detail-ch-download{flex:none}
+
+/* 小说详情头部对齐：此前 align-items:flex-end 底对齐，右侧（长标题+标签）比封面高，
+   封面被压下沉、标题高出封面顶。改顶对齐：封面顶与标题顶同线；
+   封面加高（33vw/0.64）、右侧字号间距压缩，标签在封面底线内收完。 */
+.novel-detail-head{align-items:flex-start}
+.novel-detail-cover{width:33vw;max-width:130px;aspect-ratio:.62}
+.novel-detail-info h1{font-size:20px;line-height:1.22;margin:0 0 4px}
+.novel-detail-author{font-size:13px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.novel-detail-latest{font-size:12.5px;line-height:1.3;margin-top:3px}
+.novel-detail-tags{gap:5px;margin-top:7px}
+.novel-detail-tags span,.novel-detail-tags button{padding:4px 8px;font-size:11.5px;line-height:1.3}
+@media (max-width:360px){
+  .novel-detail-cover{width:34vw;aspect-ratio:.62}
+  .novel-detail-info h1{font-size:19px;line-height:1.2}
+}
+
+/* 标签移到头部下方整行：封面恢复 30vw/3:4，右侧只剩标题/作者/最新，顶对齐不变 */
+.novel-detail-cover{width:30vw;max-width:118px;aspect-ratio:3/4}
+.novel-detail-head{padding-bottom:10px}
+.novel-detail-tags-row{position:relative;z-index:1;margin-top:0;padding:0 16px 14px}
