@@ -136,8 +136,13 @@ jobs:
           grep -q "TRANSPORT_WIFI" "$KT" || { echo "插件缺 WiFi 网络类型判断"; exit 1; }
           grep -q "allow-network-info" src-tauri/plugins/tauri-plugin-apk-installer/permissions/default.toml || { echo "插件权限缺 allow-network-info"; exit 1; }
           grep -q "network_info" src-tauri/plugins/tauri-plugin-apk-installer/build.rs || { echo "插件 build.rs 缺 network_info 命令"; exit 1; }
-          grep -q "apk-installer" src-tauri/gen/android/settings.gradle || { echo "gen 工程没包含 apk-installer 插件（android init 没识别本地插件？）"; cat src-tauri/gen/android/settings.gradle; exit 1; }
-          echo "更新插件校验通过"
+          # 注意：gen/android/settings.gradle 永远只有 include ':app' +
+          # apply from: 'tauri.settings.gradle'，插件不在这里。
+          # tauri.settings.gradle 由 tauri-build 在 cargo build 阶段生成
+          # （读插件 build.rs 发出的 DEP_*_ANDROID_LIBRARY_PATH），
+          # android init 时还不存在，所以插件注入校验放到 Build 之后
+          # （Verify plugin injection 步），这里只验插件源文件本身。
+          echo "更新插件源文件校验通过（注入校验在 Build 后）"
 
       # 图标：tauri android init 生成的 gen/android 自带默认 mipmap，
       # 不会把 src-tauri/icons/android 同步进 gen 工程（Build #118 真机还是旧图标
@@ -231,6 +236,26 @@ jobs:
           VITE_APP_BUILD_NUMBER: ${{ github.run_number }}
           VITE_APP_VERSION: 1.0.${{ github.run_number }}
           VITE_APP_COMMIT: ${{ github.sha }}
+
+      # 插件注入真校验（Build 后）：cargo build 时插件 build.rs
+      # （android_path）发出 android_library_path，主项目 tauri-build
+      # 据此生成 gen/android/tauri.settings.gradle（include 插件工程）
+      # 与 app/tauri.build.gradle.kts（implementation 依赖）。
+      # 两处都必须有 tauri-plugin-apk-installer，缺了说明插件没进
+      # 安卓工程、Kotlin/Manifest 不会合并，直接失败别发包。
+      # 最终 APK 的 aapt 权限/FileProvider 校验在 Sign 步保留。
+      - name: Verify plugin injection
+        run: |
+          set -euo pipefail
+          SETTINGS=src-tauri/gen/android/tauri.settings.gradle
+          APPGRADLE=src-tauri/gen/android/app/tauri.build.gradle.kts
+          for f in "$SETTINGS" "$APPGRADLE"; do
+            test -f "$f" || { echo "tauri-build 没生成 $f（插件注入链断了）"; ls -la src-tauri/gen/android/ src-tauri/gen/android/app/ || true; exit 1; }
+          done
+          grep -q "include ':tauri-plugin-apk-installer'" "$SETTINGS" || { echo "tauri.settings.gradle 没 include apk-installer 插件"; cat "$SETTINGS"; exit 1; }
+          grep -q "tauri-plugin-apk-installer" "$APPGRADLE" || { echo "tauri.build.gradle.kts 没依赖 apk-installer 插件"; cat "$APPGRADLE"; exit 1; }
+          echo "插件注入校验通过：tauri.settings.gradle + tauri.build.gradle.kts 均含 apk-installer"
+          cat "$SETTINGS"
 
       # Gradle 模板若已按 keystore.properties 签名则直接用；
       # 若产出 unsigned，则用同一把密钥 apksigner 补签。两种情况签名一致。
