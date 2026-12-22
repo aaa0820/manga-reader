@@ -32,6 +32,7 @@
  * 解析方法是同步的，与 Legado 一致。只导入可信书源。
  */
 import { httpRequest } from "../platform";
+import { registerImageConfig } from "../imageConfig";
 import { hashBytes, hmacBytes } from "./convert";
 import type {
   Chapter, ChapterText, ExploreSection, MangaDetail, MangaSource, MangaSummary,
@@ -2003,8 +2004,77 @@ function splitKind(kind: string): string[] {
   return out;
 }
 
+/**
+ * 封面 URL 清理 + 防盗链头注册（照 Legado：封面经 AnalyzeUrl 加载，
+ * 带书源 header、URL 后缀 ,{headers} 选项与 cookie）。
+ * 此前只把 coverUrl 原样交给 CachedImage：幻梦等源的 header 是
+ * @js 形式（UA/Referer 等），封面通道一个头都不带，图床 403，
+ * 轮播/网格/详情封面全空白（正文请求带头所以能读）。
+ * 这里解析后缀选项、补 Referer=书源站与 cookie jar，注册到
+ * imageConfig，platform 图片通道自动补头；返回干净的绝对 URL。
+ */
+/** 书源 header 解析缓存（@js header 一页封面只执行一次，60 秒内复用） */
+const coverHeaderCache = new Map<string, { at: number; p: Promise<Record<string, string>> }>();
+function sourceCoverHeaders(
+  ctx: Ctx, source: LegadoSourceJson,
+): Promise<Record<string, string>> {
+  const key = `${source.bookSourceUrl}\n${source.header ?? ""}`;
+  const hit = coverHeaderCache.get(key);
+  if (hit && Date.now() - hit.at < 60000) return hit.p;
+  const p = parseHeader(source.header, ctx, source);
+  coverHeaderCache.set(key, { at: Date.now(), p });
+  return p;
+}
+
+async function resolveCover(
+  raw: string, ctx: Ctx, source: LegadoSourceJson,
+): Promise<string | undefined> {
+  let s = (raw ?? "").trim().replace(/\\\//g, "/").replace(/&amp;/g, "&");
+  if (!s) return undefined;
+  let optHeaders: Record<string, string> = {};
+  const optMatch = s.match(/,\s*\{/);
+  if (optMatch?.index !== undefined && optMatch.index > 0) {
+    const optText = s.slice(s.indexOf("{", optMatch.index));
+    let opt: AnyObj = null;
+    try { opt = JSON.parse(optText); }
+    catch {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-implied-eval
+        opt = new Function(`return (${optText})`)();
+      } catch { /* 不是选项后缀，按普通 URL */ }
+    }
+    if (opt && typeof opt === "object") {
+      s = s.slice(0, optMatch.index).trim();
+      if (opt.headers) {
+        optHeaders = typeof opt.headers === "string"
+          ? await parseHeader(opt.headers, ctx, source)
+          : Object.fromEntries(
+              Object.entries(opt.headers as Record<string, unknown>)
+                .filter(([, v]) => v != null)
+                .map(([k, v]) => [k, String(v)]));
+      }
+    }
+  }
+  const url = absUrl(s.startsWith("//") ? `https:${s}` : s, ctx.baseUrl);
+  if (!/^https?:\/\//i.test(url)) return url || undefined;
+  const headers: Record<string, string> = {
+    ...(await sourceCoverHeaders(ctx, source)),
+    ...optHeaders,
+  };
+  if (!Object.keys(headers).some((k) => k.toLowerCase() === "referer")) {
+    headers.Referer = source.bookSourceUrl;
+  }
+  const cookie = ctx.cookies?.get(hostOf(url))
+    ?? ctx.cookies?.get(hostOf(source.bookSourceUrl));
+  if (cookie && !Object.keys(headers).some((k) => k.toLowerCase() === "cookie")) {
+    headers.Cookie = cookie;
+  }
+  registerImageConfig(url, { headers });
+  return url;
+}
+
 async function bookList(
-  rule: AnyObj, ctx: Ctx, sourceId: string,
+  rule: AnyObj, ctx: Ctx, sourceId: string, source: LegadoSourceJson,
 ): Promise<MangaSummary[]> {
   const items = await evalElements(rule?.bookList ?? "", ctx);
   const out: MangaSummary[] = [];
@@ -2017,7 +2087,7 @@ async function bookList(
     const last = await getString(rule.lastChapter, item);
     out.push({
       id: bookUrl, sourceId, title,
-      coverUrl: absUrl(await getString(rule.coverUrl, item), item.baseUrl) || undefined,
+      coverUrl: await resolveCover(await getString(rule.coverUrl, item), item, source),
       author: author || undefined,
       status: [kind, last].filter(Boolean).join(" · ") || undefined,
       tags: kind ? splitKind(kind) : undefined,
@@ -2249,7 +2319,7 @@ export function adaptLegadoSource(
         async load(page) {
           const ctx = await fetchCtx(e.url,
             { ...base, baseUrl: source.bookSourceUrl, page } as Ctx, source);
-          const items = await bookList(source.ruleExplore, ctx, id);
+          const items = await bookList(source.ruleExplore, ctx, id, source);
           return { items, hasMore: items.length > 0 && e.url.includes("{{page}}") };
         },
       });
@@ -2273,7 +2343,7 @@ export function adaptLegadoSource(
       }
       const ctx = await fetchCtx(source.searchUrl,
         { ...base, baseUrl: source.bookSourceUrl, key: keyword.trim(), page } as Ctx, source);
-      return bookList(source.ruleSearch, ctx, id);
+      return bookList(source.ruleSearch, ctx, id, source);
     },
     async detail(mangaId) {
       const rule = source.ruleBookInfo ?? {};
@@ -2283,7 +2353,7 @@ export function adaptLegadoSource(
       const detail: MangaDetail = {
         id: mangaId, sourceId: id,
         title: (await getString(rule.name, ctx)) || "未知书名",
-        coverUrl: absUrl(await getString(rule.coverUrl, ctx), ctx.baseUrl) || undefined,
+        coverUrl: await resolveCover(await getString(rule.coverUrl, ctx), ctx, source),
         author: (await getString(rule.author, ctx)) || undefined,
         description: (await getString(rule.intro, ctx)) || undefined,
         status: lastChapter || undefined,
