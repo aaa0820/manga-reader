@@ -100,6 +100,12 @@ export function listSources(type?: SourceType): MangaSource[] {
   return sortBySourceOrder(all);
 }
 
+/* 书源分组/校验工具（实现在 ../sourceCheck，这里增量转发方便统一从 sources 取） */
+export {
+  UNGROUPED, displayGroupsOf, sourceGroupsOf,
+  type CheckStatus, type SourceCheckResult,
+} from "../sourceCheck";
+
 export function getSource(id: string): MangaSource {
   // 本地漫画伪源：不进 listSources（首页/搜索/源管理不出现），
   // 但详情/阅读器/历史/书架按 sourceId 取源时能拿到它
