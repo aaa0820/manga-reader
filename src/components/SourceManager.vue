@@ -440,6 +440,47 @@ function onDragMove(e: PointerEvent) {
   saveTypeOrder(full);
 }
 function onDragEnd() { dragId.value = ""; dragGroup.value = ""; }
+/* 左滑删除：横滑露红色删除钮（84px），点删除走现有两段确认 remove()。
+   与拖拽排序分工：拖拽柄上下拖排序（touch-action:none），卡片本体横滑删除
+   （touch-action:pan-y 纵向滚动不抢）；按钮/输入/菜单/拖拽柄上不起滑。 */
+const SWIPE_W = 84;
+const swipeOpenId = ref("");
+const swipeX = ref(0);
+const swipeId = ref("");
+let swipeStartX = 0, swipeStartY = 0, swipeBase = 0, swipeLocked = false;
+function swipeOffset(card: SourceCard): number {
+  if (swipeId.value === card.id) return swipeX.value;
+  return swipeOpenId.value === card.id ? SWIPE_W : 0;
+}
+function onSwipeDown(e: PointerEvent, card: SourceCard) {
+  if (dragId.value || expandedKey.value === card.stored.key || groupEditKey.value === card.stored.key) return;
+  if ((e.target as HTMLElement).closest("button, input, select, textarea, .src-drag, .src-menu, .src-swipe-del")) return;
+  swipeId.value = card.id; swipeStartX = e.clientX; swipeStartY = e.clientY;
+  swipeBase = swipeOpenId.value === card.id ? SWIPE_W : 0;
+  swipeX.value = swipeBase; swipeLocked = false;
+}
+function onSwipeMove(e: PointerEvent, card: SourceCard) {
+  if (swipeId.value !== card.id) return;
+  const dx = e.clientX - swipeStartX, dy = e.clientY - swipeStartY;
+  if (!swipeLocked) {
+    if (Math.abs(dx) < 10) return;
+    if (Math.abs(dx) < Math.abs(dy) * 1.5) { swipeId.value = ""; swipeX.value = 0; return; }
+    swipeLocked = true;
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  }
+  swipeX.value = Math.min(SWIPE_W, Math.max(0, swipeBase - dx));
+}
+function onSwipeUp(card: SourceCard) {
+  if (swipeId.value !== card.id) return;
+  if (swipeLocked) swipeOpenId.value = swipeX.value > SWIPE_W / 2 ? card.id : "";
+  else if (swipeOpenId.value === card.id) swipeOpenId.value = "";
+  else if (swipeOpenId.value) swipeOpenId.value = "";
+  swipeId.value = ""; swipeX.value = 0; swipeLocked = false;
+}
+function swipeRemove(card: SourceCard) {
+  remove(card);
+  if (confirmRemoveId.value !== card.id) swipeOpenId.value = "";
+}
 /** 把当前体系的新顺序合并回全局顺序表（另一体系槽位不动，新源补末尾） */
 function saveTypeOrder(typeIds: string[]) {
   const typeOf = new Map(cards.value.map((c) => [c.id, c.stored.type ?? "comic"]));
@@ -685,7 +726,14 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
         </div>
         <template v-if="!collapsedGroups.has(group.name)">
       <template v-for="card in group.cards" :key="`${group.name}:${card.id}`">
-        <div class="src-card" :class="{ disabled: !card.enabled, dragging: dragId === card.id }">
+        <div class="src-swipe">
+          <button class="src-swipe-del" :aria-label="`删除${card.name}`" @click="swipeRemove(card)">
+            <Icon name="trash" :size="20" /><span>{{ confirmRemoveId === card.id ? "确认删除" : "删除" }}</span>
+          </button>
+        <div class="src-card" :class="{ disabled: !card.enabled, dragging: dragId === card.id, swiping: swipeId === card.id }"
+          :style="{ transform: `translateX(${-swipeOffset(card)}px)` }"
+          @pointerdown="onSwipeDown($event, card)" @pointermove="onSwipeMove($event, card)"
+          @pointerup="onSwipeUp(card)" @pointercancel="onSwipeUp(card)">
           <div class="src-card-head">
             <button
               v-if="checkOpen && checkScope === 'selected'"
@@ -813,6 +861,7 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
             </div>
           </div>
         </div>
+        </div>
       </template>
         </template>
       </template>
@@ -931,5 +980,14 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
 :root[data-theme="dark"] .src-check-badge.status-empty { color: #ffb74d; }
 .src-check-badge.status-fail, .src-check-badge.status-timeout {
   background: color-mix(in srgb, var(--error) 12%, var(--surface)); color: var(--error);
+}
+
+.src-swipe { position: relative; border-radius: 18px; overflow: hidden; }
+.src-swipe .src-card { position: relative; z-index: 1; touch-action: pan-y; transition: transform .22s ease; }
+.src-swipe .src-card.swiping { transition: none; }
+.src-swipe-del {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 84px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  background: #e53935; color: #fff; font-size: 13px; font-weight: 600;
 }
 </style>
