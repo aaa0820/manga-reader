@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 import { NOVEL_BGS, novelSettings, resetNovelSettings, switchNovelBg, updateNovelSettings } from "../novelSettings";
 import { importNovelFont, removeNovelFont } from "../novelFont";
 import { ensureNovelBgLoaded, importNovelBg, novelBgUrl, removeNovelBg } from "../novelBg";
@@ -26,7 +26,12 @@ async function clearFont() {
 withDefaults(defineProps<{ showReset?: boolean }>(), { showReset: false });
 const emit = defineEmits<{ close: [] }>();
 const sub = ref<"" | "font" | "indent" | "margin" | "info">("");
-function toggleSub(k: typeof sub.value) { sub.value = sub.value === k ? "" : k; }
+const subEl = ref<HTMLElement | null>(null);
+function toggleSub(k: typeof sub.value) {
+  sub.value = sub.value === k ? "" : k;
+  /* 子面板展开在按钮行下方、面板可视区外时自动滚入，避免点了像没反应 */
+  if (sub.value) void nextTick(() => subEl.value?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+}
 const bgInput = ref<HTMLInputElement | null>(null);
 const bgMsg = ref("");
 onMounted(() => { void ensureNovelBgLoaded(novelSettings.bgImageName); });
@@ -122,7 +127,7 @@ function fill(v: number, min: number, max: number) {
         <button :class="{ on: sub === 'info' }" @click="toggleSub('info')">信息</button>
       </div>
 
-      <div v-if="sub === 'font'" class="iface-sub">
+      <div v-if="sub === 'font'" ref="subEl" class="iface-sub">
         <div class="novel-seg novel-seg-wrap">
           <button :class="{ on: novelSettings.fontFamily === 'system' }" @click="updateNovelSettings({ fontFamily: 'system' })">系统</button>
           <button :class="{ on: novelSettings.fontFamily === 'serif' }" @click="updateNovelSettings({ fontFamily: 'serif' })">宋体</button>
@@ -133,7 +138,7 @@ function fill(v: number, min: number, max: number) {
         <input ref="fontInput" type="file" accept=".ttf,.otf,.woff,.woff2" style="display:none" aria-label="导入字体文件" @change="onFontFile">
         <p v-if="fontMsg" class="novel-font-msg">{{ fontMsg }}</p>
       </div>
-      <div v-else-if="sub === 'indent'" class="iface-sub">
+      <div v-else-if="sub === 'indent'" ref="subEl" class="iface-sub">
         <div class="iface-slider">
           <div class="iface-slider-head"><span>首行缩进</span><b>{{ novelSettings.indentChars }} 字</b></div>
           <div class="miuix"><span class="miuix-sign">−</span>
@@ -141,7 +146,7 @@ function fill(v: number, min: number, max: number) {
             <span class="miuix-sign">+</span></div>
         </div>
       </div>
-      <div v-else-if="sub === 'margin'" class="iface-sub">
+      <div v-else-if="sub === 'margin'" ref="subEl" class="iface-sub">
         <div class="iface-slider">
           <div class="iface-slider-head"><span>左右边距</span><b>{{ novelSettings.margin }}px</b></div>
           <div class="miuix"><span class="miuix-sign">−</span>
@@ -149,7 +154,7 @@ function fill(v: number, min: number, max: number) {
             <span class="miuix-sign">+</span></div>
         </div>
       </div>
-      <div v-else-if="sub === 'info'" class="iface-sub">
+      <div v-else-if="sub === 'info'" ref="subEl" class="iface-sub">
         <label class="iface-switch-row"><span>页眉（章节名+时钟）</span>
           <input type="checkbox" class="iface-switch" :checked="novelSettings.showHeader" @change="updateNovelSettings({ showHeader: ($event.target as HTMLInputElement).checked })"></label>
         <label class="iface-switch-row"><span>页脚（进度+页码）</span>
@@ -204,63 +209,63 @@ function fill(v: number, min: number, max: number) {
 </template>
 <style scoped>
 /* 1:1 照参考图：浅粉灰底、粉卡、红选中、miuix 粗滑杆（-/+ 红字端点、白圆钮） */
-.iface{display:flex;flex-direction:column;gap:12px;color:#1c1a1a}
-.iface-title{font-size:19px;font-weight:500;padding:2px 4px 0}
-.iface-card{background:#f1e3e2;border-radius:18px;padding:16px 18px 14px;display:flex;flex-direction:column;gap:14px}
-.iface-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px 22px}
-.iface-slider{display:flex;flex-direction:column;gap:7px;min-width:0}
-.iface-slider-head{display:flex;justify-content:space-between;align-items:baseline;font-size:16px;padding:0 2px}
+.iface{display:flex;flex-direction:column;gap:8px;color:#1c1a1a}
+.iface-title{font-size:14.5px;font-weight:500;padding:1px 3px 0}
+.iface-card{background:#f1e3e2;border-radius:13px;padding:11px 13px 9px;display:flex;flex-direction:column;gap:9px}
+.iface-grid{display:grid;grid-template-columns:1fr 1fr;gap:11px 15px}
+.iface-slider{display:flex;flex-direction:column;gap:4px;min-width:0}
+.iface-slider-head{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;padding:0 2px}
 .iface-slider-head b{color:#e23b32;font-weight:500;font-variant-numeric:tabular-nums}
 .miuix{position:relative;display:flex;align-items:center}
-.miuix input[type=range]{-webkit-appearance:none;appearance:none;flex:1;width:100%;height:38px;margin:0;background:transparent;cursor:pointer}
-.miuix input[type=range]::-webkit-slider-runnable-track{height:38px;border-radius:19px;background:#f8e3e2;box-shadow:inset 0 1px 3px rgba(120,60,60,.08)}
-.miuix input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:33px;height:33px;margin-top:2.5px;border-radius:50%;background:#fff;border:0;box-shadow:0 2px 7px rgba(90,40,40,.22);position:relative;z-index:2}
-.miuix input[type=range]::-moz-range-track{height:38px;border-radius:19px;background:#f8e3e2}
-.miuix input[type=range]::-moz-range-thumb{width:32px;height:32px;border-radius:50%;background:#fff;border:0;box-shadow:0 2px 7px rgba(90,40,40,.22)}
-.miuix-sign{position:absolute;top:50%;transform:translateY(-52%);color:#e23b32;font-size:17px;pointer-events:none;z-index:1}
-.miuix-sign:first-child{left:13px}
-.miuix-sign:last-child{right:13px}
-.miuix-red{width:min(360px,94%)}
+.miuix input[type=range]{-webkit-appearance:none;appearance:none;flex:1;width:100%;height:28px;margin:0;background:transparent;cursor:pointer}
+.miuix input[type=range]::-webkit-slider-runnable-track{height:28px;border-radius:14px;background:#f8e3e2;box-shadow:inset 0 1px 3px rgba(120,60,60,.08)}
+.miuix input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;margin-top:2px;border-radius:50%;background:#fff;border:0;box-shadow:0 2px 7px rgba(90,40,40,.22);position:relative;z-index:2}
+.miuix input[type=range]::-moz-range-track{height:28px;border-radius:14px;background:#f8e3e2}
+.miuix input[type=range]::-moz-range-thumb{width:23px;height:23px;border-radius:50%;background:#fff;border:0;box-shadow:0 2px 7px rgba(90,40,40,.22)}
+.miuix-sign{position:absolute;top:50%;transform:translateY(-52%);color:#e23b32;font-size:14px;pointer-events:none;z-index:1}
+.miuix-sign:first-child{left:10px}
+.miuix-sign:last-child{right:10px}
+.miuix-red{width:min(272px,94%)}
 .miuix-red input[type=range]::-webkit-slider-runnable-track{background:linear-gradient(to right,#e93b36 var(--fill,37%),transparent var(--fill,37%));box-shadow:none}
 .miuix-red input[type=range]::-moz-range-track{background:transparent}
-.miuix-red input[type=range]::-moz-range-progress{height:38px;border-radius:19px;background:#e93b36}
+.miuix-red input[type=range]::-moz-range-progress{height:28px;border-radius:14px;background:#e93b36}
 .iface-anim-row{display:grid;grid-template-columns:repeat(6,1fr);align-items:center}
-.iface-anim-row button{border:0;background:transparent;color:inherit;font-size:16px;padding:9px 0;border-radius:12px;min-height:42px;white-space:nowrap}
+.iface-anim-row button{border:0;background:transparent;color:inherit;font-size:13px;padding:6px 0;border-radius:9px;min-height:32px;white-space:nowrap}
 .iface-anim-row button.on{background:#e93b36;color:#fff}
-.iface-label{font-size:14px;color:#5c5555;margin-top:2px}
+.iface-label{font-size:11.5px;color:#5c5555;margin-top:1px}
 .iface-speed-row{display:grid;grid-template-columns:repeat(4,1fr);align-items:center}
-.iface-speed-row button{border:0;background:transparent;color:inherit;font-size:16px;padding:10px 0;border-radius:12px;min-height:44px}
+.iface-speed-row button{border:0;background:transparent;color:inherit;font-size:13px;padding:7px 0;border-radius:9px;min-height:34px}
 .iface-speed-row button.on{background:#e93b36;color:#fff}
 .iface-weight{margin-top:2px}
-.iface-actions{display:grid;grid-template-columns:repeat(5,1fr);margin-top:6px}
-.iface-actions button{border:0;background:transparent;color:inherit;font-size:16px;padding:12px 0;min-height:48px}
+.iface-actions{display:grid;grid-template-columns:repeat(5,1fr);margin-top:3px}
+.iface-actions button{border:0;background:transparent;color:inherit;font-size:13px;padding:7px 0;min-height:35px}
 .iface-actions button.on{color:#e23b32;font-weight:600}
-.iface-sub{border-top:1px solid rgba(120,70,70,.14);padding-top:12px;display:flex;flex-direction:column;gap:8px}
-.iface-share-row,.iface-switch-row{display:flex;align-items:center;justify-content:space-between;font-size:17px;min-height:52px;cursor:pointer}
-.iface-switch{appearance:none;-webkit-appearance:none;width:62px;height:36px;border-radius:999px;background:#f6e9e8;position:relative;flex:none;cursor:pointer;margin:0;box-shadow:inset 0 1px 4px rgba(120,60,60,.12);transition:background .18s}
-.iface-switch::after{content:"";position:absolute;top:3px;left:4px;width:30px;height:30px;border-radius:50%;background:#3d3838;box-shadow:0 2px 6px rgba(0,0,0,.25);transition:left .18s,background .18s}
+.iface-sub{border-top:1px solid rgba(120,70,70,.14);padding-top:8px;display:flex;flex-direction:column;gap:6px}
+.iface-share-row,.iface-switch-row{display:flex;align-items:center;justify-content:space-between;font-size:13.5px;min-height:39px;cursor:pointer}
+.iface-switch{appearance:none;-webkit-appearance:none;width:47px;height:28px;border-radius:999px;background:#f6e9e8;position:relative;flex:none;cursor:pointer;margin:0;box-shadow:inset 0 1px 4px rgba(120,60,60,.12);transition:background .18s}
+.iface-switch::after{content:"";position:absolute;top:3px;left:3px;width:23px;height:23px;border-radius:50%;background:#3d3838;box-shadow:0 2px 6px rgba(0,0,0,.25);transition:left .18s,background .18s}
 .iface-switch:checked{background:#e93b36}
-.iface-switch:checked::after{left:28px;background:#fff}
+.iface-switch:checked::after{left:21px;background:#fff}
 .novel-seg{display:flex;gap:2px;flex:1;padding:3px;border-radius:999px;background:rgba(120,70,70,.09)}
-.novel-seg button{flex:1;border:0;background:transparent;color:inherit;padding:8px 4px;border-radius:999px;font-size:13.5px;white-space:nowrap;min-height:36px}
+.novel-seg button{flex:1;border:0;background:transparent;color:inherit;padding:6px 4px;border-radius:999px;font-size:12px;white-space:nowrap;min-height:29px}
 .novel-seg button.on{background:#e93b36;color:#fff;font-weight:600}
-.novel-seg-wrap{flex-wrap:wrap;border-radius:18px}
-.novel-seg-wrap button{flex:1 1 auto;padding-left:12px;padding-right:12px}
+.novel-seg-wrap{flex-wrap:wrap;border-radius:13px}
+.novel-seg-wrap button{flex:1 1 auto;padding-left:9px;padding-right:9px}
 .novel-seg button.novel-seg-action{color:#e23b32;font-weight:600}
-.novel-font-name{max-width:130px;overflow:hidden;text-overflow:ellipsis}
-.novel-bg-head{display:flex;align-items:center;justify-content:space-between;font-size:16px;min-height:36px}
+.novel-font-name{max-width:100px;overflow:hidden;text-overflow:ellipsis}
+.novel-bg-head{display:flex;align-items:center;justify-content:space-between;font-size:13px;min-height:29px}
 .novel-bg-actions{display:flex;gap:4px}
-.novel-bg-action{border:0;background:transparent;color:#e23b32;font-weight:600;font-size:13.5px;padding:8px 10px;border-radius:999px;min-height:36px}
-.novel-bgs{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-.novel-bgs button{border:1px solid rgba(90,60,60,.18);border-radius:14px;padding:8px 4px;font-size:13px;min-height:44px;white-space:nowrap}
+.novel-bg-action{border:0;background:transparent;color:#e23b32;font-weight:600;font-size:12px;padding:6px 8px;border-radius:999px;min-height:29px}
+.novel-bgs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.novel-bgs button{border:1px solid rgba(90,60,60,.18);border-radius:11px;padding:6px 4px;font-size:11.5px;min-height:34px;white-space:nowrap}
 .novel-bg-thumb{background-size:cover;background-position:center;display:flex;align-items:flex-end;justify-content:center;padding:4px!important}
-.novel-bg-thumb span{background:rgba(0,0,0,.45);color:#fff;border-radius:999px;padding:1px 9px;font-size:11.5px}
+.novel-bg-thumb span{background:rgba(0,0,0,.45);color:#fff;border-radius:999px;padding:1px 8px;font-size:11px}
 .novel-bgs button.on{outline:2px solid #e93b36;outline-offset:1px;font-weight:700}
-.novel-font-msg{font-size:12.5px;color:#8a7a7a;margin:0}
-.novel-set-row{display:flex;align-items:center;gap:12px;font-size:14.5px;min-height:40px}
-.novel-set-row>span{flex:none;width:72px}
+.novel-font-msg{font-size:11px;color:#8a7a7a;margin:0}
+.novel-set-row{display:flex;align-items:center;gap:9px;font-size:12.5px;min-height:32px}
+.novel-set-row>span{flex:none;width:58px}
 .novel-reset{padding:2px 4px}
-.novel-reset-btn{flex:1;border:1px solid rgba(90,60,60,.25);background:transparent;color:inherit;border-radius:999px;padding:10px;font-size:14px;min-height:42px}
+.novel-reset-btn{flex:1;border:1px solid rgba(90,60,60,.25);background:transparent;color:inherit;border-radius:999px;padding:7px;font-size:12.5px;min-height:32px}
 /* 深色对应版 */
 :global(:root[data-theme="dark"]) .iface{color:#f0e9e8}
 :global(:root[data-theme="dark"]) .iface-card{background:#2c2224}
