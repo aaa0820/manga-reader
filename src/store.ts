@@ -1,4 +1,4 @@
-import { reactive, ref } from "vue";
+import { reactive } from "vue";
 import type { ReadingProgress, ShelfCategory, ShelfItem, SourceType } from "./types";
 
 /**
@@ -666,11 +666,6 @@ export function homeSourceIdFor(mode: SourceType): string {
   return mode === "novel" ? settings.novelHomeSourceId : settings.homeSourceId;
 }
 
-/** 清空全部阅读历史（进度记录），书架不受影响。 */
-export function clearHistory() {
-  store.progress = {};
-  save(PROGRESS_KEY, store.progress);
-}
 
 /** 备份恢复：整体替换书架/进度/设置并持久化（调用方负责先校验格式）。 */
 export function replaceLocalData(data: {

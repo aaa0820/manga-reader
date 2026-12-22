@@ -109,12 +109,19 @@ function loadStats(): ReadingStats {
 
 export const readingStats = reactive<ReadingStats>(loadStats());
 
+// 防抖落盘：每页/每5秒全量 stringify 太贵，合并 3 秒写一次，切后台/关页立即 flush
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+function flushPersist() {
+  clearTimeout(persistTimer); persistTimer = undefined;
+  try { localStorage.setItem(READING_STATS_KEY, JSON.stringify(readingStats)); } catch {}
+}
 function persist() {
-  try {
-    localStorage.setItem(READING_STATS_KEY, JSON.stringify(readingStats));
-  } catch {
-    /* 存储满/隐私模式静默，不阻塞阅读 */
-  }
+  if (persistTimer) return;
+  persistTimer = setTimeout(flushPersist, 3000);
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushPersist(); });
+  window.addEventListener("pagehide", flushPersist);
 }
 
 /** 本地日期键 YYYY-MM-DD（按用户时区，不用 UTC 免得半夜串天） */

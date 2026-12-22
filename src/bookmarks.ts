@@ -64,8 +64,13 @@ function loadWordCounts(): Record<string, number> {
   } catch { return {}; }
 }
 export const wordCounts = reactive<Record<string, number>>(loadWordCounts());
+// 防抖：打开目录逐章补字数时避免每章全量 stringify（O(N²)）
+let wcTimer: ReturnType<typeof setTimeout> | undefined;
 watch(wordCounts, () => {
-  try { localStorage.setItem(WC_KEY, JSON.stringify(wordCounts)); } catch {}
+  clearTimeout(wcTimer);
+  wcTimer = setTimeout(() => {
+    try { localStorage.setItem(WC_KEY, JSON.stringify(wordCounts)); } catch {}
+  }, 800);
 }, { deep: true });
 
 export const wcKey = (sourceId: string, mangaId: string, chapterId: string) =>

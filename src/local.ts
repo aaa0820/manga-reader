@@ -369,21 +369,6 @@ export function autoGroupLocalBooks(clearOptOut = false): number {
   return changed;
 }
 
-export function createLocalSeries(name: string, bookIds: string[] = []): LocalSeries | null {
-  const trimmed = name.trim();
-  if (!trimmed) return null;
-  const series: LocalSeries = {
-    id: newSeriesId(),
-    name: trimmed,
-    bookIds: [],
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  };
-  localSeries.push(series);
-  for (const id of bookIds) assignBookToSeries(id, series.id);
-  saveSeries();
-  return series;
-}
 
 export function renameLocalSeries(id: string, name: string): boolean {
   const trimmed = name.trim();

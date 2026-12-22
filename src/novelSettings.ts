@@ -42,8 +42,6 @@ export interface NovelReaderSettings {
   hideNavBar: boolean;
   /** 朗读引擎：空=系统默认引擎，包名=指定系统引擎，http:<id>=在线引擎（Legado HttpTTS） */
   ttsEngine: string;
-  /** 朗读：发音人名称（空=引擎默认/中文优先） */
-  ttsVoice: string;
   /** 朗读语速 0.5-2 */
   ttsRate: number;
   /** 朗读音调 0.5-2 */
@@ -101,9 +99,6 @@ export interface NovelReaderSettings {
   ttsTimerMinutes: number;
   ttsTimerChapters: number;
   ttsTimerFinishChapter: boolean;
-  /** 多角色朗读（照 MD3 useMultiSpeaker/multiRoleCast 简化版）：对话句用对话发音人 */
-  ttsMultiRole: boolean;
-  ttsDialogueVoice: string;
 }
 
 export const NOVEL_SETTINGS_KEY = "manga-reader:novel-reader";
@@ -147,7 +142,6 @@ export const NOVEL_DEFAULTS: NovelReaderSettings = {
   hideStatusBar: true,
   hideNavBar: true,
   ttsEngine: "",
-  ttsVoice: "",
   ttsRate: 1,
   ttsPitch: 1,
   ttsAutoNext: true,
@@ -178,8 +172,6 @@ export const NOVEL_DEFAULTS: NovelReaderSettings = {
   ttsTimerMinutes: 0,
   ttsTimerChapters: 0,
   ttsTimerFinishChapter: false,
-  ttsMultiRole: false,
-  ttsDialogueVoice: "",
 };
 
 function clamp(n: unknown, min: number, max: number, fallback: number): number {
@@ -218,7 +210,6 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
     hideStatusBar: src.hideStatusBar !== false,
     hideNavBar: src.hideNavBar !== false,
     ttsEngine: typeof src.ttsEngine === "string" ? src.ttsEngine : "",
-    ttsVoice: typeof src.ttsVoice === "string" ? src.ttsVoice : "",
     ttsRate: clamp(src.ttsRate, 0.5, 2, 1),
     ttsPitch: clamp(src.ttsPitch, 0.5, 2, 1),
     ttsAutoNext: src.ttsAutoNext !== false,
@@ -253,8 +244,6 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
     ttsTimerMinutes: clamp(src.ttsTimerMinutes, 0, 300, 0),
     ttsTimerChapters: clamp(src.ttsTimerChapters, 0, 50, 0),
     ttsTimerFinishChapter: src.ttsTimerFinishChapter === true,
-    ttsMultiRole: src.ttsMultiRole === true,
-    ttsDialogueVoice: typeof src.ttsDialogueVoice === "string" ? src.ttsDialogueVoice.slice(0, 120) : "",
   };
 }
 
@@ -277,9 +266,6 @@ function load(): NovelReaderSettings {
     // （在线引擎 http: 保留），之后用户手动选的引擎/发音人正常持久化不再清。
     if (raw && !localStorage.getItem(NOVEL_SETTINGS_KEY + ":tts-legado1")) {
       if (typeof raw.ttsEngine === "string" && !raw.ttsEngine.startsWith("http:")) raw.ttsEngine = "";
-      raw.ttsVoice = "";
-      raw.ttsDialogueVoice = "";
-      raw.ttsMultiRole = false;
       raw.ttsFollowSys = true;
       raw.ttsRate = 1;
       raw.ttsPitch = 1;

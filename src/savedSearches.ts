@@ -75,9 +75,6 @@ export function findSavedSearch(
   );
 }
 
-export function isSearchSaved(keyword: string, sourceId: string): boolean {
-  return !!findSavedSearch(keyword, sourceId);
-}
 
 /** 保存一条搜索；已存在同范围同词则不重复加。返回是否新增。 */
 export function addSavedSearch(keyword: string, sourceId: string): boolean {

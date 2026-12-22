@@ -1,19 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Chapter } from "./types";
 import HomeView from "./views/HomeView.vue";
 import ShelfView from "./views/ShelfView.vue";
-import SearchView from "./views/SearchView.vue";
-import HistoryView from "./views/HistoryView.vue";
-import FeedView from "./views/FeedView.vue";
-import LatestView from "./views/LatestView.vue";
-import StatsView from "./views/StatsView.vue";
-import SettingsView from "./views/SettingsView.vue";
-import SourcesView from "./views/SourcesView.vue";
-import SourceRepoView from "./views/SourceRepoView.vue";
-import DetailView from "./views/DetailView.vue";
-import ReaderView from "./views/ReaderView.vue";
-import NovelReaderView from "./views/NovelReaderView.vue";
+// 非首屏视图懒加载：冷启动只解析首页/书架，阅读器/设置等进入时再加载（idle 预加载见 onMounted）
+const SearchView = defineAsyncComponent(() => import("./views/SearchView.vue"));
+const HistoryView = defineAsyncComponent(() => import("./views/HistoryView.vue"));
+const FeedView = defineAsyncComponent(() => import("./views/FeedView.vue"));
+const LatestView = defineAsyncComponent(() => import("./views/LatestView.vue"));
+const StatsView = defineAsyncComponent(() => import("./views/StatsView.vue"));
+const SettingsView = defineAsyncComponent(() => import("./views/SettingsView.vue"));
+const SourcesView = defineAsyncComponent(() => import("./views/SourcesView.vue"));
+const SourceRepoView = defineAsyncComponent(() => import("./views/SourceRepoView.vue"));
+const DetailView = defineAsyncComponent(() => import("./views/DetailView.vue"));
+const ReaderView = defineAsyncComponent(() => import("./views/ReaderView.vue"));
+const NovelReaderView = defineAsyncComponent(() => import("./views/NovelReaderView.vue"));
 import Icon from "./components/Icon.vue";
 import { consumeBackByOverlay } from "./back";
 import { isAndroid, isTauri } from "./platform";
@@ -350,6 +351,13 @@ async function maybeAutoBackup() {
 }
 
 onMounted(async () => {
+  // 首屏后空闲预加载常用懒加载视图，进详情/阅读/设置不闪
+  const idle = (window as any).requestIdleCallback as ((cb: () => void) => void) | undefined;
+  (idle ?? ((cb: () => void) => setTimeout(cb, 800)))(() => {
+    void import("./views/DetailView.vue"); void import("./views/ReaderView.vue");
+    void import("./views/NovelReaderView.vue"); void import("./views/SettingsView.vue");
+    void import("./views/SourcesView.vue");
+  });
   void trimCacheToLimit().catch(() => {});
   void maybeAutoBackup();
   // WebDAV 打开自动拉取（开启时）：后台跑，不阻塞界面与返回键注册；

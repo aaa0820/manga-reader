@@ -362,7 +362,6 @@ async function notifyFreshChapters(outcome: CheckUpdatesOutcome) {
 }
 
 /** 自动检查节流：距上次检查不足 6 小时不重复查（防源站限流、省电）。 */
-export const AUTO_CHECK_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000; // 默认值，实际按设置 updateCheckIntervalH
 let autoCheckStarted = false;
 
 /**

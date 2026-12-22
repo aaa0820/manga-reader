@@ -28,8 +28,3 @@ export function setPageCache(key: string, value: unknown) {
   }
 }
 
-export function dropPageCache(prefix: string) {
-  for (const key of [...cache.keys()]) {
-    if (key.startsWith(prefix)) cache.delete(key);
-  }
-}

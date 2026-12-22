@@ -20,7 +20,6 @@ import { settings } from "./store";
 export const APP_VERSION = String(import.meta.env.VITE_APP_VERSION ?? "1.0.1");
 export const APP_BUILD_ID = Number(import.meta.env.VITE_APP_BUILD_ID ?? 0) || 0;
 export const APP_BUILD_NUMBER = Number(import.meta.env.VITE_APP_BUILD_NUMBER ?? 0) || 0;
-export const APP_COMMIT = String(import.meta.env.VITE_APP_COMMIT ?? "").slice(0, 7);
 const REPO = "aaa0820/manga-reader";
 export const REPO_URL = `https://github.com/${REPO}`;
 
