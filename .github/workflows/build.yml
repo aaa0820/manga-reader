@@ -362,8 +362,17 @@ jobs:
             echo ""
             echo "固定直链（永远是最新版）：https://github.com/${{ github.repository }}/releases/download/latest/manga-reader-arm64.apk"
           } > notes.md
+          # version.json 随 Release 发布：App 查更新走固定直链读它，
+          # 不经 GitHub API（未登录限流 60 次/小时/IP，VPN 共享出口必被限，
+          # v1.0.212 真机就卡在查不到版本、没法 App 内更新）。
+          SIZE=$(stat -c%s "$APK")
+          SHA256=$(sha256sum "$APK" | cut -d' ' -f1)
+          printf '{"version":"1.0.%s","buildNumber":%s,"runId":%s,"size":%s,"sha256":"%s","publishedAt":"%s"}\n' \
+            "${{ github.run_number }}" "${{ github.run_number }}" "${{ github.run_id }}" \
+            "$SIZE" "$SHA256" "$(date -u +%FT%TZ)" > version.json
+          cat version.json
           gh release delete latest --repo "${{ github.repository }}" --cleanup-tag --yes || true
-          gh release create latest "$APK" \
+          gh release create latest "$APK" version.json \
             --repo "${{ github.repository }}" \
             --title "Build #${{ github.run_number }}" \
             --notes-file notes.md \
