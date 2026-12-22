@@ -271,6 +271,20 @@ function load(): NovelReaderSettings {
       raw.lineHeight = 1.6;
       localStorage.setItem(NOVEL_SETTINGS_KEY + ":lh16", "1");
     }
+    // 旧版朗读会自动把默认引擎包名和挑中的中文发音人（如 bdotts_4154）写进设置，
+    // 残留后即使界面选「系统默认」也仍用那个发音人，声音和阅读对不上。
+    // Legado 从不指定引擎包名/发音人/音调、ttsFollowSys 默认开：一次性清回该默认
+    // （在线引擎 http: 保留），之后用户手动选的引擎/发音人正常持久化不再清。
+    if (raw && !localStorage.getItem(NOVEL_SETTINGS_KEY + ":tts-legado1")) {
+      if (typeof raw.ttsEngine === "string" && !raw.ttsEngine.startsWith("http:")) raw.ttsEngine = "";
+      raw.ttsVoice = "";
+      raw.ttsDialogueVoice = "";
+      raw.ttsMultiRole = false;
+      raw.ttsFollowSys = true;
+      raw.ttsRate = 1;
+      raw.ttsPitch = 1;
+      localStorage.setItem(NOVEL_SETTINGS_KEY + ":tts-legado1", "1");
+    }
     return sanitizeNovelSettings(raw);
   } catch {
     return { ...NOVEL_DEFAULTS };

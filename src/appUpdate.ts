@@ -3,11 +3,14 @@ import { httpGet } from "./platform";
 import { settings } from "./store";
 
 /**
- * 应用内更新检查：查 GitHub 仓库的滚动 Release「latest」
- * （CI 每轮成功构建自动发布，见 .github/workflows/build.yml），
- * 用 Release 说明里的 run_id 与当前构建比新旧，下载链接直接给
- * APK 资产直链（免登录、不用解压）。没有 Release 时退到
- * Actions 最新一次成功构建。
+ * 应用内更新检查：优先读滚动 Release「latest」里的 version.json 资产
+ * （CI 每轮成功构建随 APK 一起发布，见 .github/workflows/build.yml），
+ * 走固定直链下载、不经 GitHub API——API 未登录限流 60 次/小时/IP，
+ * 挂 VPN 共享出口基本必被限（真机 v1.0.212 就是这么卡死的：
+ * 检查抛「限流」、下载按钮不出现，用户没法更新）。
+ * version.json 拿不到时退到 API 查 Release / Actions；
+ * 全失败也返回 unknown 信息让界面给「直接下载最新版」按钮，
+ * 下载本身走固定直链、不依赖 API，不能因为查不到版本号就堵死更新。
  * 当前构建的 run id 由 CI 在打包时注入 VITE_APP_BUILD_ID，
  * 本地开发为 0：此时只报告最新构建信息，不误报「有新版」。
  * App 内更新：Rust 流式下载固定直链 APK（进度事件+取消+大小/哈希校验），
@@ -36,6 +39,11 @@ export interface AppUpdateInfo {
   assetSize?: number;
   /** APK 资产 sha256（GitHub digest 字段），下载完对照校验 */
   assetDigest?: string;
+  /** 查不到版本号（限流/断网）：isNewer 置 true 只为放行下载按钮，
+   *  界面须明说版本未知，自动检查不得据此提示「有新版」 */
+  unknown?: boolean;
+  /** unknown 时的原因（中文，给界面显示） */
+  unknownReason?: string;
 }
 
 interface Persisted {
@@ -112,12 +120,62 @@ async function getJson(url: string): Promise<{ status: number; data: unknown }> 
   return { status, data };
 }
 
+const VERSION_JSON_URL = `${REPO_URL}/releases/download/latest/version.json`;
+const APK_DIRECT_URL = `${REPO_URL}/releases/download/latest/manga-reader-arm64.apk`;
+
+/** 读 Release 里的 version.json（固定直链，不经 API、不限流）。
+ *  旧 Release 没这个资产时返回 null，调用方退到 API。 */
+async function checkViaVersionJson(): Promise<AppUpdateInfo | null> {
+  const { status, body } = await httpGet(VERSION_JSON_URL);
+  if (status !== 200) return null;
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(body) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const buildNumber = Number(data.buildNumber ?? 0) || 0;
+  const runId = Number(data.runId ?? 0) || 0;
+  const version = String(data.version ?? "");
+  if (!buildNumber && !runId && !version) return null;
+  const isNewer =
+    buildNumber && APP_BUILD_NUMBER
+      ? buildNumber > APP_BUILD_NUMBER
+      : runId && APP_BUILD_ID
+        ? runId > APP_BUILD_ID
+        : version
+          ? compareVersions(version, APP_VERSION) > 0
+          : false;
+  return {
+    kind: "release",
+    label: buildNumber ? `#${buildNumber}` : version.replace(/^v/i, ""),
+    url: APK_DIRECT_URL,
+    publishedAt: String(data.publishedAt ?? ""),
+    isNewer,
+    assetSize: Number(data.size ?? 0) || 0,
+    assetDigest: String(data.sha256 ?? ""),
+  };
+}
+
 export async function checkAppUpdate(): Promise<AppUpdateInfo> {
   if (appUpdateState.checking && appUpdateState.latest) return appUpdateState.latest;
   appUpdateState.checking = true;
   appUpdateState.error = "";
   try {
-    // 1) 滚动 Release「latest」优先（CI 自动发布，APK 直链下载）
+    // 1) version.json 直链优先（不限流）；断网等异常先记下，继续退 API
+    let firstError = "";
+    try {
+      const info = await checkViaVersionJson();
+      if (info) {
+        appUpdateState.latest = info;
+        appUpdateState.lastCheckAt = Date.now();
+        persist();
+        return info;
+      }
+    } catch (e) {
+      firstError = e instanceof Error ? e.message : String(e);
+    }
+    // 2) 退到 GitHub API 查滚动 Release「latest」
     const rel = await getJson(`https://api.github.com/repos/${REPO}/releases/latest`);
     if (rel.status === 200 && rel.data && typeof rel.data === "object") {
       const r = rel.data as Record<string, unknown>;
@@ -147,37 +205,47 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo> {
         persist();
         return info;
       }
-    } else if (rel.status === 403 || rel.status === 429) {
-      throw new Error("GitHub 接口限流，稍后再试");
     }
-    // 2) 无 Release：Actions 最新成功构建（main 分支）
-    const runs = await getJson(
-      `https://api.github.com/repos/${REPO}/actions/runs?branch=main&status=success&per_page=1`,
-    );
-    if (runs.status === 403 || runs.status === 429) {
-      throw new Error("GitHub 接口限流，稍后再试");
-    }
-    if (runs.status !== 200) throw new Error(`GitHub 返回 HTTP ${runs.status}`);
-    const list = (runs.data as { workflow_runs?: Record<string, unknown>[] } | null)
-      ?.workflow_runs;
-    const run = list?.[0];
-    if (!run) throw new Error("仓库还没有成功的构建记录");
-    const runId = Number(run.id ?? 0);
+    // 3) 查不到版本号（多半 API 限流）：不堵死更新，放行直链下载，
+    //    界面明说原因；下载走固定直链，装上后系统会判版本、数据保留。
+    const reason =
+      rel.status === 403 || rel.status === 429
+        ? "GitHub 接口限流，查不到版本号"
+        : firstError
+          ? `查不到版本号（${firstError}）`
+          : `查不到版本号（GitHub 返回 HTTP ${rel.status}）`;
     const info: AppUpdateInfo = {
-      kind: "build",
-      label: String(run.run_number ?? runId),
-      url: String(run.html_url ?? `${REPO_URL}/actions`),
-      publishedAt: String(run.created_at ?? ""),
-      // 本地开发构建 BUILD_ID=0 无法确认新旧，不误报
-      isNewer: APP_BUILD_ID > 0 && runId > APP_BUILD_ID,
+      kind: "release",
+      label: "最新版",
+      url: APK_DIRECT_URL,
+      publishedAt: "",
+      isNewer: true,
+      unknown: true,
+      unknownReason: reason,
     };
     appUpdateState.latest = info;
     appUpdateState.lastCheckAt = Date.now();
+    appUpdateState.error = reason;
     persist();
     return info;
   } catch (e) {
-    appUpdateState.error = e instanceof Error ? e.message : String(e);
-    throw e;
+    // 连 API 请求本身都发不出去（断网等）：同样放行下载并明说原因，
+    // 下载失败时 Rust 侧会给具体中文错误。
+    const reason = `查不到版本号（${e instanceof Error ? e.message : String(e)}）`;
+    const info: AppUpdateInfo = {
+      kind: "release",
+      label: "最新版",
+      url: APK_DIRECT_URL,
+      publishedAt: "",
+      isNewer: true,
+      unknown: true,
+      unknownReason: reason,
+    };
+    appUpdateState.latest = info;
+    appUpdateState.lastCheckAt = Date.now();
+    appUpdateState.error = reason;
+    persist();
+    return info;
   } finally {
     appUpdateState.checking = false;
   }
@@ -193,7 +261,7 @@ export async function maybeAutoCheckAppUpdate(notify: (msg: string) => void) {
   if (Date.now() - appUpdateState.lastCheckAt < AUTO_CHECK_INTERVAL_MS) {
     // 上次已查到新版但还没提示过（比如刚装上就关了）：补提示一次
     const latest = appUpdateState.latest;
-    if (latest?.isNewer && persisted.dismissedKey !== infoKey(latest)) {
+    if (latest?.isNewer && !latest.unknown && persisted.dismissedKey !== infoKey(latest)) {
       persisted.dismissedKey = infoKey(latest);
       persist();
       notify(updateMessage(latest));
@@ -202,7 +270,7 @@ export async function maybeAutoCheckAppUpdate(notify: (msg: string) => void) {
   }
   try {
     const info = await checkAppUpdate();
-    if (info.isNewer && persisted.dismissedKey !== infoKey(info)) {
+    if (info.isNewer && !info.unknown && persisted.dismissedKey !== infoKey(info)) {
       persisted.dismissedKey = infoKey(info);
       persist();
       notify(updateMessage(info));
