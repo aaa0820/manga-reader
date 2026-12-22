@@ -2,6 +2,7 @@
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import type { MangaSummary } from "../types";
 import CachedImage from "./CachedImage.vue";
+import { hiResCover } from "../coverUrl";
 
 /**
  * 首页顶部大图轮播：当前分区前几本（漫画/小说共用）。
@@ -18,22 +19,14 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ open: [sourceId: string, mangaId: string] }>();
 
-/**
- * 轮播封面尽量用高清版：MangaDex 封面有 .256/.512 两档缩略图，
- * 源给的常是 .256，拉满全屏会糊，改写成 .512。
- * Komiic 等源封面本身只有约 180px 宽且无大图变体（实测），
- * 靠降低轮播高度减少放大倍数。
- */
-function hiResCover(url?: string): string | undefined {
-  if (!url) return url;
-  return url.replace(/(\.256)(\.(?:jpg|jpeg|png|webp))(?=$|\?)/i, ".512$2");
-}
-
+// 轮播封面尽量用高清版：通用 CDN 缩略参数抬到 1080 宽
+// （见 coverUrl.ts），失败回退原图。源头只有小图时仍会放大糊，
+// 那是源图分辨率上限，本地处理补不回来。
 const slides = computed(() =>
   props.items
     .filter((m) => m.coverUrl)
     .slice(0, 5)
-    .map((m) => ({ ...m, coverUrl: hiResCover(m.coverUrl) })),
+    .map((m) => ({ ...m, coverUrl: hiResCover(m.coverUrl, 1080), origCoverUrl: m.coverUrl })),
 );
 const index = ref(0);
 const dragX = ref(0);
@@ -198,7 +191,7 @@ function onSlideClick(m: MangaSummary) {
         :aria-label="m.title"
         @click="onSlideClick(m)"
       >
-        <CachedImage class="carousel-cover" :src="m.coverUrl" :alt="m.title" :loading="Math.abs(i - index) <= 1 ? 'eager' : 'lazy'" :max-width="720" />
+        <CachedImage class="carousel-cover" :src="m.coverUrl" :alt="m.title" :loading="Math.abs(i - index) <= 1 ? 'eager' : 'lazy'" :max-width="1280" :fallback-src="m.origCoverUrl" />
         <span class="carousel-fade" aria-hidden="true"></span>
       </button>
     </div>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import CachedImage from "./CachedImage.vue";
 import Icon from "./Icon.vue";
+import { hiResCover } from "../coverUrl";
 
 /** 封面网格卡片（书架/浏览共用），Mihon 式：封面 + 下方两行标题。 */
 defineProps<{
@@ -18,7 +19,7 @@ const emit = defineEmits<{ open: [] }>();
   <button class="manga-card" @click="emit('open')">
     <span class="cover" :class="{ 'cover-blurred': blurred }">
       <span class="cover-placeholder"><Icon name="book" :size="34" /></span>
-      <CachedImage v-if="coverUrl" :src="coverUrl" :alt="title" loading="lazy" :max-width="320" />
+      <CachedImage v-if="coverUrl" :src="hiResCover(coverUrl, 512)" :fallback-src="coverUrl" :alt="title" loading="lazy" :max-width="512" />
       <span v-if="blurred" class="cover-adult-badge">18+</span>
       <span v-if="badge" class="cover-badge">{{ badge }}</span>
     </span>

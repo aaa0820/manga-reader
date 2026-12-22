@@ -353,8 +353,9 @@ fn resize_image_file(original: &str, variant: &PathBuf, max_w: u32) -> Result<St
             return Ok(original.to_string());
         }
         let new_h = ((h as u64 * max_w as u64) / w as u64).max(1) as u32;
-        // Triangle 质量/速度均衡；thumbnail 是盒式采样，线稿易出锯齿
-        let resized = img.resize_exact(max_w, new_h, image::imageops::FilterType::Triangle);
+        // Lanczos3 保细节：Triangle 降采样封面明显发软（用户真机反馈糊），
+        // 变体只生成一次后走缓存，慢一点可接受
+        let resized = img.resize_exact(max_w, new_h, image::imageops::FilterType::Lanczos3);
         // JPEG 无 alpha：透明图先按白底合成，避免透明区变黑
         let rgb = if resized.color().has_alpha() {
             let rgba = resized.to_rgba8();
@@ -370,7 +371,7 @@ fn resize_image_file(original: &str, variant: &PathBuf, max_w: u32) -> Result<St
             resized.to_rgb8()
         };
         let mut buf = std::io::Cursor::new(Vec::new());
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88)
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 92)
             .encode_image(&rgb)
             .map_err(|e| format!("编码失败: {e}"))?;
         if let Some(parent) = variant.parent() {

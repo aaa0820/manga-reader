@@ -45,6 +45,8 @@ const props = withDefaults(
     /** 降采样目标宽（Rust 生成变体）：大封面横滑/3D 等合成贵场景传，
      *  避免原图大纹理参与每帧合成；不传则原图。 */
     maxWidth?: number;
+    /** 高清改写 URL 加载失败时回退的原 URL */
+    fallbackSrc?: string;
   }>(),
   { loading: "lazy" },
 );
@@ -81,9 +83,15 @@ onBeforeUnmount(() => {
   if (imgEl.value) unobserveOnce(imgEl.value);
 });
 
-function onError() {
+let triedFallback = false;
+watch(() => props.src, () => { triedFallback = false; });
+async function onError() {
   if (props.src && displaySrc.value !== props.src) {
     displaySrc.value = props.src;
+  } else if (props.fallbackSrc && props.fallbackSrc !== props.src && !triedFallback) {
+    // 高清改写 URL 不存在/被拒：回退原图，封面不能改没
+    triedFallback = true;
+    displaySrc.value = await resolveImageUrl(props.fallbackSrc, props.headers, props.maxWidth);
   } else {
     failed.value = true;
   }

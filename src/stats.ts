@@ -17,12 +17,15 @@ import { settings } from "./store";
 export const READING_STATS_KEY = "manga-reader:reading-stats";
 
 export interface StatsDay {
-  /** 前台阅读秒数 */
   seconds: number;
-  /** 看过的页数 */
   pages: number;
-  /** 当天读完的话数 */
   chapters: number;
+  /** 逐小时秒数（24 项，从本版开始记，旧数据为空） */
+  hours?: number[];
+  /** 当天阅读字数（小说，从本版开始记） */
+  words?: number;
+  /** 当天读过的书 key（从本版开始记） */
+  bookKeys?: string[];
 }
 
 export interface StatsBook {
@@ -35,6 +38,10 @@ export interface StatsBook {
   /** 已读完的话 id（去重，总话数 = 长度） */
   finishedChapters: string[];
   lastReadAt: number;
+  author?: string;
+  words?: number;
+  /** 逐日秒数（从本版开始记，用于周期排行/作者云） */
+  daySeconds?: Record<string, number>;
 }
 
 export interface ReadingStats {
@@ -65,6 +72,9 @@ export function sanitizeReadingStats(raw: unknown): ReadingStats {
         seconds: Math.min(num(d.seconds), 366 * 86400),
         pages: Math.min(Math.floor(num(d.pages)), 10_000_000),
         chapters: Math.min(Math.floor(num(d.chapters)), 1_000_000),
+        hours: Array.isArray(d.hours) ? Array.from({length:24},(_,i)=>Math.min(num((d.hours as unknown[])[i]),86400)) : undefined,
+        words: Math.min(Math.floor(num(d.words)), 100_000_000) || undefined,
+        bookKeys: Array.isArray(d.bookKeys) ? [...new Set(d.bookKeys.filter((x):x is string=>typeof x==="string"))].slice(0,5000) : undefined,
       };
       if (entry.seconds || entry.pages || entry.chapters) out.days[day] = entry;
     }
@@ -89,6 +99,11 @@ export function sanitizeReadingStats(raw: unknown): ReadingStats {
         pages: Math.min(Math.floor(num(b.pages)), 10_000_000),
         finishedChapters: finished,
         lastReadAt: num(b.lastReadAt),
+        author: typeof b.author === "string" && b.author ? b.author : undefined,
+        words: Math.min(Math.floor(num(b.words)), 100_000_000) || undefined,
+        daySeconds: b.daySeconds && typeof b.daySeconds === "object" && !Array.isArray(b.daySeconds)
+          ? Object.fromEntries(Object.entries(b.daySeconds as Record<string,unknown>).filter(([k,v])=>DAY_RE.test(k)&&num(v)>0).map(([k,v])=>[k,Math.min(num(v),86400)]))
+          : undefined,
       };
       if (book.seconds || book.pages || book.finishedChapters.length) {
         out.books[`${book.sourceId}:${book.mangaId}`] = book;
@@ -135,6 +150,7 @@ export interface StatsBookRef {
   mangaId: string;
   title: string;
   coverUrl?: string;
+  author?: string;
 }
 
 function touchBook(ref: StatsBookRef, now: number): StatsBook {
@@ -150,11 +166,13 @@ function touchBook(ref: StatsBookRef, now: number): StatsBook {
       pages: 0,
       finishedChapters: [],
       lastReadAt: now,
+      author: ref.author,
     };
     readingStats.books[key] = book;
   } else {
     if (ref.title) book.title = ref.title;
     if (ref.coverUrl) book.coverUrl = ref.coverUrl;
+    if (ref.author) book.author = ref.author;
     book.lastReadAt = Math.max(book.lastReadAt, now);
   }
   return book;
@@ -176,8 +194,18 @@ export function recordReadingSeconds(ref: StatsBookRef, seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) return;
   const capped = Math.min(seconds, 3600);
   const now = Date.now();
-  touchDay(now).seconds += capped;
-  touchBook(ref, now).seconds += capped;
+  const day = touchDay(now);
+  day.seconds += capped;
+  if (!day.hours) day.hours = Array(24).fill(0);
+  day.hours[new Date(now).getHours()] += capped;
+  const key = `${ref.sourceId}:${ref.mangaId}`;
+  if (!day.bookKeys) day.bookKeys = [];
+  if (!day.bookKeys.includes(key)) day.bookKeys.push(key);
+  const book = touchBook(ref, now);
+  book.seconds += capped;
+  if (!book.daySeconds) book.daySeconds = {};
+  const dk = dayKey(new Date(now));
+  book.daySeconds[dk] = (book.daySeconds[dk] ?? 0) + capped;
   persist();
 }
 
@@ -187,6 +215,18 @@ export function recordPageView(ref: StatsBookRef) {
   const now = Date.now();
   touchDay(now).pages += 1;
   touchBook(ref, now).pages += 1;
+  persist();
+}
+
+/** 记录阅读字数（小说段落实际读到时调用；漫画无字数不调用）。 */
+export function recordWords(ref: StatsBookRef, words: number) {
+  if (settings.incognito) return;
+  if (!Number.isFinite(words) || words <= 0) return;
+  const now = Date.now();
+  const day = touchDay(now);
+  day.words = (day.words ?? 0) + Math.floor(words);
+  const book = touchBook(ref, now);
+  book.words = (book.words ?? 0) + Math.floor(words);
   persist();
 }
 

@@ -4,6 +4,7 @@ import type { Chapter } from "../types";
 import Icon from "../components/Icon.vue";
 import { getSource } from "../sources";
 import { getProgress, setProgress } from "../store";
+import { recordReadingSeconds, recordWords, type StatsBookRef } from "../stats";
 import { registerBackHandler } from "../back";
 import { novelSettings as settings, novelEffectiveTheme, updateNovelSettings, switchNovelBg, NOVEL_BGS, NOVEL_NIGHT_BG, novelFontStack } from "../novelSettings";
 import { ensureNovelBgLoaded, novelBgBitmap, novelBgUrl } from "../novelBg";
@@ -11,6 +12,7 @@ import { setNativeKeepAwake, setNativeOrientation, setNativeVolumeKeys } from ".
 import { ensureCustomFontLoaded } from "../novelFont";
 import NovelReaderSettings from "../components/NovelReaderSettings.vue";
 import CachedImage from "../components/CachedImage.vue";
+import { extractCoverRgb } from "../coverColor";
 import SourceSwitchSheet from "../components/SourceSwitchSheet.vue";
 import { immersiveSupported, releaseReaderImmersive, setReaderImmersive } from "../immersive";
 import { applyReplaceRules, replaceRules, emptyRule, saveRule, sortedRules } from "../replaceRules";
@@ -631,26 +633,34 @@ const ttsImportText = ref("");
 const ttsImporting = ref(false);
 /** 当前选中的在线引擎（Legado HttpTTS）；null=系统引擎 */
 const currentHttpRule = computed(() => httpRuleByEngine(settings.ttsEngine));
-/* 朗读沉浸页（照参考图）：沉浸=封面+当前句大字，原文=正文高亮跟随 */
+/* 朗读专注页（照 2026-12-22 参考图）：专注=封面+章节名，文稿=正文高亮跟随；
+   背景=封面主色压深纯色铺满（取色失败回退深红棕，不刷默认蓝） */
 const showTtsPage = ref(false);
+const showTtsMultiRole = ref(false);
+const ttsCoverRgb = ref("");
+watch(() => props.coverUrl, (u) => { void extractCoverRgb(u).then(rgb => { if (u === props.coverUrl) ttsCoverRgb.value = rgb; }); }, { immediate: true });
+const ttsSeekPara = ref<number | null>(null);
+const ttsDisplayPara = computed(() => ttsSeekPara.value ?? (ttsPara.value >= 0 ? ttsPara.value : currentPara.value));
+const ttsTotalParas = computed(() => Math.max(1, plainParas.value.length));
+function onTtsSeekInput(v: number) { ttsSeekPara.value = v; }
+function onTtsSeekCommit(v: number) {
+  ttsSeekPara.value = null;
+  const target = Math.min(plainParas.value.length - 1, Math.max(0, v));
+  if (ttsState.value === "playing") { ttsSeq++; ttsWaiter = null; if (ttsNative) void ttsInvoke("tts_audio_stop").catch(() => {}); void startTts(target); }
+  else { ttsPara.value = target; ttsFollow(target); }
+  ttsSentence.value = splitSentences(plainParas.value[target] ?? "")[0] ?? "";
+}
+function closeTtsPageStop() { stopTts(); showTtsPage.value = false; }
 const ttsPageMode = ref<"immersive" | "original">("immersive");
 const showTtsTimer = ref(false);
 const ttsTab = ref<"basic"|"read"|"engine">("basic");
 const ttsSentence = ref("");
-const ttsSentenceText = computed(() => ttsSentence.value || splitSentences(plainParas.value[currentPara.value] ?? "")[0] || "点播放开始朗读");
-/* 长句自动降字号，保证完整显示不被进度条截断 */
-const ttsSentenceSize = computed(() => {
-  const n = ttsSentenceText.value.length;
-  return n <= 16 ? 30 : n <= 28 ? 27 : n <= 42 ? 23 : n <= 60 ? 20 : 18;
-});
 const ttsOriginalEl = ref<HTMLElement | null>(null);
 watch([ttsPara, ttsPageMode, showTtsPage], async () => {
   if (!showTtsPage.value || ttsPageMode.value !== "original") return;
   await nextTick();
   ttsOriginalEl.value?.querySelector("p.current")?.scrollIntoView({ block: "center", behavior: "smooth" });
 });
-const ttsProgressPct = computed(() => paragraphs.value.length
-  ? Math.round((((ttsPara.value >= 0 ? ttsPara.value : currentPara.value) + 1) / paragraphs.value.length) * 100) : 0);
 /** 按句切分（沉浸页当前句跟随）；超长句再按逗号切 */
 function splitSentences(text: string): string[] {
   const t = text.trim();
@@ -1290,11 +1300,45 @@ watch(() => settings.mode, async () => {
   await nextTick();
   if (settings.mode === "scroll") paraEls.value[currentPara.value]?.scrollIntoView({ block: "start" });
 });
+
+/* ---------- 阅读统计（时长/字数，照漫画阅读器口径）----------
+ * 时长：前台可见且正文已加载时每 5 秒结算（单次封顶 15 秒）；
+ * 字数：本章内段落首次成为当前段时计其纯文本字数，来回翻不重复，
+ * 换章重新计。无痕模式由 stats 层统一拦截不记。 */
+function statsRef(): StatsBookRef {
+  return { sourceId: props.sourceId, mangaId: props.mangaId, title: props.mangaTitle,
+    coverUrl: props.coverUrl };
+}
+let statsLastTickAt = 0;
+let statsTimer: number | undefined;
+const statsSeenParas = new Set<number>();
+let statsSeenChapterKey = "";
+function settleNovelReadingTime() {
+  const now = Date.now();
+  if (statsLastTickAt && document.visibilityState === "visible" && !loading.value && !error.value && paragraphs.value.length) {
+    const elapsed = (now - statsLastTickAt) / 1000;
+    if (elapsed > 0) recordReadingSeconds(statsRef(), Math.min(elapsed, 15));
+  }
+  statsLastTickAt = now;
+}
+function countStatsPara(idx: number) {
+  if (loading.value || error.value || !paragraphs.value.length) return;
+  const chapterKey = `${props.sourceId}:${props.mangaId}:${props.chapter.id}`;
+  if (chapterKey !== statsSeenChapterKey) { statsSeenChapterKey = chapterKey; statsSeenParas.clear(); }
+  if (idx < 0 || idx >= paragraphs.value.length || statsSeenParas.has(idx)) return;
+  statsSeenParas.add(idx);
+  const words = (plainParas.value[idx] ?? "").replace(/\s/g, "").length;
+  if (words > 0) recordWords(statsRef(), words);
+}
+watch(currentPara, countStatsPara);
+watch(() => props.chapter.id, () => countStatsPara(currentPara.value));
+watch(loading, (isLoading) => { if (!isLoading) countStatsPara(currentPara.value); });
 let unregisterBack: (() => void) | undefined;
 onMounted(() => {
   unregisterBack = registerBackHandler(() => {
     if (showSelConfig.value) { showSelConfig.value = false; return true; }
     if (selText.value) { clearSelection(); return true; }
+    if (showTtsMultiRole.value) { showTtsMultiRole.value = false; return true; }
     if (showTtsTimer.value) { showTtsTimer.value = false; return true; }
     if (showToc.value) { showToc.value = false; return true; }
     if (showTtsPage.value && !showTts.value) { showTtsPage.value = false; return true; }
@@ -1312,9 +1356,11 @@ onMounted(() => {
   document.addEventListener("visibilitychange", onVisibility);
   syncImmersive();
   void applyKeepAwake();
+  statsLastTickAt = Date.now();
+  statsTimer = window.setInterval(settleNovelReadingTime, 5000);
   void load();
 });
-onBeforeUnmount(() => { unregisterBack?.(); clearTimeout(saveTimer); clearTimeout(settleTimer); stopAuto(); stopTts(); void ttsListener?.unregister().catch(() => {}); ttsListener = null; document.removeEventListener("selectionchange", onSelectionChange); window.removeEventListener("keydown", onKeydown); window.removeEventListener("native-volume-key", onNativeVolumeKey); window.removeEventListener("resize", onResize);
+onBeforeUnmount(() => { settleNovelReadingTime(); window.clearInterval(statsTimer); unregisterBack?.(); clearTimeout(saveTimer); clearTimeout(settleTimer); stopAuto(); stopTts(); void ttsListener?.unregister().catch(() => {}); ttsListener = null; document.removeEventListener("selectionchange", onSelectionChange); window.removeEventListener("keydown", onKeydown); window.removeEventListener("native-volume-key", onNativeVolumeKey); window.removeEventListener("resize", onResize);
 void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativeVolumeKeys(false); clearInterval(clockTimer); document.removeEventListener("visibilitychange", onVisibility); void releaseReaderImmersive(); void wakeLock?.release().catch(() => {}); wakeLock = null; try { (screen.orientation as any)?.unlock?.(); } catch {} });
 </script>
 
@@ -1454,67 +1500,103 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
     </Transition>
 
 
-    <!-- 朗读沉浸页（1:1 照参考图）：沉浸=封面模糊底+当前句大字；原文=正文高亮跟随 -->
-    <div v-if="showTtsPage" class="tts-page" :class="{ dark: theme.night }">
-      <CachedImage v-if="coverUrl" class="tts-page-bg" :src="coverUrl" :alt="mangaTitle" loading="eager" />
+    <!-- 朗读专注页（照参考图量比例）：封面取色压深纯色底；专注=封面+章节名，文稿=正文高亮 -->
+    <div v-if="showTtsPage" class="tts-page"
+      :style="ttsCoverRgb ? { background: `rgb(${ttsCoverRgb})` } : undefined">
       <div class="tts-page-veil"></div>
       <div class="tts-page-inner">
         <div class="tts-page-top">
-          <button class="tts-round-btn" aria-label="收起朗读页" @click="showTtsPage = false">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg>
+          <button class="tts-top-btn" aria-label="收起朗读页" @click="showTtsPage = false">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg>
           </button>
           <div class="tts-seg">
-            <button :class="{ on: ttsPageMode === 'immersive' }" @click="ttsPageMode = 'immersive'">沉浸</button>
-            <button :class="{ on: ttsPageMode === 'original' }" @click="ttsPageMode = 'original'">原文</button>
+            <button :class="{ on: ttsPageMode === 'immersive' }" @click="ttsPageMode = 'immersive'">专注</button>
+            <button :class="{ on: ttsPageMode === 'original' }" @click="ttsPageMode = 'original'">文稿</button>
           </div>
-          <button class="tts-round-btn" aria-label="朗读设置" @click="openTtsSheet()"><Icon name="settings" :size="20" :stroke-width="1.8" /></button>
+          <button class="tts-top-btn" aria-label="停止朗读并关闭" @click="closeTtsPageStop">
+            <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5L5 19"/></svg>
+          </button>
         </div>
 
         <template v-if="ttsPageMode === 'immersive'">
-          <div class="tts-cover">
-            <div class="tts-cover-fallback">{{ mangaTitle }}</div>
-            <CachedImage v-if="coverUrl" class="tts-cover-img" :src="coverUrl" :alt="mangaTitle" loading="eager" />
+          <div class="tts-focus-mid">
+            <div class="tts-cover">
+              <div class="tts-cover-fallback">{{ mangaTitle }}</div>
+              <CachedImage v-if="coverUrl" class="tts-cover-img" :src="coverUrl" :alt="mangaTitle" loading="eager" />
+            </div>
+            <div class="tts-chapter-title">{{ displayTitle }}</div>
           </div>
-          <div class="tts-book-title">{{ mangaTitle }}</div>
-          <div class="tts-chapter-title">{{ displayTitle }}</div>
-          <div class="tts-sentence" :style="{ fontSize: ttsSentenceSize + 'px' }">{{ ttsSentenceText }}</div>
         </template>
         <div v-else ref="ttsOriginalEl" class="tts-original">
-          <div class="tts-book-title">{{ mangaTitle }}</div>
-          <div class="tts-chapter-title">{{ displayTitle }}</div>
+          <div class="tts-chapter-title original">{{ displayTitle }}</div>
           <p v-for="(para, i) in plainParas" v-show="para.trim()" :key="i"
             :class="{ current: i === (ttsPara >= 0 ? ttsPara : currentPara) }">{{ para }}</p>
         </div>
 
-        <div class="tts-progress">
-          <span class="tts-progress-bar" aria-hidden="true"></span>
-          <input type="range" min="0" max="100" :value="ttsProgressPct" aria-label="朗读进度"
-            @input="seekPct(Number(($event.target as HTMLInputElement).value)); ttsSentence = splitSentences(plainParas[currentPara] ?? '')[0] ?? ''">
-          <span class="tts-progress-dot" aria-hidden="true"></span>
-        </div>
         <p v-if="ttsError" class="novel-tts-error tts-page-error">{{ ttsError }}</p>
+
+        <div class="tts-five">
+          <button :class="{ on: ttsPageMode === 'original' }" @click="ttsPageMode = 'original'">
+            <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6c-1.5-1.3-3.6-2-6-2v14c2.4 0 4.5.7 6 2 1.5-1.3 3.6-2 6-2V4c-2.4 0-4.5.7-6 2z"/><path d="M12 6v14"/></svg>
+            <span>原文</span></button>
+          <button @click="openTtsSheet('read')">
+            <span class="tts-rate-icon">{{ settings.ttsRate.toFixed(1) }}x</span>
+            <span>语速</span></button>
+          <button @click="showTtsMultiRole = true">
+            <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/><circle cx="17" cy="9.5" r="2.6"/><path d="M16.5 14.6c2.2.2 3.6 1.6 4 4.4"/></svg>
+            <span>多角色</span></button>
+          <button @click="openTtsSheet('engine')">
+            <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg>
+            <span>声音</span></button>
+          <button @click="openTtsSheet('basic')">
+            <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2 19 7v10l-7 3.8L5 17V7z"/><circle cx="12" cy="12" r="3.1"/></svg>
+            <span>设置</span></button>
+        </div>
+
+        <div class="tts-progress">
+          <button class="tts-skip" aria-label="快退10段" @click="ttsJump(-10)">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 9a8 8 0 1 1-.6 5"/><path d="M4 4v5h5"/></svg>
+          </button>
+          <input type="range" min="0" :max="ttsTotalParas - 1" step="1" :value="ttsDisplayPara" aria-label="朗读进度（段）"
+            :style="{ '--fill': (ttsTotalParas > 1 ? (ttsDisplayPara / (ttsTotalParas - 1)) * 100 : 0) + '%' }"
+            @input="onTtsSeekInput(Number(($event.target as HTMLInputElement).value))"
+            @change="onTtsSeekCommit(Number(($event.target as HTMLInputElement).value))">
+          <button class="tts-skip" aria-label="快进10段" @click="ttsJump(10)">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 9a8 8 0 1 0 .6 5"/><path d="M20 4v5h-5"/></svg>
+          </button>
+          <span class="tts-para-now">{{ ttsDisplayPara + 1 }}</span>
+          <span class="tts-para-total">{{ ttsTotalParas }}</span>
+        </div>
+
         <div class="tts-controls">
+          <button class="tts-ctrl side" aria-label="目录" @click="showToc = true">
+            <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M8.5 6h12M8.5 12h12M8.5 18h12"/><circle cx="4.3" cy="6" r="1.15" fill="currentColor" stroke="none"/><circle cx="4.3" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="4.3" cy="18" r="1.15" fill="currentColor" stroke="none"/></svg>
+          </button>
           <button class="tts-ctrl" aria-label="上一段" @click="ttsJump(-1)">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h2.2v14H6zM20 5.5v13L9.8 12z"/></svg>
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5.5 5h2.4v14H5.5zM20 5.3v13.4L9.6 12z"/></svg>
           </button>
           <button class="tts-ctrl main" :aria-label="ttsState === 'playing' ? '暂停' : '播放'"
             @click="ttsState === 'playing' ? pauseTts() : startTts()">
-            <svg v-if="ttsState === 'playing'" width="27" height="27" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5h3.6v15H7zM13.4 4.5H17v15h-3.6z"/></svg>
-            <svg v-else width="27" height="27" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 4.8v14.4L19.5 12z"/></svg>
+            <svg v-if="ttsState === 'playing'" width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5h3.6v15H7zM13.4 4.5H17v15h-3.6z"/></svg>
+            <svg v-else width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8.5 4.8v14.4L20 12z"/></svg>
           </button>
           <button class="tts-ctrl" aria-label="下一段" @click="ttsJump(1)">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.8 5H18v14h-2.2zM4 5.5v13L14.2 12z"/></svg>
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.1 5h2.4v14h-2.4zM4 5.3v13.4L14.4 12z"/></svg>
+          </button>
+          <button class="tts-ctrl side" :class="{ on: !!ttsTimerLabel }" aria-label="定时停止" @click="showTtsTimer = true">
+            <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16z"/><path d="M12 8v4.2l2.8 2.8"/><path d="M6 2.8 3.8 5M18 2.8l2.2 2.2"/></svg>
+            <span v-if="ttsTimerLabel" class="tts-timer-sub">{{ ttsTimerLabel }}</span>
           </button>
         </div>
-        <div class="tts-actions">
-          <button @click="showToc = true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 6.2h13v2.1H3zM3 11h13v2.1H3zM3 15.8h13v2.1H3z"/><circle cx="19.5" cy="7.2" r="1.5"/><circle cx="19.5" cy="12" r="1.5"/><circle cx="19.5" cy="16.8" r="1.5"/></svg>
-            目录</button>
-          <button :class="{ on: !!ttsTimerLabel }" @click="showTtsTimer = true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16z"/><path d="M12 8v4l2.6 2.6"/><path d="M9.5 2.5h5"/></svg>
-            定时<span v-if="ttsTimerLabel" class="tts-action-sub">{{ ttsTimerLabel }}</span></button>
-          <button @click="openTtsSheet('engine')"><Icon name="settings" :size="17" :stroke-width="1.8" />引擎</button>
-        </div>
+      </div>
+    </div>
+
+    <!-- 多角色：用户已删发音人/多角色，此入口只如实说明当前单声音，不放假开关 -->
+    <div v-if="showTtsMultiRole" class="novel-mask" @click.self="showTtsMultiRole = false">
+      <div class="novel-sheet">
+        <div class="novel-sheet-head"><strong>多角色</strong></div>
+        <p class="novel-hint">当前朗读用{{ currentHttpRule ? `在线引擎「${currentHttpRule.name}」` : '系统默认声音' }}，是单声音朗读，没有多角色分工，也不挑发音人。想换声音去「声音」里换引擎。</p>
+        <button class="novel-btn primary" @click="showTtsMultiRole = false; openTtsSheet('engine')">去换声音</button>
       </div>
     </div>
 
@@ -1845,51 +1927,46 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 .tts-sheet .novel-hint{font-size:12px}
 .tts-sheet .novel-btn{min-height:40px;font-size:13.5px}
 
-/* 朗读沉浸页 1:1 参考图 */
-.tts-page{position:absolute;inset:0;z-index:50;overflow:hidden;background:#f4ecea;color:#1c1a1a}
-.tts-page.dark{background:#1e191b;color:#f0e9e8}
-.tts-page-bg{position:absolute;inset:-40px;width:calc(100% + 80px);height:calc(100% + 80px);object-fit:cover;filter:blur(38px) saturate(1.15);opacity:.55}
-.tts-page-veil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(248,238,236,.62),rgba(250,244,242,.88) 55%,rgba(248,240,238,.96))}
-.tts-page.dark .tts-page-veil{background:linear-gradient(180deg,rgba(24,18,20,.62),rgba(26,20,22,.9) 55%,rgba(24,18,20,.97))}
-.tts-page-inner{position:relative;height:100%;display:flex;flex-direction:column;align-items:center;padding:calc(10px + var(--safe-top,0px)) 18px calc(12px + var(--safe-bottom,0px));box-sizing:border-box}
-.tts-page-top{width:100%;display:flex;align-items:center;justify-content:space-between}
-.tts-round-btn{width:42px;height:42px;border-radius:50%;border:0;background:rgba(255,255,255,.42);color:inherit;display:flex;align-items:center;justify-content:center;flex:none}
-.tts-page.dark .tts-round-btn{background:rgba(255,255,255,.12)}
-.tts-seg{display:flex;padding:3px;border-radius:13px;background:rgba(255,255,255,.42)}
-.tts-page.dark .tts-seg{background:rgba(255,255,255,.12)}
-.tts-seg button{border:0;background:transparent;color:inherit;font-size:14px;padding:8px 24px;border-radius:11px;min-height:36px}
-.tts-seg button.on{background:#e93b36;color:#fff}
-.tts-cover{position:relative;margin-top:clamp(18px,3dvh,30px);width:min(53vw,230px,36dvh);aspect-ratio:.76;border-radius:15px;overflow:hidden;box-shadow:0 13px 30px rgba(90,50,50,.28);flex:none;background:#e8dcd9}
+/* 朗读专注页（照 2026-12-22 参考图量比例）：封面主色压深纯色底、白字、红选中/播放 */
+.tts-page{position:absolute;inset:0;z-index:50;overflow:hidden;background:#571016;color:#fff}
+.tts-page-veil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.60),rgba(0,0,0,.67) 55%,rgba(0,0,0,.72))}
+.tts-page-inner{position:relative;height:100%;display:flex;flex-direction:column;align-items:center;padding:calc(14px + var(--safe-top,0px)) 22px calc(16px + var(--safe-bottom,0px));box-sizing:border-box}
+.tts-page-top{width:100%;display:flex;align-items:center;justify-content:space-between;flex:none}
+.tts-top-btn{width:44px;height:44px;border:0;background:transparent;color:#fff;display:flex;align-items:center;justify-content:center;flex:none;padding:0}
+.tts-seg{display:flex;padding:2px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:rgba(0,0,0,.18)}
+.tts-seg button{border:0;background:transparent;color:rgba(255,255,255,.72);font-size:15px;padding:7px 21px;border-radius:999px;min-height:34px}
+.tts-seg button.on{background:#e5484d;color:#fff;font-weight:600}
+.tts-focus-mid{flex:1;min-height:0;width:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding-bottom:9dvh;box-sizing:border-box}
+.tts-cover{position:relative;width:min(38vw,168px);aspect-ratio:.72;border-radius:4px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.38);flex:none;background:rgba(255,255,255,.14)}
 .tts-cover-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
-.tts-cover-fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;text-align:center;font-size:17px;font-weight:700;box-sizing:border-box}
-.tts-book-title{margin-top:clamp(16px,2.4dvh,24px);font-size:17px;font-weight:700;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.tts-chapter-title{margin-top:6px;font-size:13px;text-align:center;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-/* 句区吃掉剩余高度但内容偏上（padding-bottom 把视觉中心上移），避免短句上下各空一大块 */
-.tts-sentence{margin-top:clamp(20px,3.2dvh,34px);font-weight:700;line-height:1.5;text-align:center;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow-y:auto;width:100%;padding:4px 2px 7dvh;box-sizing:border-box;word-break:break-word}
-.tts-original{flex:1;min-height:0;width:100%;overflow-y:auto;margin-top:14px;font-size:15.5px;line-height:1.7}
-.tts-original .tts-book-title{margin-top:0}
-.tts-original p{margin:0 0 .8em;text-indent:2em;opacity:.72}
-.tts-original p.current{opacity:1;background:rgba(233,59,54,.13);border-radius:8px}
-.tts-progress{width:100%;display:flex;align-items:center;gap:10px;margin-top:0;flex:none}
-.tts-progress-bar{flex:none;width:3.5px;height:27px;border-radius:2px;background:currentColor}
-.tts-progress-dot{flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
-.tts-progress input[type=range]{-webkit-appearance:none;appearance:none;flex:1;height:27px;margin:0;background:transparent;cursor:pointer}
-.tts-progress input[type=range]::-webkit-slider-runnable-track{height:18px;border-radius:9px;background:rgba(255,255,255,.75)}
-.tts-page.dark .tts-progress input[type=range]::-webkit-slider-runnable-track{background:rgba(255,255,255,.16)}
-.tts-progress input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:0;border-radius:50%;background:#fff;box-shadow:0 2px 7px rgba(90,40,40,.28)}
-.tts-progress input[type=range]::-moz-range-track{height:18px;border-radius:9px;background:rgba(255,255,255,.75)}
-.tts-progress input[type=range]::-moz-range-thumb{width:17px;height:17px;border-radius:50%;background:#fff;border:0}
-.tts-page-error{text-align:center;margin-top:8px}
-.tts-controls{display:flex;align-items:center;justify-content:center;gap:36px;margin-top:clamp(14px,2dvh,20px);flex:none}
-.tts-ctrl{width:52px;height:52px;border-radius:50%;border:0;background:rgba(255,255,255,.72);color:inherit;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(90,50,50,.14)}
-.tts-ctrl.main{width:70px;height:70px;background:#fff}
-.tts-page.dark .tts-ctrl{background:rgba(255,255,255,.14)}
-.tts-page.dark .tts-ctrl.main{background:rgba(255,255,255,.92);color:#1c1a1a}
-.tts-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;width:100%;margin-top:clamp(14px,2dvh,20px);flex:none}
-.tts-actions button{border:0;border-radius:13px;background:rgba(255,255,255,.66);color:inherit;font-size:14px;min-height:46px;display:flex;align-items:center;justify-content:center;gap:6px;padding:5px 2px}
-.tts-page.dark .tts-actions button{background:rgba(255,255,255,.12)}
-.tts-actions button.on{color:#e23b32}
-.tts-action-sub{font-size:11px}
+.tts-cover-fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:14px;text-align:center;font-size:16px;font-weight:700;box-sizing:border-box;color:#fff}
+.tts-chapter-title{margin-top:22px;font-size:19px;font-weight:500;text-align:center;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.tts-chapter-title.original{margin:2px 0 16px;font-size:16px}
+.tts-original{flex:1;min-height:0;width:100%;overflow-y:auto;margin-top:16px;font-size:15.5px;line-height:1.75;color:rgba(255,255,255,.86)}
+.tts-original p{margin:0 0 .8em;text-indent:2em;opacity:.66}
+.tts-original p.current{opacity:1;color:#fff;background:rgba(229,72,77,.28);border-radius:8px}
+.tts-page-error{text-align:center;margin:6px 0 0;color:#ffb3b5}
+.tts-five{display:grid;grid-template-columns:repeat(5,1fr);width:100%;flex:none;margin-top:10px}
+.tts-five button{border:0;background:transparent;color:rgba(255,255,255,.88);display:flex;flex-direction:column;align-items:center;gap:7px;font-size:13px;padding:6px 0 2px;min-height:58px}
+.tts-five button.on{color:#fff;font-weight:600}
+.tts-rate-icon{height:25px;display:flex;align-items:center;border:1.7px solid currentColor;border-radius:7px;padding:0 5px;font-size:12.5px;font-weight:700;box-sizing:border-box}
+.tts-progress{position:relative;width:100%;display:flex;align-items:center;gap:8px;flex:none;margin-top:14px;padding-bottom:20px;box-sizing:border-box}
+.tts-skip{border:0;background:transparent;color:rgba(255,255,255,.85);width:30px;height:30px;display:flex;align-items:center;justify-content:center;padding:0;flex:none}
+.tts-progress input[type=range]{-webkit-appearance:none;appearance:none;flex:1;height:24px;margin:0;background:transparent;cursor:pointer}
+.tts-progress input[type=range]::-webkit-slider-runnable-track{height:2px;border-radius:1px;background:linear-gradient(to right,#e5484d var(--fill,0%),rgba(255,255,255,.28) var(--fill,0%))}
+.tts-progress input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;margin-top:-5.5px;border-radius:50%;background:#e5484d;border:0;box-shadow:0 1px 5px rgba(0,0,0,.4)}
+.tts-progress input[type=range]::-moz-range-track{height:2px;border-radius:1px;background:rgba(255,255,255,.28)}
+.tts-progress input[type=range]::-moz-range-progress{height:2px;background:#e5484d}
+.tts-progress input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:#e5484d;border:0}
+.tts-para-now,.tts-para-total{position:absolute;bottom:0;font-size:12.5px;color:rgba(255,255,255,.66)}
+.tts-para-now{left:38px}
+.tts-para-total{right:38px}
+.tts-controls{width:100%;display:flex;align-items:center;justify-content:space-between;flex:none;margin-top:6px;padding:0 4px;box-sizing:border-box}
+.tts-ctrl{width:52px;height:52px;border-radius:50%;border:0;background:transparent;color:rgba(255,255,255,.92);display:flex;align-items:center;justify-content:center;flex:none;position:relative}
+.tts-ctrl.side{width:48px}
+.tts-ctrl.main{width:64px;height:64px;background:#e5484d;color:#fff;box-shadow:0 8px 22px rgba(0,0,0,.32)}
+.tts-ctrl.on{color:#ff8f94}
+.tts-timer-sub{position:absolute;top:46px;left:50%;transform:translateX(-50%);font-size:10px;white-space:nowrap;color:#ff8f94}
 .tts-preset-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .tts-preset-grid button{border:0;border-radius:14px;padding:13px 2px;font-size:14.5px;background:color-mix(in srgb,var(--text) 7%,transparent);color:inherit;min-height:48px}
 .tts-preset-grid button.on{background:#e93b36;color:#fff}
