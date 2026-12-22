@@ -78,7 +78,10 @@ type Tab = "mode" | "general" | "filter";
 const activeTab = ref<Tab>("mode");
 const showSection = (t: Tab) => !props.tabbed || activeTab.value === t;
 
-const GAP_OPTIONS = [0, 4, 8, 12, 16];
+const isPaged = computed(() => eff.value.readerMode === "page");
+const showPaged = computed(() => props.grouped || isPaged.value);
+const showScroll = computed(() => props.grouped || !isPaged.value);
+const GAP_OPTIONS = [0, 4, 8, 12, 16, 24];
 const PRELOAD_OPTIONS = [0, 1, 3, 5, 10];
 const WIDTH_OPTIONS = [70, 85, 100];
 const SPEED_OPTIONS = [30, 60, 120, 200];
@@ -180,7 +183,8 @@ function resetFilters() {
           @click="setReadMode('webtoon-gap')">条漫（页间有空隙）</button>
       </div>
 
-      <div class="rs-label">点按区域</div>
+      <template v-if="showPaged">
+      <div class="rs-label">点按区域{{ grouped ? "（单页式）" : "" }}</div>
       <div class="rs-chips" role="group" aria-label="点按区域">
         <button class="rs-chip" :class="{ active: eff.tapZoneLayout === 'default' }"
           @click="setTapZoneLayout('default')">默认</button>
@@ -196,6 +200,7 @@ function resetFilters() {
           @click="setTapZoneLayout('off')">关闭</button>
       </div>
 
+      <template v-if="eff.tapZoneLayout !== 'off'">
       <div class="rs-label">反转点按区域</div>
       <div class="rs-chips" role="group" aria-label="反转点按区域">
         <button class="rs-chip" :class="{ active: eff.invertTapAxis === 'none' }"
@@ -208,6 +213,7 @@ function resetFilters() {
           @click="setInvertTapAxis('both')">全部</button>
       </div>
 
+      </template>
       <div class="rs-label">缩放模式</div>
       <div class="rs-chips" role="group" aria-label="缩放模式">
         <button class="rs-chip" :class="{ active: eff.zoomMode === 'screen' }"
@@ -230,6 +236,7 @@ function resetFilters() {
           @click="setPageLayout('auto')">自动（基于方向）</button>
       </div>
 
+      </template>
       <div class="rs-checks">
         <button class="rs-check" role="checkbox" :aria-checked="eff.trimBorders"
           @click="update({ trimBorders: !eff.trimBorders })">
@@ -237,6 +244,7 @@ function resetFilters() {
             <Icon v-if="eff.trimBorders" name="check" :size="14" />
           </span>裁剪边缘
         </button>
+        <template v-if="showPaged">
         <button class="rs-check" role="checkbox" :aria-checked="eff.splitWidePages"
           @click="update({ splitWidePages: !eff.splitWidePages })">
           <span class="rs-box" :class="{ on: eff.splitWidePages }">
@@ -255,7 +263,7 @@ function resetFilters() {
             <Icon v-if="eff.pageTurnAnimation" name="check" :size="14" />
           </span>翻页动画
         </button>
-        <button class="rs-check" role="checkbox" :aria-checked="eff.reverseDoublePage"
+        <button v-if="eff.pageLayout !== 'single'" class="rs-check" role="checkbox" :aria-checked="eff.reverseDoublePage"
           @click="update({ reverseDoublePage: !eff.reverseDoublePage })">
           <span class="rs-box" :class="{ on: eff.reverseDoublePage }">
             <Icon v-if="eff.reverseDoublePage" name="check" :size="14" />
@@ -273,6 +281,7 @@ function resetFilters() {
             <Icon v-if="eff.doubleTapZoom" name="check" :size="14" />
           </span>双击放大<span v-if="eff.disableZoom" class="rs-label-note">已被禁用缩放关闭</span>
         </button>
+        </template>
       </div>
     </template>
 
@@ -280,13 +289,14 @@ function resetFilters() {
     <template v-if="showSection('general')">
       <div v-if="grouped" class="set-pref-group-title">常规</div>
 
+      <template v-if="showScroll">
       <div class="set-row set-row-stack">
         <span class="set-icon"><Icon name="layers" :size="18" /></span>
         <span class="set-main">
-          <span class="set-title">页间间距</span>
+          <span class="set-title">页间间距{{ grouped ? "（条漫）" : "" }}</span>
           
         </span>
-        <div class="segmented">
+        <div class="segmented segmented-wrap">
           <button v-for="g in GAP_OPTIONS" :key="g"
             :class="{ active: eff.pageGap === g }"
             @click="update({ pageGap: g })">{{ g === 0 ? "无" : `${g}px` }}</button>
@@ -296,7 +306,7 @@ function resetFilters() {
       <div class="set-row set-row-stack">
         <span class="set-icon"><Icon name="layers" :size="18" /></span>
         <span class="set-main">
-          <span class="set-title">图片宽度</span>
+          <span class="set-title">图片宽度{{ grouped ? "（条漫）" : "" }}</span>
           
         </span>
         <div class="segmented">
@@ -306,6 +316,7 @@ function resetFilters() {
         </div>
       </div>
 
+      </template>
       <div class="set-row set-row-stack">
         <span class="set-icon"><Icon name="refresh" :size="18" /></span>
         <span class="set-main">
@@ -315,7 +326,7 @@ function resetFilters() {
         <div class="segmented">
           <button v-for="n in PRELOAD_OPTIONS" :key="n"
             :class="{ active: eff.preloadPages === n }"
-            @click="update({ preloadPages: n })">{{ n === 0 ? "关" : `${n}页` }}</button>
+            @click="update({ preloadPages: n })">{{ n === 0 ? "最少" : `${n}页` }}</button>
         </div>
       </div>
 
@@ -390,6 +401,7 @@ function resetFilters() {
       </div>
 
       <div v-if="grouped" class="set-pref-group-title">自动滚动与章节</div>
+      <template v-if="showScroll">
       <div class="set-row">
         <span class="set-icon"><Icon name="play" :size="18" /></span>
         <span class="set-main"><span class="set-title">自动滚动</span></span>
@@ -398,27 +410,30 @@ function resetFilters() {
       <div class="set-row set-row-stack">
         <span class="set-icon"><Icon name="clock" :size="18" /></span>
         <span class="set-main"><span class="set-title">自动滚动速度</span></span>
+        <span class="set-value">px/秒</span>
         <div class="segmented">
           <button v-for="v in SPEED_OPTIONS" :key="v" :class="{ active: eff.autoScrollSpeed === v }" @click="update({ autoScrollSpeed: v })">{{ v }}</button>
         </div>
       </div>
+      </template>
       <div class="set-row">
         <span class="set-icon"><Icon name="next" :size="18" /></span>
         <span class="set-main"><span class="set-title">读完自动下一话</span></span>
         <button class="switch" :class="{ on: eff.autoNextChapter }" role="switch" :aria-checked="eff.autoNextChapter" aria-label="读完自动下一话" @click="update({ autoNextChapter: !eff.autoNextChapter })"><span class="switch-thumb"></span></button>
       </div>
-      <div class="set-row">
+      <div v-if="showScroll" class="set-row" :style="eff.autoNextChapter ? undefined : { opacity: 0.45 }">
         <span class="set-icon"><Icon name="layers" :size="18" /></span>
         <span class="set-main">
           <span class="set-title">跨话瀑布流</span>
+          <span v-if="!eff.autoNextChapter" class="rs-label-note">需开自动下一话</span>
           
         </span>
-        <button class="switch" :class="{ on: eff.crossChapterScroll }" role="switch" :aria-checked="eff.crossChapterScroll" aria-label="跨话瀑布流" @click="update({ crossChapterScroll: !eff.crossChapterScroll })"><span class="switch-thumb"></span></button>
+        <button class="switch" :class="{ on: eff.crossChapterScroll }" role="switch" :aria-checked="eff.crossChapterScroll" aria-label="跨话瀑布流" :disabled="!eff.autoNextChapter" @click="update({ crossChapterScroll: !eff.crossChapterScroll })"><span class="switch-thumb"></span></button>
       </div>
-      <div class="set-row">
+      <div class="set-row" :style="eff.autoNextChapter ? undefined : { opacity: 0.45 }">
         <span class="set-icon"><Icon name="check" :size="18" /></span>
-        <span class="set-main"><span class="set-title">跳过已读章节</span></span>
-        <button class="switch" :class="{ on: eff.skipReadChapters }" role="switch" :aria-checked="eff.skipReadChapters" aria-label="跳过已读章节" @click="update({ skipReadChapters: !eff.skipReadChapters })"><span class="switch-thumb"></span></button>
+        <span class="set-main"><span class="set-title">跳过已读章节</span><span v-if="!eff.autoNextChapter" class="rs-label-note">需开自动下一话</span></span>
+        <button class="switch" :class="{ on: eff.skipReadChapters }" role="switch" :aria-checked="eff.skipReadChapters" aria-label="跳过已读章节" :disabled="!eff.autoNextChapter" @click="update({ skipReadChapters: !eff.skipReadChapters })"><span class="switch-thumb"></span></button>
       </div>
     </template>
 
