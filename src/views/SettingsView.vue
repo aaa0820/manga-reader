@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
-import { getSource, listSources } from "../sources";
+import { listSources } from "../sources";
 import { immersiveSupported } from "../immersive";
 import { loadStoredSources } from "../sources/venera";
 import {
@@ -117,13 +117,14 @@ const emit = defineEmits<{
   goSources: [];
 }>();
 
-type Sub = "appearanceHome" | "reader" | "shelfHistory" | "privacy" | "aiTranslate" | "backupStorage" | "about";
+type Sub = "appearanceHome" | "reader" | "shelfHistory" | "downloads" | "privacy" | "aiTranslate" | "backupStorage" | "about";
 const sub = ref<Sub | null>(null);
 
 const TITLES = computed<Record<Sub, { title: string }>>(() => ({
   appearanceHome: { title: t("settings.appearance") },
   reader: { title: "漫画阅读设置" },
   shelfHistory: { title: t("settings.shelfHistory") },
+  downloads: { title: "下载管理" },
   privacy: { title: t("settings.privacy") },
   aiTranslate: { title: "AI 翻译" },
   backupStorage: { title: t("settings.backup") },
@@ -196,14 +197,6 @@ const storedSourceCount = computed(() => {
   void listSources(); // 依赖 sourcesVersion，源增删后刷新
   return loadStoredSources().length;
 });
-const sourceSummary = computed(() => {
-  void listSources(); // 依赖 sourcesVersion，源增删/启停后刷新
-  const custom = loadStoredSources();
-  const enabled = custom.filter((s) => s.enabled).length;
-  return custom.length
-    ? `${custom.length} 个 · ${enabled} 启用`
-    : "未添加源";
-});
 const readerSummary = computed(
   () =>
     `${settings.readerMode === "scroll" ? "上下滚动" : "左右翻页"} · ${
@@ -245,7 +238,7 @@ async function toggleAutoCheck() {
   const next = !settings.autoCheckShelfUpdates;
   updateSettings({ autoCheckShelfUpdates: next });
   if (next) {
-    showToast("已开启：打开 App 时自动检查书架新话（6 小时内不重复查）");
+    showToast(`已开启：打开 App 时自动检查书架新话（${settings.updateCheckIntervalH} 小时内不重复查）`);
     if (settings.notifyNewChapters) await refreshNotifyPerm();
   }
 }
@@ -266,13 +259,6 @@ async function toggleNotifyNew() {
     showToast("通知权限未授予，发现新话时会在 App 内提示；可在系统设置里允许通知后重试");
   }
 }
-const notifyPermLabel = computed(() =>
-  notifyPerm.value === "granted"
-    ? "系统通知已授权"
-    : notifyPerm.value === "unsupported"
-      ? "当前环境不支持系统通知，退 App 内提示"
-      : "未授权时退 App 内提示，打开开关会请求权限",
-);
 
 /* ---------- 备份与恢复 ---------- */
 const exporting = ref(false);
@@ -735,16 +721,6 @@ const queueWaiting = computed(
 const queueFailed = computed(
   () => downloadQueue.filter((t) => t.status === "failed"),
 );
-const queueSummary = computed(() => {
-  if (!downloadQueue.length) return "队列是空的";
-  const parts = [
-    queueDownloading.value.length ? `下载中 ${queueDownloading.value.length}` : "",
-    queueWaiting.value.length ? `排队 ${queueWaiting.value.length}` : "",
-    queueFailed.value.length ? `失败 ${queueFailed.value.length}` : "",
-    downloadQueueState.paused ? "已暂停" : "",
-  ].filter(Boolean);
-  return parts.join(" · ");
-});
 function taskStatusLabel(t: DownloadTask): string {
   if (t.status === "queued") return downloadQueueState.paused ? "排队中（队列已暂停）" : "排队中";
   if (t.status === "failed") return `失败：${t.error ?? "未知错误"}`;
@@ -860,9 +836,6 @@ function askDeleteCategory(id: string, name: string) {
     },
   };
 }
-function categoryCount(id: string): number {
-  return store.shelf.filter((i) => i.categoryIds?.includes(id)).length;
-}
 
 /* ---------- 屏蔽与隐私 ---------- */
 const newBlockedKeyword = ref("");
@@ -923,6 +896,11 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         icon: "book", color: "#f2994a", title: t("settings.shelfHistory"),
         value: `${shelfCount.value} 部`,
         action: () => openSub("shelfHistory"),
+      },
+      {
+        icon: "download", color: "#2f80ed", title: "下载管理",
+        value: downloadQueue.length ? `队列 ${downloadQueue.length} 话` : downloadList.value.length ? `已下载 ${downloadList.value.length} 话` : "无下载",
+        action: () => openSub("downloads"),
       },
       {
         icon: "eyeOff", color: "#5b6b7f", title: t("settings.privacy"),
@@ -1136,12 +1114,11 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
         </details>
 
-        <div class="set-group-title">首页</div>
-        <section class="set-menu-card">
+        <section class="set-card">
           <div class="set-row">
             <span class="set-icon"><Icon name="image" :size="18" /></span>
             <span class="set-main">
-              <span class="set-title">顶部大图轮播</span>
+              <span class="set-title">首页顶部大图轮播</span>
             </span>
             <button
               class="switch" :class="{ on: settings.homeCarousel }" role="switch"
@@ -1170,10 +1147,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-main">
               <span class="set-title">网格列数</span>
             </span>
-            <div class="segmented">
+            <div class="segmented segmented-wrap">
               <button :class="{ active: settings.shelfColumns === 0 }"
                 @click="updateSettings({ shelfColumns: 0 })">自动</button>
-              <button v-for="n in [2, 3, 4]" :key="n"
+              <button v-for="n in [2, 3, 4, 5]" :key="n"
                 :class="{ active: settings.shelfColumns === n }"
                 @click="updateSettings({ shelfColumns: n })">{{ n }} 列</button>
             </div>
@@ -1206,6 +1183,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </span>
             <button v-if="renamingId === c.id" class="btn-tonal" @click="commitRename">保存</button>
             <template v-else>
+              <button class="btn-tonal" :aria-pressed="!!c.hidden" @click="toggleCategoryHidden(c.id, c.name, !!c.hidden)">{{ c.hidden ? "已隐藏" : "隐藏" }}</button>
               <button class="btn-tonal" @click="startRename(c.id, c.name)">重命名</button>
               <button class="btn-tonal set-danger-btn" @click="askDeleteCategory(c.id, c.name)">删除</button>
             </template>
@@ -1237,17 +1215,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </button>
           </div>
           <div class="set-row">
-            <span class="set-icon"><Icon name="download" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">自动下载新话</span>
-            </span>
-            <button class="switch" :class="{ on: settings.autoDownloadNewChapters }" role="switch"
-              :aria-checked="settings.autoDownloadNewChapters" aria-label="自动下载新话"
-              @click="updateSettings({ autoDownloadNewChapters: !settings.autoDownloadNewChapters })">
-              <span class="switch-thumb"></span>
-            </button>
-          </div>
-          <div class="set-row">
             <span class="set-icon"><Icon name="refresh" :size="18" /></span>
             <span class="set-main">
               <span class="set-title">打开自动检查更新</span>
@@ -1258,11 +1225,11 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               <span class="switch-thumb"></span>
             </button>
           </div>
-          <div class="set-row set-row-stack">
+          <div v-if="settings.autoCheckShelfUpdates" class="set-row set-row-stack">
             <span class="set-icon"><Icon name="clock" :size="18" /></span>
             <span class="set-main"><span class="set-title">检查间隔</span></span>
             <div class="segmented segmented-wrap">
-              <button v-for="h in [1, 6, 12, 24]" :key="h"
+              <button v-for="h in [1, 6, 12, 24, 48]" :key="h"
                 :class="{ active: settings.updateCheckIntervalH === h }"
                 @click="updateSettings({ updateCheckIntervalH: h })">{{ h }} 小时</button>
             </div>
@@ -1272,6 +1239,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <span class="set-main">
               <span class="set-title">新话系统通知</span>
             </span>
+            <span v-if="settings.notifyNewChapters && notifyPerm !== 'granted'" class="set-value">未授权</span>
             <button class="switch" :class="{ on: settings.notifyNewChapters }" role="switch"
               :aria-checked="settings.notifyNewChapters" aria-label="新话系统通知"
               @click="toggleNotifyNew">
@@ -1304,8 +1272,22 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
         </section>
-        <div class="set-group-title">下载管理</div>
+      </template>
+
+      <!-- 下载管理（照 Mihon Downloads 独立页） -->
+      <template v-else-if="sub === 'downloads'">
         <section class="set-card">
+          <div class="set-row">
+            <span class="set-icon"><Icon name="download" :size="18" /></span>
+            <span class="set-main">
+              <span class="set-title">自动下载新话</span>
+            </span>
+            <button class="switch" :class="{ on: settings.autoDownloadNewChapters }" role="switch"
+              :aria-checked="settings.autoDownloadNewChapters" aria-label="自动下载新话"
+              @click="updateSettings({ autoDownloadNewChapters: !settings.autoDownloadNewChapters })">
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
           <div class="set-row">
             <span class="set-icon"><Icon name="download" :size="18" /></span>
             <span class="set-main">
@@ -1535,23 +1517,6 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
         </section>
 
-        <div class="set-group-title">隐藏分类</div>
-        <section class="set-card">
-          <div v-for="c in store.categories" :key="c.id" class="set-row">
-            <span class="set-icon"><Icon :name="c.hidden ? 'eyeOff' : 'layers'" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">{{ c.name }}</span>
-            </span>
-            <button
-              class="switch" :class="{ on: !!c.hidden }" role="switch"
-              :aria-checked="!!c.hidden" :aria-label="`隐藏分类 ${c.name}`"
-              @click="toggleCategoryHidden(c.id, c.name, !!c.hidden)"
-            >
-              <span class="switch-thumb"></span>
-            </button>
-          </div>
-          <p v-if="!store.categories.length" class="set-note">还没有分类，在「书架与历史」新建后可在这里隐藏。</p>
-        </section>
       </template>
 
       <!-- AI 翻译 -->
