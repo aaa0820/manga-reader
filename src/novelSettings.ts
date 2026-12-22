@@ -22,7 +22,7 @@ export interface NovelReaderSettings {
   fontWeight: number;
   /** 亮度遮罩 0-80（越大越暗） */
   brightnessShade: number;
-  animation: "cover" | "slide" | "simulation" | "scroll" | "none";
+  animation: "cover" | "micro" | "slide" | "simulation" | "scroll" | "none";
   autoSpeed: number;
   /** 阅读设置页（与界面排版分开） */
   keepAwake: boolean;
@@ -40,7 +40,7 @@ export interface NovelReaderSettings {
   hideStatusBar: boolean;
   /** 沉浸式：菜单隐藏时藏导航栏（默认开） */
   hideNavBar: boolean;
-  /** 朗读：语音引擎包名（空=系统默认） */
+  /** 朗读引擎：空=系统默认引擎，包名=指定系统引擎，http:<id>=在线引擎（Legado HttpTTS） */
   ttsEngine: string;
   /** 朗读：发音人名称（空=引擎默认/中文优先） */
   ttsVoice: string;
@@ -62,6 +62,10 @@ export interface NovelReaderSettings {
   ttsByPage: boolean;
   /** 朗读悬浮窗（需悬浮窗权限） */
   ttsFloating: boolean;
+  /** 流式播放音频（仅在线引擎有效，边下边播；关=整段下完再播） */
+  ttsStream: boolean;
+  /** 跟随系统语速（Legado ttsFollowSys 默认开：不覆盖系统 TTS 语速/音调） */
+  ttsFollowSys: boolean;
   /** 正文字体：系统 / 宋体 / 导入字体 */
   fontFamily: "system" | "serif" | "custom";
   /** 导入字体名（文件存 IndexedDB，见 novelFont.ts） */
@@ -84,6 +88,22 @@ export interface NovelReaderSettings {
   bgDim: number;
   /** 背景图上文字颜色：自动按亮度 / 深色 / 浅色 */
   bgText: "auto" | "dark" | "light";
+  /** 长按选字菜单隐藏项（逗号分隔 key，照 Legado 菜单配置；空=全显示） */
+  selMenuHidden: string;
+  /** 自动亮度（照 Legado brightnessAuto 默认开）：开=跟随系统、不加遮罩，亮度滑杆禁用 */
+  brightnessAuto: boolean;
+  /** 共用布局（照 Legado shareLayout）：开=所有背景同一布局，关=每个背景单独记布局 */
+  shareLayout: boolean;
+  /** 首行缩进字数 0-4（Legado paragraphIndentCount，默认 2） */
+  indentChars: number;
+  /** 朗读定时（照 MD3 ReadAloudTimerSheet）：按分钟 / 按章节，0=关闭 */
+  ttsTimerMode: "minute" | "chapter";
+  ttsTimerMinutes: number;
+  ttsTimerChapters: number;
+  ttsTimerFinishChapter: boolean;
+  /** 多角色朗读（照 MD3 useMultiSpeaker/multiRoleCast 简化版）：对话句用对话发音人 */
+  ttsMultiRole: boolean;
+  ttsDialogueVoice: string;
 }
 
 export const NOVEL_SETTINGS_KEY = "manga-reader:novel-reader";
@@ -102,7 +122,7 @@ export const NOVEL_BGS = [
 export const NOVEL_NIGHT_BG = "#16181d";
 
 export const NOVEL_DEFAULTS: NovelReaderSettings = {
-  fontSize: 19,
+  fontSize: 20,
   lineHeight: 1.6,
   paraGap: 0.5,
   indent: true,
@@ -137,6 +157,8 @@ export const NOVEL_DEFAULTS: NovelReaderSettings = {
   ttsMediaButtons: true,
   ttsByPage: false,
   ttsFloating: false,
+  ttsStream: false,
+  ttsFollowSys: true,
   fontFamily: "system",
   customFontName: "",
   margin: 18,
@@ -148,6 +170,16 @@ export const NOVEL_DEFAULTS: NovelReaderSettings = {
   bgLuminance: 0.5,
   bgDim: 35,
   bgText: "auto",
+  selMenuHidden: "",
+  brightnessAuto: true,
+  shareLayout: false,
+  indentChars: 2,
+  ttsTimerMode: "minute",
+  ttsTimerMinutes: 0,
+  ttsTimerChapters: 0,
+  ttsTimerFinishChapter: false,
+  ttsMultiRole: false,
+  ttsDialogueVoice: "",
 };
 
 function clamp(n: unknown, min: number, max: number, fallback: number): number {
@@ -159,16 +191,16 @@ function clamp(n: unknown, min: number, max: number, fallback: number): number {
 export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
   const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return {
-    fontSize: clamp(src.fontSize, 15, 28, NOVEL_DEFAULTS.fontSize),
+    fontSize: clamp(src.fontSize, 12, 32, NOVEL_DEFAULTS.fontSize),
     lineHeight: clamp(src.lineHeight, 1.3, 2.3, NOVEL_DEFAULTS.lineHeight),
     paraGap: clamp(src.paraGap, 0, 2, NOVEL_DEFAULTS.paraGap),
     indent: typeof src.indent === "boolean" ? src.indent : NOVEL_DEFAULTS.indent,
     bg: NOVEL_BGS.some((b) => b.bg === src.bg) ? (src.bg as string) : NOVEL_DEFAULTS.bg,
     mode: src.animation ? (src.animation === "scroll" ? "scroll" : "page") : (src.mode === "scroll" ? "scroll" : "page"),
-    letterSpacing: clamp(src.letterSpacing, 0, 4, 0),
-    fontWeight: clamp(src.fontWeight, 300, 700, 400),
+    letterSpacing: clamp(src.letterSpacing, -1, 2, 0),
+    fontWeight: clamp(src.fontWeight, 100, 900, 400),
     brightnessShade: clamp(src.brightnessShade, 0, 80, 0),
-    animation: ["cover","slide","simulation","scroll","none"].includes(src.animation as string)
+    animation: ["cover","micro","slide","simulation","scroll","none"].includes(src.animation as string)
       ? src.animation as NovelReaderSettings["animation"]
       : (src.mode === "scroll" ? "scroll" : "cover"),
     autoSpeed: clamp(src.autoSpeed, 10, 120, 40),
@@ -196,6 +228,8 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
     ttsMediaButtons: src.ttsMediaButtons !== false,
     ttsByPage: src.ttsByPage === true,
     ttsFloating: src.ttsFloating === true,
+    ttsStream: src.ttsStream === true,
+    ttsFollowSys: src.ttsFollowSys !== false,
     fontFamily: ["system", "serif", "custom"].includes(src.fontFamily as string)
       ? src.fontFamily as NovelReaderSettings["fontFamily"] : "system",
     customFontName: typeof src.customFontName === "string" ? src.customFontName.slice(0, 80) : "",
@@ -209,6 +243,18 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
     bgDim: clamp(src.bgDim, 0, 80, 35),
     bgText: ["auto", "dark", "light"].includes(src.bgText as string)
       ? src.bgText as NovelReaderSettings["bgText"] : "auto",
+    selMenuHidden: typeof src.selMenuHidden === "string" ? src.selMenuHidden.slice(0, 120) : "",
+    // 老用户已手动调过亮度遮罩的，迁移为手动（不突然变自动）
+    brightnessAuto: typeof src.brightnessAuto === "boolean" ? src.brightnessAuto
+      : !(typeof src.brightnessShade === "number" && src.brightnessShade > 0),
+    shareLayout: src.shareLayout === true,
+    indentChars: clamp(src.indentChars, 0, 4, typeof src.indent === "boolean" && !src.indent ? 0 : 2),
+    ttsTimerMode: src.ttsTimerMode === "chapter" ? "chapter" : "minute",
+    ttsTimerMinutes: clamp(src.ttsTimerMinutes, 0, 300, 0),
+    ttsTimerChapters: clamp(src.ttsTimerChapters, 0, 50, 0),
+    ttsTimerFinishChapter: src.ttsTimerFinishChapter === true,
+    ttsMultiRole: src.ttsMultiRole === true,
+    ttsDialogueVoice: typeof src.ttsDialogueVoice === "string" ? src.ttsDialogueVoice.slice(0, 120) : "",
   };
 }
 
@@ -242,7 +288,29 @@ watch(
 );
 
 export function updateNovelSettings(patch: Partial<NovelReaderSettings>) {
-  Object.assign(novelSettings, sanitizeNovelSettings({ ...novelSettings, ...patch }));
+  const next = { ...novelSettings, ...patch };
+  if (patch.indentChars !== undefined) next.indent = patch.indentChars > 0;
+  else if (patch.indent !== undefined) next.indentChars = patch.indent ? 2 : 0;
+  Object.assign(novelSettings, sanitizeNovelSettings(next));
+}
+
+/** 共用布局关时：每个背景单独记排版布局（照 Legado shareLayout 语义） */
+const LAYOUT_FIELDS = ["fontSize", "letterSpacing", "lineHeight", "paraGap", "fontWeight", "margin", "indentChars"] as const;
+const LAYOUT_KEY = "manga-reader:novel-layout-by-bg";
+export function switchNovelBg(bg: string) {
+  const old = novelSettings.bg;
+  if (old === bg) { updateNovelSettings({ bg, bgMode: "preset" }); return; }
+  if (!novelSettings.shareLayout) {
+    try {
+      const map = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "{}") as Record<string, Record<string, number>>;
+      map[old] = Object.fromEntries(LAYOUT_FIELDS.map((k) => [k, novelSettings[k]]));
+      localStorage.setItem(LAYOUT_KEY, JSON.stringify(map));
+      const saved = map[bg];
+      updateNovelSettings({ bg, bgMode: "preset", ...(saved ?? {}) });
+      return;
+    } catch { /* 存不下就只切背景 */ }
+  }
+  updateNovelSettings({ bg, bgMode: "preset" });
 }
 
 export function resetNovelSettings() {

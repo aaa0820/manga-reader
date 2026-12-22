@@ -21,6 +21,8 @@ export interface MangaSummary {
   tags?: string[];
   /** 源明确标记为成人内容 */
   adult?: boolean;
+  /** 内容类型（本地书漫画/小说混排时逐本标记），缺省按源 type */
+  kind?: SourceType;
 }
 
 /** 漫画详情 */
@@ -40,6 +42,8 @@ export interface Chapter {
   language?: string;
   /** 页数（源能提供时） */
   pageCount?: number;
+  /** 本章字数（小说源/本地文字书能提供时，目录展示用） */
+  wordCount?: number;
   /** 汉化组/发布者（按源站规范需要署名时使用） */
   group?: string;
   /** 发布日期（ISO 字符串或源给的日期文案；源不提供时省略） */

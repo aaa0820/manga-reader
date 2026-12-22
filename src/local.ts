@@ -1,18 +1,39 @@
-import { reactive } from "vue";
+import { reactive, ref } from "vue";
 import { isTauri, tauriInvoke, LOCAL_URL_PREFIX } from "./platform";
 import { deleteProgress, isOnShelf, store, toggleShelf } from "./store";
-import type { Chapter, MangaDetail, MangaSource, MangaSummary, PageImage } from "./types";
+import type {
+  Chapter, ChapterText, MangaDetail, MangaSource, MangaSummary, PageImage, SourceType,
+} from "./types";
+import {
+  deleteNovelBookData,
+  listNovelMetas,
+  loadNovelChapter,
+  loadNovelMeta,
+  makeTextCoverDataUrl,
+  parseEpubNovel,
+  parseTxtNovel,
+  saveNovelBook,
+  type NovelBookMeta,
+  type ParsedNovel,
+} from "./localNovel";
 
 /**
- * 本地漫画：导入 CBZ/ZIP/EPUB/7Z/CB7、图片多选/文件夹、PDF 进本地库。
+ * 本地书：漫画（CBZ/ZIP/图片型 EPUB/7Z/CB7、图片多选/文件夹、PDF）+
+ * 文字书（TXT、文字型 EPUB，照 Legado，见 localNovel.ts）。
  *
  * 实现方式是做一个 id="local" 的伪源复用详情/阅读器/历史链路：
  * 书架条目 sourceId="local"、mangaId=bookId，与在线书混排；
  * getSource("local") 返回 localSource（不进 listSources，首页/搜索不出现）。
- * 文件本体在 Rust 侧 app_data/local-books/<bookId>/，manifest.json 存
- * 章节/页表；前端 localStorage 只存书目摘要。
+ * 漫画文件本体在 Rust 侧 app_data/local-books/<bookId>/，manifest.json 存
+ * 章节/页表；文字书章节正文存 IndexedDB（Web 也能用，不依赖 Rust）；
+ * 前端 localStorage 只存书目摘要。
  * PDF 在前端用 pdf.js 逐页渲染成 JPEG 再走同一条导入通道，
  * 不依赖原生 PDF 库，安卓/桌面一致。
+ *
+ * 漫画/小说同伪源混排：逐本 kind 区分（LocalBookSummary.kind / 书架
+ * ShelfItem.kind）。App/Detail 按源 type 分流阅读器，所以 localSource.type
+ * 做成跟随「当前打开的本地书」的响应式 getter（detail/chapters/chapterText
+ * 调用时更新）；proper 做法是分流处改查 isLocalNovel(mangaId)，见该函数。
  */
 
 export const LOCAL_SOURCE_ID = "local";
@@ -27,11 +48,16 @@ export interface LocalBookSummary {
   /** 卷号（ComicInfo Volume / EPUB series_index），系列内排序用 */
   volume?: string;
   coverUrl: string;
+  /** cbz/zip/epub/7z/cb7/images/pdf（漫画）或 txt/epub-text（文字书） */
   format: string;
   chapterCount: number;
   pageCount: number;
   bytes: number;
   addedAt: number;
+  /** novel = 本地文字书（正文在 IndexedDB），缺省漫画 */
+  kind?: SourceType;
+  /** 文字书总字数 */
+  wordCount?: number;
 }
 
 interface LocalManifest {
@@ -252,15 +278,18 @@ export function parseVolumeTitle(title: string): ParsedVolume {
   return { base: raw, volume: null };
 }
 
-/** 一本书的归组键与卷号：优先元数据系列名，其次书名解析。 */
-function bookSeriesKey(book: LocalBookSummary): { key: string; name: string; volume: number | null } {
+/** 一本书的归组键与卷号：优先元数据系列名，其次书名解析。漫画/小说分开归组不混卷。 */
+function bookSeriesKey(book: LocalBookSummary): {
+  key: string; name: string; volume: number | null; kind: SourceType;
+} {
   const parsed = parseVolumeTitle(book.title);
   const name = book.seriesName?.trim() || parsed.base;
   const volume =
     book.volume !== undefined && book.volume !== ""
       ? parseCnNumber(String(book.volume).trim())
       : parsed.volume;
-  return { key: name.toLowerCase().replace(/\s+/g, ""), name, volume };
+  const kind = book.kind ?? "comic";
+  return { key: `${kind}:${name.toLowerCase().replace(/\s+/g, "")}`, name, volume, kind };
 }
 
 export function volumeLabelOf(book: LocalBookSummary): string | undefined {
@@ -296,19 +325,23 @@ export function autoGroupLocalBooks(clearOptOut = false): number {
     saveSeries();
     return 0;
   }
-  const groups = new Map<string, { name: string; books: LocalBookSummary[] }>();
+  const groups = new Map<string, { name: string; kind: SourceType; books: LocalBookSummary[] }>();
   for (const book of ungrouped) {
-    const { key, name } = bookSeriesKey(book);
-    if (!key) continue;
-    const group = groups.get(key) ?? { name, books: [] };
+    const { key, name, kind } = bookSeriesKey(book);
+    if (!name) continue;
+    const group = groups.get(key) ?? { name, kind, books: [] };
     group.books.push(book);
     groups.set(key, group);
   }
   let changed = 0;
-  for (const [key, group] of groups) {
-    const existing = localSeries.find(
-      (s) => s.name.toLowerCase().replace(/\s+/g, "") === key,
-    );
+  for (const group of groups.values()) {
+    const normalized = group.name.toLowerCase().replace(/\s+/g, "");
+    const existing = localSeries.find((s) => {
+      if (s.name.toLowerCase().replace(/\s+/g, "") !== normalized) return false;
+      // 同名系列漫画/小说各一份：按已有卷的 kind 认领（空系列两边都可）
+      const first = seriesBooks(s)[0];
+      return !first || (first.kind ?? "comic") === group.kind;
+    });
     if (existing) {
       const before = existing.bookIds.length;
       existing.bookIds = [
@@ -488,12 +521,40 @@ function summaryOf(m: LocalManifest): LocalBookSummary {
   };
 }
 
-/* ---------- 伪源：详情/章节/页走 manifest ---------- */
+/* ---------- 伪源：漫画走 manifest，文字书走 IndexedDB ---------- */
+
+/** 当前打开的本地书类型：localSource.type 跟随它（见文件头说明）。 */
+const currentLocalKind = ref<SourceType>("comic");
+
+export function isLocalNovel(mangaId: string): boolean {
+  return localBook(mangaId)?.kind === "novel" || mangaId.startsWith("novel-");
+}
+
+const novelMetaCache = new Map<string, Promise<NovelBookMeta>>();
+function loadNovelMetaCached(bookId: string): Promise<NovelBookMeta> {
+  let task = novelMetaCache.get(bookId);
+  if (!task) {
+    task = loadNovelMeta(bookId).then((meta) => {
+      if (!meta) throw new Error("本地文字书不存在（可能已被删除）");
+      return meta;
+    });
+    task.catch(() => novelMetaCache.delete(bookId));
+    novelMetaCache.set(bookId, task);
+  }
+  return task;
+}
+
+function formatWordCount(n: number): string {
+  return n >= 10000 ? `${(n / 10000).toFixed(1).replace(/\.0$/, "")}万字` : `${n}字`;
+}
 
 export const localSource: MangaSource = {
   id: LOCAL_SOURCE_ID,
-  name: "本地漫画",
-  description: "导入到本机的 CBZ/ZIP/EPUB/7Z、图片与 PDF",
+  name: "本地书",
+  description: "导入到本机的漫画（CBZ/ZIP/EPUB/7Z、图片、PDF）与文字书（TXT/EPUB）",
+  get type(): SourceType {
+    return currentLocalKind.value;
+  },
   async search(keyword: string): Promise<MangaSummary[]> {
     const kw = keyword.trim().toLowerCase();
     return localBooks
@@ -505,9 +566,34 @@ export const localSource: MangaSource = {
         coverUrl: b.coverUrl,
         author: b.author,
         status: "本地",
+        kind: b.kind,
       }));
   },
   async detail(mangaId: string): Promise<MangaDetail> {
+    if (isLocalNovel(mangaId)) {
+      currentLocalKind.value = "novel";
+      const meta = await loadNovelMetaCached(mangaId);
+      return {
+        id: meta.id,
+        sourceId: LOCAL_SOURCE_ID,
+        title: meta.title,
+        coverUrl: meta.coverDataUrl,
+        author: meta.author,
+        status: `本地 · ${meta.format === "txt" ? "TXT" : "EPUB"} · 共 ${meta.chapterTitles.length} 章 · ${formatWordCount(meta.wordCount)}`,
+        description:
+          meta.description ??
+          `本地导入的文字书，共 ${meta.chapterTitles.length} 章 · ${formatWordCount(meta.wordCount)}。正文保存在本机，删除入口在本页右上角菜单。`,
+        tags: [
+          ...(meta.seriesName
+            ? [`系列：${meta.seriesName}${meta.volume ? ` 第${meta.volume}卷` : ""}`]
+            : []),
+          ...(meta.encoding ? [`编码：${meta.encoding}`] : []),
+          ...meta.tags,
+        ],
+        kind: "novel",
+      };
+    }
+    currentLocalKind.value = "comic";
     const m = await loadManifest(mangaId);
     return {
       id: m.id,
@@ -526,6 +612,16 @@ export const localSource: MangaSource = {
     };
   },
   async chapters(mangaId: string): Promise<Chapter[]> {
+    if (isLocalNovel(mangaId)) {
+      currentLocalKind.value = "novel";
+      const meta = await loadNovelMetaCached(mangaId);
+      return meta.chapterTitles.map((title, i) => ({
+        id: `c${i}`,
+        title,
+        wordCount: meta.chapterWordCounts[i] || undefined,
+      }));
+    }
+    currentLocalKind.value = "comic";
     const m = await loadManifest(mangaId);
     return m.chapters.map((c) => ({
       id: c.id,
@@ -533,8 +629,24 @@ export const localSource: MangaSource = {
       pageCount: c.pages.length,
     }));
   },
+  async chapterText(chapterId: string, mangaId?: string): Promise<ChapterText> {
+    if (!mangaId) throw new Error("本地章节缺少书籍信息");
+    currentLocalKind.value = "novel";
+    const index = Number(chapterId.replace(/^c/, ""));
+    if (!Number.isInteger(index) || index < 0) throw new Error("本地章节不存在");
+    const chapter = await loadNovelChapter(mangaId, index);
+    if (!chapter) throw new Error("本地章节不存在（文件可能已被删除）");
+    return {
+      title: chapter.title,
+      paragraphs: chapter.paragraphs.length
+        ? chapter.paragraphs
+        : [`（${chapter.title}）`],
+    };
+  },
   async pages(chapterId: string, mangaId?: string): Promise<PageImage[]> {
     if (!mangaId) throw new Error("本地章节缺少书籍信息");
+    if (isLocalNovel(mangaId)) throw new Error("这是本地文字书，请用小说阅读器打开");
+    currentLocalKind.value = "comic";
     const m = await loadManifest(mangaId);
     const chapter = m.chapters.find((c) => c.id === chapterId);
     if (!chapter) throw new Error("本地章节不存在（文件可能已被删除）");
@@ -544,7 +656,9 @@ export const localSource: MangaSource = {
 
 /* ---------- 导入 ---------- */
 
-const ARCHIVE_RE = /\.(cbz|zip|epub|7z|cb7)$/i;
+const ARCHIVE_RE = /\.(cbz|zip|7z|cb7)$/i;
+const EPUB_RE = /\.epub$/i;
+const TXT_RE = /\.txt$/i;
 const PDF_RE = /\.pdf$/i;
 const IMAGE_RE = /\.(jpe?g|png|webp|gif|avif|bmp)$/i;
 const CHUNK = 3 * 1024 * 1024;
@@ -699,8 +813,122 @@ async function importPdf(
   }
 }
 
+/** 文字书落库：IndexedDB 存正文，摘要进 localBooks + 书架（kind=novel）。 */
+async function finishNovelBook(
+  parsed: ParsedNovel,
+  format: "txt" | "epub-text",
+  bytes: number,
+): Promise<LocalBookSummary> {
+  if (!parsed.chapters.length) throw new Error("没解析出任何章节");
+  const coverDataUrl =
+    parsed.coverDataUrl ?? makeTextCoverDataUrl(parsed.title, parsed.author);
+  // 同格式+同书名+同大小视为同一本书重复导入：复用 id 覆盖正文，
+  // 书架/进度/系列归组都不丢（Legado 同路径覆盖同理）
+  const existing = localBooks.find(
+    (b) => b.kind === "novel" && b.format === format && b.title === parsed.title && b.bytes === bytes,
+  );
+  const id =
+    existing?.id ??
+    `novel-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const meta: NovelBookMeta = {
+    id,
+    title: parsed.title,
+    author: parsed.author,
+    description: parsed.description,
+    tags: parsed.tags,
+    seriesName: parsed.seriesName,
+    volume: parsed.volume,
+    coverDataUrl,
+    format,
+    chapterTitles: parsed.chapters.map((c) => c.title),
+    chapterWordCounts: parsed.chapters.map((c) =>
+      c.paragraphs.reduce((n, p) => n + p.length, 0),
+    ),
+    wordCount: parsed.wordCount,
+    bytes,
+    addedAt: existing?.addedAt ?? Date.now(),
+    encoding: parsed.encoding,
+    tocRuleName: parsed.tocRuleName,
+  };
+  await saveNovelBook(meta, parsed.chapters);
+  novelMetaCache.set(id, Promise.resolve(meta));
+  const summary: LocalBookSummary = {
+    id,
+    title: meta.title,
+    author: meta.author,
+    seriesName: meta.seriesName,
+    volume: meta.volume,
+    coverUrl: coverDataUrl ?? "",
+    format,
+    chapterCount: meta.chapterTitles.length,
+    pageCount: 0,
+    bytes,
+    addedAt: meta.addedAt,
+    kind: "novel",
+    wordCount: meta.wordCount,
+  };
+  if (existing) {
+    Object.assign(existing, summary);
+    localBooks.splice(localBooks.indexOf(existing), 1);
+    localBooks.unshift(existing);
+  } else {
+    localBooks.unshift(summary);
+  }
+  saveBooks();
+  autoGroupLocalBooks();
+  if (!isOnShelf(LOCAL_SOURCE_ID, id)) {
+    toggleShelf({
+      sourceId: LOCAL_SOURCE_ID,
+      mangaId: id,
+      title: summary.title,
+      coverUrl: summary.coverUrl || undefined,
+      kind: "novel",
+    });
+  }
+  return summary;
+}
+
+async function importTxt(file: File, report: (sent: number) => void) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  report(Math.round(file.size * 0.4));
+  const parsed = parseTxtNovel(bytes, stem(file.name));
+  report(Math.round(file.size * 0.8));
+  const summary = await finishNovelBook(parsed, "txt", file.size);
+  report(file.size);
+  return summary;
+}
+
 /**
- * 批量导入：每个 CBZ/ZIP/EPUB/7Z/CB7/PDF 各成一本书，多选图片合成一本。
+ * EPUB：先前端解析判型——文字型进 IndexedDB 小说库；
+ * 图片型/固定版式回退 Rust 漫画通道（Web 环境则明确报错）。
+ * 前端解析失败（DRM/损坏）在 App 内也交 Rust 通道给一致的错误。
+ */
+async function importEpub(file: File, report: (sent: number) => void) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  report(Math.round(file.size * 0.3));
+  let parsed: ParsedNovel | null = null;
+  let parseError: Error | null = null;
+  try {
+    parsed = await parseEpubNovel(bytes, stem(file.name));
+  } catch (e) {
+    parseError = e instanceof Error ? e : new Error(String(e));
+  }
+  if (parsed && !parsed.imageLike) {
+    report(Math.round(file.size * 0.8));
+    const summary = await finishNovelBook(parsed, "epub-text", file.size);
+    report(file.size);
+    return summary;
+  }
+  if (!isTauri) {
+    if (parseError) throw parseError;
+    throw new Error("这是图片型 EPUB（漫画），需要在 App 内导入；文字型 EPUB 可直接导入");
+  }
+  return importArchive(file, report);
+}
+
+/**
+ * 批量导入：每个 CBZ/ZIP/EPUB/7Z/CB7/PDF/TXT 各成一本书，多选图片合成一本。
+ * TXT 与文字型 EPUB 走 IndexedDB，Web 环境也能用；漫画类需 App 内 Rust 通道。
  * 返回成功导入的书；个别失败收集错误继续其余，最后统一抛汇总错误
  * （调用方 toast 展示），已成功的书保留。
  */
@@ -708,35 +936,57 @@ export async function importLocalFiles(
   files: File[],
   onProgress?: (p: ImportProgress) => void,
 ): Promise<LocalBookSummary[]> {
-  if (!isTauri) throw new Error("本地漫画导入需要在 App 内使用");
   const archives = files.filter((f) => ARCHIVE_RE.test(f.name));
+  const epubs = files.filter((f) => EPUB_RE.test(f.name));
+  const txts = files.filter((f) => TXT_RE.test(f.name));
   const pdfs = files.filter((f) => PDF_RE.test(f.name));
   const images = files.filter((f) => IMAGE_RE.test(f.name));
   const unsupported = files.filter(
-    (f) => !ARCHIVE_RE.test(f.name) && !PDF_RE.test(f.name) && !IMAGE_RE.test(f.name),
+    (f) =>
+      !ARCHIVE_RE.test(f.name) && !EPUB_RE.test(f.name) && !TXT_RE.test(f.name) &&
+      !PDF_RE.test(f.name) && !IMAGE_RE.test(f.name),
   );
+  const needTauri = (label: string) => async (): Promise<LocalBookSummary> => {
+    throw new Error(`${label}需要在 App 内导入（TXT 与文字型 EPUB 可在网页导入）`);
+  };
   const jobs: { label: string; bytes: number; run: (r: (n: number) => void) => Promise<LocalBookSummary> }[] = [
+    ...txts.map((f) => ({
+      label: f.name,
+      bytes: f.size,
+      run: (r: (n: number) => void) => importTxt(f, r),
+    })),
+    ...epubs.map((f) => ({
+      label: f.name,
+      bytes: f.size,
+      run: (r: (n: number) => void) => importEpub(f, r),
+    })),
     ...archives.map((f) => ({
       label: f.name,
       bytes: f.size,
-      run: (r: (n: number) => void) => importArchive(f, r),
+      run: isTauri
+        ? (r: (n: number) => void) => importArchive(f, r)
+        : needTauri("漫画压缩包"),
     })),
     ...pdfs.map((f) => ({
       label: f.name,
       bytes: f.size,
       // PDF 进度按渲染页数折算成字节数喂给总进度
-      run: (r: (n: number) => void) => importPdf(f, (pct) => r((pct / 100) * f.size)),
+      run: isTauri
+        ? (r: (n: number) => void) => importPdf(f, (pct) => r((pct / 100) * f.size))
+        : needTauri("PDF"),
     })),
   ];
   if (images.length) {
     jobs.push({
       label: `${images.length} 张图片`,
       bytes: images.reduce((n, f) => n + f.size, 0),
-      run: (r) => importImages(images, r),
+      run: isTauri ? (r) => importImages(images, r) : needTauri("图片"),
     });
   }
   if (!jobs.length) {
-    throw new Error("没有可导入的文件（支持 CBZ/ZIP/EPUB/7Z/CB7、PDF、jpg/png/webp 等图片）");
+    throw new Error(
+      "没有可导入的文件（支持 TXT、EPUB、CBZ/ZIP/7Z/CB7、PDF、jpg/png/webp 等图片）",
+    );
   }
   const totalBytes = Math.max(1, jobs.reduce((n, j) => n + j.bytes, 0));
   let doneBytes = 0;
@@ -771,9 +1021,62 @@ export async function importLocalFiles(
   return imported;
 }
 
-/** 删除本地书：文件 + 书目 + 书架条目 + 阅读进度一起清。 */
+/**
+ * 启动恢复：IndexedDB 里有、localBooks 摘要里没有的文字书补回书目+书架
+ * （localStorage 被清/写满时正文还在，不让书凭空消失）。
+ */
+export async function rehydrateLocalNovels(): Promise<void> {
+  let metas: NovelBookMeta[];
+  try {
+    metas = await listNovelMetas();
+  } catch {
+    return; // IndexedDB 不可用时静默，漫画链路不受影响
+  }
+  let changed = false;
+  for (const meta of metas) {
+    if (localBook(meta.id)) continue;
+    localBooks.push({
+      id: meta.id,
+      title: meta.title,
+      author: meta.author,
+      seriesName: meta.seriesName,
+      volume: meta.volume,
+      coverUrl: meta.coverDataUrl ?? "",
+      format: meta.format,
+      chapterCount: meta.chapterTitles.length,
+      pageCount: 0,
+      bytes: meta.bytes,
+      addedAt: meta.addedAt,
+      kind: "novel",
+      wordCount: meta.wordCount,
+    });
+    changed = true;
+    if (!isOnShelf(LOCAL_SOURCE_ID, meta.id)) {
+      toggleShelf({
+        sourceId: LOCAL_SOURCE_ID,
+        mangaId: meta.id,
+        title: meta.title,
+        coverUrl: meta.coverDataUrl,
+        kind: "novel",
+      });
+    }
+  }
+  if (changed) {
+    localBooks.sort((a, b) => b.addedAt - a.addedAt);
+    saveBooks();
+    autoGroupLocalBooks();
+  }
+}
+void rehydrateLocalNovels();
+
+/** 删除本地书：文件/IndexedDB 正文 + 书目 + 书架条目 + 阅读进度一起清。 */
 export async function deleteLocalBook(id: string): Promise<void> {
-  await tauriInvoke("local_delete_book", { bookId: id });
+  if (isLocalNovel(id)) {
+    await deleteNovelBookData(id);
+    novelMetaCache.delete(id);
+  } else {
+    await tauriInvoke("local_delete_book", { bookId: id });
+  }
   const i = localBooks.findIndex((b) => b.id === id);
   if (i >= 0) localBooks.splice(i, 1);
   saveBooks();

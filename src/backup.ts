@@ -50,6 +50,7 @@ import {
 } from "./aiTranslate";
 import { bookmarks, replaceBookmarks, wordCounts, type Bookmark } from "./bookmarks";
 import { exportRules, importRules } from "./replaceRules";
+import { exportHttpTtsRules, replaceHttpTtsRules, type HttpTtsRule } from "./httpTts";
 
 export { UPDATE_SNAPSHOT_KEY };
 
@@ -90,6 +91,8 @@ export interface BackupFile {
   chapterWordCounts?: Record<string, number>;
   /** 替换净化规则（Legado JSON 数组）；旧备份没有 */
   replaceRules?: unknown;
+  /** 在线朗读引擎规则（Legado HttpTTS JSON 数组，用户自导入）；旧备份没有 */
+  httpTtsRules?: HttpTtsRule[];
 }
 
 export function buildBackup(): BackupFile {
@@ -125,6 +128,7 @@ export function buildBackup(): BackupFile {
     bookmarks: JSON.parse(JSON.stringify(bookmarks)) as Bookmark[],
     chapterWordCounts: { ...wordCounts },
     replaceRules: JSON.parse(exportRules()),
+    httpTtsRules: exportHttpTtsRules(),
     ...exportSourceRepoBackup(),
   };
 }
@@ -331,6 +335,7 @@ export function applyBackup(backup: BackupFile) {
   if (backup.replaceRules !== undefined) {
     try { importRules(JSON.stringify(backup.replaceRules)); } catch { /* 规则格式不对不影响主体恢复 */ }
   }
+  if (backup.httpTtsRules !== undefined) replaceHttpTtsRules(backup.httpTtsRules);
   reloadUpdateState();
   bumpSources();
 }

@@ -470,12 +470,12 @@ export const settings = reactive<AppSettings>({
   shelfColumns: 0,
   shelfShowProgress: true,
   autoCheckShelfUpdates: false,
-  notifyNewChapters: true,
+  notifyNewChapters: false, // 照 Mihon 默认关，未授权时默认开是半假
   autoDownloadNewChapters: false,
   downloadConcurrency: 2,
   downloadWifiOnly: false,
   deleteDownloadAfterRead: false,
-  imageCacheLimitMb: 0,
+  imageCacheLimitMb: 2048, // 照 Venera 默认上限防缓存无限涨
   autoBackupDays: 0,
   startPage: "home",
   readerOrientation: "auto",
