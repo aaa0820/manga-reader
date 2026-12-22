@@ -10,6 +10,7 @@ import { ensureNovelBgLoaded, novelBgBitmap, novelBgUrl } from "../novelBg";
 import { setNativeKeepAwake, setNativeOrientation, setNativeVolumeKeys } from "../nativeReader";
 import { ensureCustomFontLoaded } from "../novelFont";
 import NovelReaderSettings from "../components/NovelReaderSettings.vue";
+import CachedImage from "../components/CachedImage.vue";
 import SourceSwitchSheet from "../components/SourceSwitchSheet.vue";
 import { immersiveSupported, releaseReaderImmersive, setReaderImmersive } from "../immersive";
 import { applyReplaceRules, replaceRules, emptyRule, saveRule, sortedRules } from "../replaceRules";
@@ -631,6 +632,12 @@ const ttsPageMode = ref<"immersive" | "original">("immersive");
 const showTtsTimer = ref(false);
 const showTtsRole = ref(false);
 const ttsSentence = ref("");
+const ttsSentenceText = computed(() => ttsSentence.value || splitSentences(plainParas.value[currentPara.value] ?? "")[0] || "点播放开始朗读");
+/* 长句自动降字号，保证完整显示不被进度条截断 */
+const ttsSentenceSize = computed(() => {
+  const n = ttsSentenceText.value.length;
+  return n <= 16 ? 27 : n <= 28 ? 24 : n <= 42 ? 21 : n <= 60 ? 19 : 17;
+});
 const ttsOriginalEl = ref<HTMLElement | null>(null);
 watch([ttsPara, ttsPageMode, showTtsPage], async () => {
   if (!showTtsPage.value || ttsPageMode.value !== "original") return;
@@ -1385,12 +1392,12 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
       <div v-if="showBars" class="novel-bars" :class="{ dark: theme.night }" :style="{ opacity: settings.menuOpacity / 100 }">
         <div class="novel-topwrap">
           <div class="novel-bar top">
-            <button aria-label="返回" @click="emit('back')"><Icon name="back" :size="26" :stroke-width="2" /></button>
+            <button aria-label="返回" @click="emit('back')"><Icon name="back" :size="20" :stroke-width="2" /></button>
             <strong class="novel-top-title">{{ mangaTitle }}</strong>
-            <button aria-label="换源" @click="showSwitch = true"><Icon name="swap" :size="25" :stroke-width="1.9" /></button>
-            <button aria-label="刷新本章" @click="load(true)"><Icon name="refresh" :size="25" :stroke-width="1.9" /></button>
-            <button aria-label="缓存本章" @click="cacheCurrent"><Icon name="download" :size="25" :stroke-width="1.9" /></button>
-            <button aria-label="更多" @click="showMore = !showMore"><Icon name="moreVertical" :size="25" :stroke-width="2.4" /></button>
+            <button aria-label="换源" @click="showSwitch = true"><Icon name="swap" :size="19" :stroke-width="1.9" /></button>
+            <button aria-label="刷新本章" @click="load(true)"><Icon name="refresh" :size="19" :stroke-width="1.9" /></button>
+            <button aria-label="缓存本章" @click="cacheCurrent"><Icon name="download" :size="19" :stroke-width="1.9" /></button>
+            <button aria-label="更多" @click="showMore = !showMore"><Icon name="moreVertical" :size="19" :stroke-width="2.4" /></button>
           </div>
           <div v-if="settings.showSubbar" class="novel-subbar"><span>{{ displayTitle }}</span><span class="novel-source-pill">{{ sourceName }}</span></div>
           <div v-if="showMore" class="novel-more">
@@ -1402,7 +1409,7 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
         <div class="novel-bar bottom">
           <div class="novel-progress-row">
             <button :disabled="!prevChapter" aria-label="上一章" @click="prevChapter && goChapter(prevChapter)">
-              <svg width="27" height="27" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h2.2v14H6zM20 5.5v13L9.8 12z"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h2.2v14H6zM20 5.5v13L9.8 12z"/></svg>
             </button>
             <div class="miuix-menu">
               <span class="miuix-menu-sign left" aria-hidden="true">−</span>
@@ -1411,14 +1418,14 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
               <span class="miuix-menu-sign right" aria-hidden="true">+</span>
             </div>
             <button :disabled="!nextChapter" aria-label="下一章" @click="nextChapter && goChapter(nextChapter)">
-              <svg width="27" height="27" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.8 5H18v14h-2.2zM4 5.5v13L14.2 12z"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.8 5H18v14h-2.2zM4 5.5v13L14.2 12z"/></svg>
             </button>
           </div>
           <div v-if="settings.showBrightness" class="novel-bright-row">
             <button class="novel-bright-auto" :class="{ on: settings.brightnessAuto }"
               :aria-label="settings.brightnessAuto ? '自动亮度开，点按改手动' : '自动亮度关，点按改自动'"
               @click="updateNovelSettings({ brightnessAuto: !settings.brightnessAuto })">
-              <svg width="34" height="34" viewBox="0 0 40 40" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 40 40" aria-hidden="true">
                 <polygon points="20,1 24,7 31,4 32,11 39,13 35,19 39,25 32,28 31,35 24,33 20,39 16,33 9,35 8,28 1,25 5,19 1,13 8,11 9,4 16,7" fill="currentColor"/>
                 <text x="20" y="26.5" text-anchor="middle" font-size="16" font-weight="700" fill="#fff">A</text>
               </svg>
@@ -1433,20 +1440,20 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
             <span class="novel-bright-spacer"></span>
           </div>
           <div class="novel-grid">
-            <button @click="showSearch = true"><Icon name="search" :size="27" :stroke-width="1.9" />搜索</button>
+            <button @click="showSearch = true"><Icon name="search" :size="20" :stroke-width="1.9" />搜索</button>
             <button :class="{ on: autoOn }" @click="toggleAuto">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5.5C10 4 7 3.6 4 4v14c3-.4 6 0 8 1.5 2-1.5 5-1.9 8-1.5V4c-3-.4-6 0-8 1.5z"/><path d="M12 5.5v14"/><path d="M15.5 9.5H9.8M12 7l-2.4 2.5L12 12"/></svg>
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5.5C10 4 7 3.6 4 4v14c3-.4 6 0 8 1.5 2-1.5 5-1.9 8-1.5V4c-3-.4-6 0-8 1.5z"/><path d="M12 5.5v14"/><path d="M15.5 9.5H9.8M12 7l-2.4 2.5L12 12"/></svg>
               自动</button>
             <button @click="showReplace = true">
-              <svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8"/><path d="M20 3v5h-5"/><path d="m15.5 15.5 5 5"/></svg>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8"/><path d="M20 3v5h-5"/><path d="m15.5 15.5 5 5"/></svg>
               替换</button>
-            <button :class="{ on: theme.night }" @click="toggleNight"><Icon name="moon" :size="27" :stroke-width="1.8" />夜间</button>
+            <button :class="{ on: theme.night }" @click="toggleNight"><Icon name="moon" :size="20" :stroke-width="1.8" />夜间</button>
             <button @click="showToc = true">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 6.2h13v2.1H3zM3 11h13v2.1H3zM3 15.8h13v2.1H3z"/><circle cx="19.5" cy="7.2" r="1.5"/><circle cx="19.5" cy="12" r="1.5"/><circle cx="19.5" cy="16.8" r="1.5"/></svg>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 6.2h13v2.1H3zM3 11h13v2.1H3zM3 15.8h13v2.1H3z"/><circle cx="19.5" cy="7.2" r="1.5"/><circle cx="19.5" cy="12" r="1.5"/><circle cx="19.5" cy="16.8" r="1.5"/></svg>
               目录</button>
-            <button :class="{ on: ttsState === 'playing' }" @click="openTtsPanel"><Icon name="headphones" :size="27" :stroke-width="1.8" />朗读</button>
+            <button :class="{ on: ttsState === 'playing' }" @click="openTtsPanel"><Icon name="headphones" :size="20" :stroke-width="1.8" />朗读</button>
             <button @click="showInterface = true"><span class="novel-aa">Aa</span>界面</button>
-            <button @click="showSettings = true"><Icon name="settings" :size="27" :stroke-width="1.7" />设置</button>
+            <button @click="showSettings = true"><Icon name="settings" :size="20" :stroke-width="1.7" />设置</button>
           </div>
         </div>
       </div>
@@ -1455,28 +1462,28 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 
     <!-- 朗读沉浸页（1:1 照参考图）：沉浸=封面模糊底+当前句大字；原文=正文高亮跟随 -->
     <div v-if="showTtsPage" class="tts-page" :class="{ dark: theme.night }">
-      <div v-if="coverUrl" class="tts-page-bg" :style="{ backgroundImage: `url(${coverUrl})` }"></div>
+      <CachedImage v-if="coverUrl" class="tts-page-bg" :src="coverUrl" :alt="mangaTitle" loading="eager" />
       <div class="tts-page-veil"></div>
       <div class="tts-page-inner">
         <div class="tts-page-top">
           <button class="tts-round-btn" aria-label="收起朗读页" @click="showTtsPage = false">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg>
           </button>
           <div class="tts-seg">
             <button :class="{ on: ttsPageMode === 'immersive' }" @click="ttsPageMode = 'immersive'">沉浸</button>
             <button :class="{ on: ttsPageMode === 'original' }" @click="ttsPageMode = 'original'">原文</button>
           </div>
-          <button class="tts-round-btn" aria-label="朗读设置" @click="openTtsSheet"><Icon name="settings" :size="24" :stroke-width="1.8" /></button>
+          <button class="tts-round-btn" aria-label="朗读设置" @click="openTtsSheet"><Icon name="settings" :size="20" :stroke-width="1.8" /></button>
         </div>
 
         <template v-if="ttsPageMode === 'immersive'">
           <div class="tts-cover">
-            <img v-if="coverUrl" :src="coverUrl" :alt="mangaTitle">
-            <div v-else class="tts-cover-fallback">{{ mangaTitle }}</div>
+            <div class="tts-cover-fallback">{{ mangaTitle }}</div>
+            <CachedImage v-if="coverUrl" class="tts-cover-img" :src="coverUrl" :alt="mangaTitle" loading="eager" />
           </div>
           <div class="tts-book-title">{{ mangaTitle }}</div>
           <div class="tts-chapter-title">{{ displayTitle }}</div>
-          <div class="tts-sentence">{{ ttsSentence || splitSentences(plainParas[currentPara] ?? '')[0] || '点播放开始朗读' }}</div>
+          <div class="tts-sentence" :style="{ fontSize: ttsSentenceSize + 'px' }">{{ ttsSentenceText }}</div>
         </template>
         <div v-else ref="ttsOriginalEl" class="tts-original">
           <div class="tts-book-title">{{ mangaTitle }}</div>
@@ -1494,27 +1501,27 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
         <p v-if="ttsError" class="novel-tts-error tts-page-error">{{ ttsError }}</p>
         <div class="tts-controls">
           <button class="tts-ctrl" aria-label="上一段" @click="ttsJump(-1)">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h2.2v14H6zM20 5.5v13L9.8 12z"/></svg>
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 5h2.2v14H6zM20 5.5v13L9.8 12z"/></svg>
           </button>
           <button class="tts-ctrl main" :aria-label="ttsState === 'playing' ? '暂停' : '播放'"
             @click="ttsState === 'playing' ? pauseTts() : startTts()">
-            <svg v-if="ttsState === 'playing'" width="34" height="34" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5h3.6v15H7zM13.4 4.5H17v15h-3.6z"/></svg>
-            <svg v-else width="34" height="34" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 4.8v14.4L19.5 12z"/></svg>
+            <svg v-if="ttsState === 'playing'" width="27" height="27" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5h3.6v15H7zM13.4 4.5H17v15h-3.6z"/></svg>
+            <svg v-else width="27" height="27" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 4.8v14.4L19.5 12z"/></svg>
           </button>
           <button class="tts-ctrl" aria-label="下一段" @click="ttsJump(1)">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.8 5H18v14h-2.2zM4 5.5v13L14.2 12z"/></svg>
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.8 5H18v14h-2.2zM4 5.5v13L14.2 12z"/></svg>
           </button>
         </div>
         <div class="tts-actions">
           <button @click="showToc = true">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 6.2h13v2.1H3zM3 11h13v2.1H3zM3 15.8h13v2.1H3z"/><circle cx="19.5" cy="7.2" r="1.5"/><circle cx="19.5" cy="12" r="1.5"/><circle cx="19.5" cy="16.8" r="1.5"/></svg>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 6.2h13v2.1H3zM3 11h13v2.1H3zM3 15.8h13v2.1H3z"/><circle cx="19.5" cy="7.2" r="1.5"/><circle cx="19.5" cy="12" r="1.5"/><circle cx="19.5" cy="16.8" r="1.5"/></svg>
             目录</button>
           <button :class="{ on: !!ttsTimerLabel }" @click="showTtsTimer = true">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16z"/><path d="M12 8v4l2.6 2.6"/><path d="M9.5 2.5h5"/></svg>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16z"/><path d="M12 8v4l2.6 2.6"/><path d="M9.5 2.5h5"/></svg>
             定时<span v-if="ttsTimerLabel" class="tts-action-sub">{{ ttsTimerLabel }}</span></button>
-          <button @click="openTtsSheet"><Icon name="settings" :size="21" :stroke-width="1.8" />引擎</button>
+          <button @click="openTtsSheet"><Icon name="settings" :size="17" :stroke-width="1.8" />引擎</button>
           <button :class="{ on: settings.ttsMultiRole }" @click="showTtsRole = true; if (!ttsVoices.length) void loadTtsEngines()">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.4 4.2-5 7.5-5s6.1 1.6 7.5 5"/></svg>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.4 4.2-5 7.5-5s6.1 1.6 7.5 5"/></svg>
             角色</button>
         </div>
       </div>
@@ -1728,38 +1735,38 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 .novel-bars{position:absolute;inset:0;pointer-events:none;z-index:3;--menu-bg:#f2eeed;--menu-fg:#1c1a1a;--menu-track:#f9e0e3;--menu-pill:#f9e0e3;--menu-accent:#e23b32}
 .novel-bars.dark{--menu-bg:#241e20;--menu-fg:#f0e9e8;--menu-track:#3d2c2f;--menu-pill:#3d2c2f;--menu-accent:#ff6a61}
 .novel-topwrap{position:absolute;top:0;padding-top:var(--safe-top,0px);left:0;right:0;pointer-events:auto;background:var(--menu-bg);color:var(--menu-fg)}
-.novel-bar{pointer-events:auto;display:flex;align-items:center;padding:0 8px}
-.novel-bar.top{height:64px;gap:2px}
-.novel-bar button{border:0;background:transparent;color:inherit;display:flex;align-items:center;justify-content:center;padding:8px 5px;flex:none;border-radius:12px;min-width:44px;min-height:48px}
+.novel-bar{pointer-events:auto;display:flex;align-items:center;padding:0 6px}
+.novel-bar.top{height:48px;gap:0}
+.novel-bar button{border:0;background:transparent;color:inherit;display:flex;align-items:center;justify-content:center;padding:5px 3px;flex:none;border-radius:9px;min-width:34px;min-height:36px}
 .novel-bar button:disabled{opacity:.38}
-.novel-top-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:20px;font-weight:500;padding:0 6px 0 10px}
-.novel-subbar{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:2px 18px 16px;font-size:16px}
+.novel-top-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15.5px;font-weight:500;padding:0 3px 0 7px}
+.novel-subbar{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:0 13px 11px;font-size:13px}
 .novel-subbar>span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.novel-source-pill{flex:none;padding:11px 18px;border-radius:14px;background:var(--menu-pill);font-size:16px;max-width:48%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.novel-more{position:absolute;right:10px;top:calc(60px + var(--safe-top,0px));display:flex;flex-direction:column;background:var(--menu-bg);color:var(--menu-fg);border:1px solid rgba(120,80,80,.14);border-radius:16px;box-shadow:0 14px 36px rgba(0,0,0,.2);padding:6px;z-index:4;min-width:172px}
-.novel-more button{text-align:left;justify-content:flex-start;padding:12px 14px;border-radius:10px;font-size:15px;min-width:0}
-.novel-bar.bottom{position:absolute;left:0;right:0;bottom:0;flex-direction:column;align-items:stretch;gap:10px;padding:20px 18px calc(14px + var(--safe-bottom,0px));background:var(--menu-bg);color:var(--menu-fg);border-radius:24px 24px 0 0}
-.novel-progress-row,.novel-bright-row{display:flex;align-items:center;gap:10px}
-.novel-progress-row>button,.novel-bright-row>button{min-width:44px;min-height:44px;padding:6px}
+.novel-source-pill{flex:none;padding:7px 13px;border-radius:11px;background:var(--menu-pill);font-size:13px;max-width:48%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.novel-more{position:absolute;right:7px;top:calc(44px + var(--safe-top,0px));display:flex;flex-direction:column;background:var(--menu-bg);color:var(--menu-fg);border:1px solid rgba(120,80,80,.14);border-radius:13px;box-shadow:0 10px 26px rgba(0,0,0,.2);padding:4px;z-index:4;min-width:138px}
+.novel-more button{text-align:left;justify-content:flex-start;padding:8px 11px;border-radius:8px;font-size:13px;min-width:0;min-height:36px}
+.novel-bar.bottom{position:absolute;left:0;right:0;bottom:0;flex-direction:column;align-items:stretch;gap:7px;padding:13px 13px calc(8px + var(--safe-bottom,0px));background:var(--menu-bg);color:var(--menu-fg);border-radius:18px 18px 0 0}
+.novel-progress-row,.novel-bright-row{display:flex;align-items:center;gap:7px}
+.novel-progress-row>button,.novel-bright-row>button{min-width:34px;min-height:34px;padding:4px}
 .miuix-menu{position:relative;flex:1;display:flex;align-items:center;min-width:0}
-.miuix-menu input[type=range]{-webkit-appearance:none;appearance:none;flex:1;width:100%;height:38px;margin:0;background:transparent;cursor:pointer}
-.miuix-menu input[type=range]::-webkit-slider-runnable-track{height:38px;border-radius:19px;background:var(--menu-track);box-shadow:0 1px 4px rgba(120,60,60,.1)}
-.miuix-menu input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:33px;height:33px;margin-top:2.5px;border-radius:50%;background:#fff;border:0;box-shadow:0 2px 7px rgba(90,40,40,.24);position:relative;z-index:2}
-.miuix-menu input[type=range]::-moz-range-track{height:38px;border-radius:19px;background:var(--menu-track)}
-.miuix-menu input[type=range]::-moz-range-thumb{width:32px;height:32px;border-radius:50%;background:#fff;border:0;box-shadow:0 2px 7px rgba(90,40,40,.24)}
-.miuix-menu-sign{position:absolute;top:50%;transform:translateY(-52%);color:var(--menu-accent);font-size:17px;pointer-events:none;z-index:1}
-.miuix-menu-sign.left{left:14px}
-.miuix-menu-sign.right{right:14px}
+.miuix-menu input[type=range]{-webkit-appearance:none;appearance:none;flex:1;width:100%;height:28px;margin:0;background:transparent;cursor:pointer}
+.miuix-menu input[type=range]::-webkit-slider-runnable-track{height:28px;border-radius:14px;background:var(--menu-track);box-shadow:0 1px 4px rgba(120,60,60,.1)}
+.miuix-menu input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;margin-top:2px;border-radius:50%;background:#fff;border:0;box-shadow:0 2px 6px rgba(90,40,40,.24);position:relative;z-index:2}
+.miuix-menu input[type=range]::-moz-range-track{height:28px;border-radius:14px;background:var(--menu-track)}
+.miuix-menu input[type=range]::-moz-range-thumb{width:23px;height:23px;border-radius:50%;background:#fff;border:0;box-shadow:0 2px 7px rgba(90,40,40,.24)}
+.miuix-menu-sign{position:absolute;top:50%;transform:translateY(-52%);color:var(--menu-accent);font-size:14px;pointer-events:none;z-index:1}
+.miuix-menu-sign.left{left:10px}
+.miuix-menu-sign.right{right:10px}
 .miuix-menu.bright.disabled{opacity:.55}
 .miuix-menu.bright.disabled .miuix-menu-sign{color:#9a8f8f}
 .miuix-menu.bright.disabled input::-webkit-slider-thumb{background:rgba(255,255,255,.65);box-shadow:none}
 .novel-bright-auto{color:#9a8f8f}
 .novel-bright-auto.on{color:#e23b32}
-.novel-bright-spacer{flex:none;width:44px}
-.novel-grid{display:grid;grid-template-columns:repeat(4,1fr);row-gap:20px;margin-top:14px}
-.novel-grid button{flex-direction:column;gap:7px;padding:4px 0;font-size:15px;min-height:64px;min-width:0}
+.novel-bright-spacer{flex:none;width:34px}
+.novel-grid{display:grid;grid-template-columns:repeat(4,1fr);row-gap:10px;margin-top:8px}
+.novel-grid button{flex-direction:column;gap:4px;padding:2px 0;font-size:12px;min-height:46px;min-width:0}
 .novel-grid button.on{color:var(--menu-accent)}
-.novel-aa{font-family:Georgia,"Times New Roman",serif;font-size:27px;line-height:28px;font-weight:500}
+.novel-aa{font-family:Georgia,"Times New Roman",serif;font-size:20px;line-height:21px;font-weight:500}
 .novel-scroll.paged{overflow:hidden;display:flex;flex-direction:column;touch-action:pan-y}
 .novel-scroll.paged .novel-head{flex:none;position:static}
 .novel-body.paged{flex:1;position:relative;width:100%;box-sizing:border-box;padding:10px 0 44px}
@@ -1775,7 +1782,9 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 .novel-bm-actions{display:flex;gap:10px;margin-top:14px}
 .novel-bm-actions button{flex:1;padding:13px;border-radius:999px;border:0;background:color-mix(in srgb,var(--text) 8%,transparent);color:inherit;font-size:15px;min-height:48px}
 .novel-bm-actions button.primary{background:var(--primary);color:var(--on-primary,#fff);font-weight:700}
-.novel-mask{position:absolute;inset:0;background:rgba(0,0,0,.28);display:flex;align-items:flex-end;z-index:7;animation:novel-mask-in .18s ease}
+/* z-index 必须高于朗读沉浸页(50)/目录(60)：定时/引擎/角色弹层从沉浸页打开，
+   曾因 z-index:7 被沉浸页盖住，看起来点了没反应（假按钮） */
+.novel-mask{position:absolute;inset:0;background:rgba(0,0,0,.28);display:flex;align-items:flex-end;z-index:70;animation:novel-mask-in .18s ease}
 @keyframes novel-mask-in{from{opacity:0}}
 .novel-sheet{background:color-mix(in srgb,var(--surface,#fff) 90%,transparent);backdrop-filter:blur(24px) saturate(1.5);-webkit-backdrop-filter:blur(24px) saturate(1.5);color:var(--text,#1c1c1e);width:100%;max-height:68dvh;overflow-y:auto;overscroll-behavior:contain;border-radius:26px 26px 0 0;padding:8px 16px calc(16px + var(--safe-bottom,0px));display:flex;flex-direction:column;gap:10px;box-sizing:border-box;box-shadow:0 -12px 40px rgba(0,0,0,.18);animation:novel-sheet-in .22s ease}
 @keyframes novel-sheet-in{from{transform:translateY(28px);opacity:.4}}
@@ -1783,7 +1792,7 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 .novel-sheet-head::before{content:"";position:absolute;top:2px;left:50%;transform:translateX(-50%);width:40px;height:5px;border-radius:999px;background:color-mix(in srgb,var(--text) 22%,transparent)}
 .novel-sheet-head strong{font-size:16px;font-weight:700}
 .novel-mask-clear{background:transparent}
-.novel-interface-sheet{max-height:60dvh;background:#f2eeed;backdrop-filter:none;-webkit-backdrop-filter:none;border-radius:24px 24px 0 0;padding:20px 14px calc(18px + var(--safe-bottom,0px));box-shadow:0 -8px 32px rgba(90,50,50,.16)}
+.novel-interface-sheet{max-height:60dvh;background:#f2eeed;backdrop-filter:none;-webkit-backdrop-filter:none;border-radius:18px 18px 0 0;padding:13px 10px calc(11px + var(--safe-bottom,0px));box-shadow:0 -8px 32px rgba(90,50,50,.16)}
 .novel-interface-sheet.dark{background:#241e20}
 .novel-input{flex:1;min-width:0;border:0;border-radius:16px;padding:13px 15px;font-size:15px;background:color-mix(in srgb,var(--text) 7%,transparent);color:inherit;min-height:48px;box-sizing:border-box}
 .novel-hint{font-size:13px;opacity:.65;margin:0}
@@ -1832,47 +1841,47 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 /* 朗读沉浸页 1:1 参考图 */
 .tts-page{position:absolute;inset:0;z-index:50;overflow:hidden;background:#f4ecea;color:#1c1a1a}
 .tts-page.dark{background:#1e191b;color:#f0e9e8}
-.tts-page-bg{position:absolute;inset:-40px;background-size:cover;background-position:center;filter:blur(38px) saturate(1.15);opacity:.55}
+.tts-page-bg{position:absolute;inset:-40px;width:calc(100% + 80px);height:calc(100% + 80px);object-fit:cover;filter:blur(38px) saturate(1.15);opacity:.55}
 .tts-page-veil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(248,238,236,.62),rgba(250,244,242,.88) 55%,rgba(248,240,238,.96))}
 .tts-page.dark .tts-page-veil{background:linear-gradient(180deg,rgba(24,18,20,.62),rgba(26,20,22,.9) 55%,rgba(24,18,20,.97))}
-.tts-page-inner{position:relative;height:100%;display:flex;flex-direction:column;align-items:center;padding:calc(14px + var(--safe-top,0px)) 22px calc(16px + var(--safe-bottom,0px));box-sizing:border-box}
+.tts-page-inner{position:relative;height:100%;display:flex;flex-direction:column;align-items:center;padding:calc(10px + var(--safe-top,0px)) 18px calc(12px + var(--safe-bottom,0px));box-sizing:border-box}
 .tts-page-top{width:100%;display:flex;align-items:center;justify-content:space-between}
-.tts-round-btn{width:52px;height:52px;border-radius:50%;border:0;background:rgba(255,255,255,.42);color:inherit;display:flex;align-items:center;justify-content:center;flex:none}
+.tts-round-btn{width:42px;height:42px;border-radius:50%;border:0;background:rgba(255,255,255,.42);color:inherit;display:flex;align-items:center;justify-content:center;flex:none}
 .tts-page.dark .tts-round-btn{background:rgba(255,255,255,.12)}
-.tts-seg{display:flex;padding:4px;border-radius:16px;background:rgba(255,255,255,.42)}
+.tts-seg{display:flex;padding:3px;border-radius:13px;background:rgba(255,255,255,.42)}
 .tts-page.dark .tts-seg{background:rgba(255,255,255,.12)}
-.tts-seg button{border:0;background:transparent;color:inherit;font-size:16px;padding:10px 30px;border-radius:13px;min-height:44px}
+.tts-seg button{border:0;background:transparent;color:inherit;font-size:14px;padding:8px 24px;border-radius:11px;min-height:36px}
 .tts-seg button.on{background:#e93b36;color:#fff}
-.tts-cover{margin-top:34px;width:min(56vw,250px);aspect-ratio:.76;border-radius:18px;overflow:hidden;box-shadow:0 16px 38px rgba(90,50,50,.28);flex:none;background:#e8dcd9}
-.tts-cover img{width:100%;height:100%;object-fit:cover;display:block}
-.tts-cover-fallback{height:100%;display:flex;align-items:center;justify-content:center;padding:20px;text-align:center;font-size:20px;font-weight:700;box-sizing:border-box}
-.tts-book-title{margin-top:26px;font-size:20px;font-weight:700;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.tts-chapter-title{margin-top:7px;font-size:15px;text-align:center;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.tts-sentence{margin-top:30px;font-size:clamp(27px,8.4vw,36px);font-weight:700;line-height:1.45;text-align:center;flex:1;display:flex;align-items:flex-start;justify-content:center;overflow-y:auto;width:100%}
-.tts-original{flex:1;width:100%;overflow-y:auto;margin-top:18px;font-size:18px;line-height:1.75}
+.tts-cover{position:relative;margin-top:22px;width:min(44vw,196px);aspect-ratio:.76;border-radius:15px;overflow:hidden;box-shadow:0 13px 30px rgba(90,50,50,.28);flex:none;background:#e8dcd9}
+.tts-cover-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.tts-cover-fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;text-align:center;font-size:17px;font-weight:700;box-sizing:border-box}
+.tts-book-title{margin-top:18px;font-size:17px;font-weight:700;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.tts-chapter-title{margin-top:5px;font-size:13px;text-align:center;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.tts-sentence{margin-top:20px;font-weight:700;line-height:1.45;text-align:center;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow-y:auto;width:100%;padding:4px 2px;box-sizing:border-box;word-break:break-word}
+.tts-original{flex:1;min-height:0;width:100%;overflow-y:auto;margin-top:14px;font-size:15.5px;line-height:1.7}
 .tts-original .tts-book-title{margin-top:0}
 .tts-original p{margin:0 0 .8em;text-indent:2em;opacity:.72}
 .tts-original p.current{opacity:1;background:rgba(233,59,54,.13);border-radius:8px}
-.tts-progress{width:100%;display:flex;align-items:center;gap:12px;margin-top:10px}
-.tts-progress-bar{flex:none;width:4px;height:34px;border-radius:2px;background:currentColor}
+.tts-progress{width:100%;display:flex;align-items:center;gap:10px;margin-top:8px;flex:none}
+.tts-progress-bar{flex:none;width:3.5px;height:27px;border-radius:2px;background:currentColor}
 .tts-progress-dot{flex:none;width:7px;height:7px;border-radius:50%;background:currentColor}
-.tts-progress input[type=range]{-webkit-appearance:none;appearance:none;flex:1;height:34px;margin:0;background:transparent;cursor:pointer}
-.tts-progress input[type=range]::-webkit-slider-runnable-track{height:22px;border-radius:11px;background:rgba(255,255,255,.75)}
+.tts-progress input[type=range]{-webkit-appearance:none;appearance:none;flex:1;height:27px;margin:0;background:transparent;cursor:pointer}
+.tts-progress input[type=range]::-webkit-slider-runnable-track{height:18px;border-radius:9px;background:rgba(255,255,255,.75)}
 .tts-page.dark .tts-progress input[type=range]::-webkit-slider-runnable-track{background:rgba(255,255,255,.16)}
-.tts-progress input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;margin-top:0;border-radius:50%;background:#fff;box-shadow:0 2px 7px rgba(90,40,40,.28)}
-.tts-progress input[type=range]::-moz-range-track{height:22px;border-radius:11px;background:rgba(255,255,255,.75)}
-.tts-progress input[type=range]::-moz-range-thumb{width:21px;height:21px;border-radius:50%;background:#fff;border:0}
+.tts-progress input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:0;border-radius:50%;background:#fff;box-shadow:0 2px 7px rgba(90,40,40,.28)}
+.tts-progress input[type=range]::-moz-range-track{height:18px;border-radius:9px;background:rgba(255,255,255,.75)}
+.tts-progress input[type=range]::-moz-range-thumb{width:17px;height:17px;border-radius:50%;background:#fff;border:0}
 .tts-page-error{text-align:center;margin-top:8px}
-.tts-controls{display:flex;align-items:center;justify-content:center;gap:44px;margin-top:22px}
-.tts-ctrl{width:66px;height:66px;border-radius:50%;border:0;background:rgba(255,255,255,.72);color:inherit;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(90,50,50,.14)}
-.tts-ctrl.main{width:88px;height:88px;background:#fff}
+.tts-controls{display:flex;align-items:center;justify-content:center;gap:36px;margin-top:16px;flex:none}
+.tts-ctrl{width:52px;height:52px;border-radius:50%;border:0;background:rgba(255,255,255,.72);color:inherit;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(90,50,50,.14)}
+.tts-ctrl.main{width:70px;height:70px;background:#fff}
 .tts-page.dark .tts-ctrl{background:rgba(255,255,255,.14)}
 .tts-page.dark .tts-ctrl.main{background:rgba(255,255,255,.92);color:#1c1a1a}
-.tts-actions{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;width:100%;margin-top:26px}
-.tts-actions button{border:0;border-radius:16px;background:rgba(255,255,255,.66);color:inherit;font-size:16px;min-height:58px;display:flex;align-items:center;justify-content:center;gap:7px;padding:6px 2px}
+.tts-actions{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;width:100%;margin-top:18px;flex:none}
+.tts-actions button{border:0;border-radius:13px;background:rgba(255,255,255,.66);color:inherit;font-size:14px;min-height:46px;display:flex;align-items:center;justify-content:center;gap:6px;padding:5px 2px}
 .tts-page.dark .tts-actions button{background:rgba(255,255,255,.12)}
 .tts-actions button.on{color:#e23b32}
-.tts-action-sub{font-size:12px}
+.tts-action-sub{font-size:11px}
 .tts-preset-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .tts-preset-grid button{border:0;border-radius:14px;padding:13px 2px;font-size:14.5px;background:color-mix(in srgb,var(--text) 7%,transparent);color:inherit;min-height:48px}
 .tts-preset-grid button.on{background:#e93b36;color:#fff}
