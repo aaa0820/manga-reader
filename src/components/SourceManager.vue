@@ -32,12 +32,7 @@ import { registerBackHandler } from "../back";
  * 分组归「未分组」，也可在 ⋮菜单里手动设置分组），按组折叠展示、
  * 分组筛选、按组全开/全关/校验；「校验书源」逐个跑发现页/搜索测
  * 可用性与耗时，结果落盘显示在卡片上，可一键停用失效源。
- * hideTitle 供 SourcesView 的「书源/订阅」切换页嵌入时用。
  */
-const props = withDefaults(
-  defineProps<{ hideTitle?: boolean; active?: boolean }>(),
-  { hideTitle: false, active: true },
-);
 const emit = defineEmits<{ goRepo: [] }>();
 interface SourceCard {
   /** 全局源 id：venera:<key> */
@@ -82,6 +77,16 @@ const confirmDisableFailed = ref(false);
 const checkStopRequested = ref(false);
 /** 打开 ⋮ 菜单的卡片 id */
 const menuId = ref<string | null>(null);
+/** ⋮菜单是否向上展开（靠下源向下会被底栏/屏幕截断，删除点不到） */
+const menuUp = ref(false);
+function toggleMenu(e: MouseEvent, card: SourceCard) {
+  if (menuId.value === card.id) { menuId.value = null; return; }
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const menuH = 270; // 6 项菜单约高
+  menuUp.value = window.innerHeight - rect.bottom < menuH && rect.top > menuH;
+  menuId.value = card.id;
+  confirmRemoveId.value = null;
+}
 /** 展开设置编辑的源 key，及该源的设置项（定义+当前值） */
 const expandedKey = ref<string | null>(null);
 const expandedSettings = ref<{ def: SourceSettingDef; value: unknown }[]>([]);
@@ -514,10 +519,10 @@ onActivated(() => refresh()); // KeepAlive 缓存：从插件仓库装完回来�
 onDeactivated(() => { addOpen.value = false; menuId.value = null; confirmRemoveId.value = null; });
 let unregisterOverlay: (() => void) | undefined;
 watch(
-  [addOpen, menuId, openSelectKey, checkOpen, groupEditKey, () => props.active],
-  ([add, menu, sel, check, groupEdit, active]) => {
+  [addOpen, menuId, openSelectKey, checkOpen, groupEditKey],
+  ([add, menu, sel, check, groupEdit]) => {
     unregisterOverlay?.();
-    unregisterOverlay = active && (add || menu || sel || check || groupEdit)
+    unregisterOverlay = (add || menu || sel || check || groupEdit)
       ? registerBackHandler(() => {
           if (openSelectKey.value) openSelectKey.value = null;
           else if (menuId.value) menuId.value = null;
@@ -535,8 +540,8 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
 
 <template>
   <div class="source-manager">
-    <div class="src-head" :class="{ 'no-title': hideTitle }">
-      <h1 v-if="!hideTitle">源管理</h1>
+    <div class="src-head">
+      <h1>源管理</h1>
       <span class="src-head-spacer" />
       <button class="round-btn src-repo-entry" aria-label="插件仓库" @click="emit('goRepo')">
         <Icon name="globe" :size="22" />
@@ -708,11 +713,11 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
             <span class="src-menu-wrap">
               <button
                 class="src-menu-btn" aria-label="更多操作"
-                @click="menuId = menuId === card.id ? null : card.id; confirmRemoveId = null"
+                @click="toggleMenu($event, card)"
               >
                 <Icon name="moreVertical" :size="24" :stroke-width="3.4" />
               </button>
-              <span v-if="menuId === card.id" class="src-menu">
+              <span v-if="menuId === card.id" class="src-menu" :class="{ up: menuUp }">
                 <button @click="toggleSettings(card)">
                   <Icon name="settings" :size="16" />源设置
                 </button>
@@ -823,7 +828,6 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
 
 <style scoped>
 /* 分组/校验新增样式（style.css 由其他批维护，这里自带 scoped） */
-.src-head.no-title { padding-top: 2px; }
 .src-toolbar { display: flex; align-items: center; gap: 8px; }
 .src-check-toggle {
   display: inline-flex; align-items: center; gap: 6px;

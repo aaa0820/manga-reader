@@ -64,11 +64,6 @@ const speeds = [["fast", "极速"], ["standard", "标准"], ["slow", "舒缓"], 
 function setNum(k: string, e: Event) {
   updateNovelSettings({ [k]: Number((e.target as HTMLInputElement).value) } as never);
 }
-/** 滑杆已填充比例，供轨道渐变（与参考图一致的填充感） */
-function fill(v: number, min: number, max: number) {
-  const p = Math.min(100, Math.max(0, ((v - min) / (max - min)) * 100));
-  return { "--fill": p + "%" };
-}
 </script>
 <template>
   <div class="iface">

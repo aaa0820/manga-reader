@@ -57,17 +57,22 @@ const cacheKey = (cid: string) =>
   `manga-reader:novel-cache:${props.sourceId}:${props.mangaId}:${cid}`;
 const cachedIds = ref<Set<string>>(new Set());
 function refreshCached() {
+  // 只扫 key 名判缓存，不逐章读全文；仅缺字数的章才读一次补算
+  const prefix = `manga-reader:novel-cache:${props.sourceId}:${props.mangaId}:`;
   const s = new Set<string>();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k?.startsWith(prefix)) s.add(k.slice(prefix.length));
+    }
+  } catch {}
   for (const c of props.chapters) {
-    try {
-      const raw = localStorage.getItem(cacheKey(c.id));
-      if (raw) {
-        s.add(c.id);
-        if (!wordCounts[wcKey(props.sourceId, props.mangaId, c.id)]) {
-          try { recordWordCount(props.sourceId, props.mangaId, c.id, JSON.parse(raw)); } catch {}
-        }
-      }
-    } catch {}
+    if (s.has(c.id) && !wordCounts[wcKey(props.sourceId, props.mangaId, c.id)]) {
+      try {
+        const raw = localStorage.getItem(cacheKey(c.id));
+        if (raw) recordWordCount(props.sourceId, props.mangaId, c.id, JSON.parse(raw));
+      } catch {}
+    }
   }
   cachedIds.value = s;
 }
@@ -177,7 +182,7 @@ onBeforeUnmount(() => {
 .novel-bm-time{font-size:12px;color:var(--muted,#888)}
 .novel-toc-list .novel-bm-del{width:auto;flex:none;border:0;background:transparent;color:var(--muted,#888);padding:0 8px}
 .novel-toc-list{flex:1;overflow-y:auto;margin-top:10px;overscroll-behavior:contain}
-.novel-toc-list button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;background:transparent;color:inherit;padding:15px 18px;font-size:15px}
+.novel-toc-list button{content-visibility:auto;contain-intrinsic-size:auto 52px;display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;background:transparent;color:inherit;padding:15px 18px;font-size:15px}
 .novel-toc-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .novel-toc-list button.current{background:color-mix(in srgb,var(--primary,#e5484d) 13%,transparent);color:var(--primary,#e5484d);font-weight:700}
 .novel-toc-list button.read{opacity:.45}

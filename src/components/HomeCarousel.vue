@@ -198,7 +198,7 @@ function onSlideClick(m: MangaSummary) {
         :aria-label="m.title"
         @click="onSlideClick(m)"
       >
-        <CachedImage class="carousel-cover" :src="m.coverUrl" :alt="m.title" loading="eager" />
+        <CachedImage class="carousel-cover" :src="m.coverUrl" :alt="m.title" :loading="Math.abs(i - index) <= 1 ? 'eager' : 'lazy'" :max-width="720" />
         <span class="carousel-fade" aria-hidden="true"></span>
       </button>
     </div>

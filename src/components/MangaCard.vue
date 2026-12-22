@@ -18,7 +18,7 @@ const emit = defineEmits<{ open: [] }>();
   <button class="manga-card" @click="emit('open')">
     <span class="cover" :class="{ 'cover-blurred': blurred }">
       <span class="cover-placeholder"><Icon name="book" :size="34" /></span>
-      <CachedImage v-if="coverUrl" :src="coverUrl" :alt="title" loading="lazy" />
+      <CachedImage v-if="coverUrl" :src="coverUrl" :alt="title" loading="lazy" :max-width="320" />
       <span v-if="blurred" class="cover-adult-badge">18+</span>
       <span v-if="badge" class="cover-badge">{{ badge }}</span>
     </span>

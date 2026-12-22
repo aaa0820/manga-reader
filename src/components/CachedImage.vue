@@ -1,3 +1,24 @@
+<script lang="ts">
+// 全局共享一个 IntersectionObserver（几百张封面不再各建一个）
+const sharedCallbacks = new WeakMap<Element, () => void>();
+let sharedObserver: IntersectionObserver | null = null;
+function observeOnce(el: Element, cb: () => void) {
+  if (typeof IntersectionObserver === "undefined") { cb(); return; }
+  sharedCallbacks.set(el, cb);
+  sharedObserver ??= new IntersectionObserver((entries) => {
+    for (const e of entries) if (e.isIntersecting) {
+      sharedObserver?.unobserve(e.target);
+      sharedCallbacks.get(e.target)?.();
+      sharedCallbacks.delete(e.target);
+    }
+  }, { rootMargin: "300px 0px" });
+  sharedObserver.observe(el);
+}
+export function unobserveOnce(el: Element) {
+  sharedObserver?.unobserve(el); sharedCallbacks.delete(el);
+}
+export { observeOnce };
+</script>
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { resolveImageUrl } from "../platform";
@@ -33,7 +54,6 @@ const failed = ref(false);
 const imgEl = ref<HTMLImageElement | null>(null);
 let token = 0;
 let visible = props.loading === "eager";
-let observer: IntersectionObserver | null = null;
 
 async function resolve(src: string | undefined) {
   const mine = ++token;
@@ -54,22 +74,11 @@ onMounted(() => {
     }
     return;
   }
-  observer = new IntersectionObserver(
-    (entries) => {
-      if (entries.some((e) => e.isIntersecting)) {
-        visible = true;
-        observer?.disconnect();
-        observer = null;
-        void resolve(props.src);
-      }
-    },
-    { rootMargin: "300px 0px" },
-  );
-  observer.observe(imgEl.value);
+  observeOnce(imgEl.value, () => { visible = true; void resolve(props.src); });
 });
 onBeforeUnmount(() => {
   token++;
-  observer?.disconnect();
+  if (imgEl.value) unobserveOnce(imgEl.value);
 });
 
 function onError() {
