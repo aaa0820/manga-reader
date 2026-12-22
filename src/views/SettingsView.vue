@@ -713,9 +713,6 @@ const downloadList = computed(() =>
     .map(([key, rec]) => ({ key, ...rec }))
     .sort((a, b) => b.downloadedAt - a.downloadedAt),
 );
-const queueDownloading = computed(
-  () => downloadQueue.filter((t) => t.status === "downloading"),
-);
 const queueWaiting = computed(
   () => downloadQueue.filter((t) => t.status === "queued"),
 );
@@ -868,7 +865,6 @@ function toggleCategoryHidden(id: string, name: string, hidden: boolean) {
 /* ---------- 一级菜单定义 ---------- */
 interface MenuRow {
   icon: string;
-  color: string;
   title: string;
   /** 右侧当前值小字，保持短，不截断 */
   value?: string;
@@ -879,12 +875,12 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     title: t("settings.group.personal"),
     rows: [
       {
-        icon: "palette", color: "#7a4fe0", title: t("settings.appearance"),
+        icon: "palette", title: t("settings.appearance"),
         value: `${accentName.value} · ${settings.theme === "light" ? "浅色" : "深色"}`,
         action: () => openSub("appearanceHome"),
       },
       {
-        icon: "scroll", color: "#0f8a6d", title: "漫画阅读设置",
+        icon: "scroll", title: "漫画阅读设置",
         value: readerSummary.value,
         action: () => openSub("reader"),
       },
@@ -894,17 +890,17 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     title: t("settings.group.shelf"),
     rows: [
       {
-        icon: "book", color: "#f2994a", title: t("settings.shelfHistory"),
+        icon: "book", title: t("settings.shelfHistory"),
         value: `${shelfCount.value} 部`,
         action: () => openSub("shelfHistory"),
       },
       {
-        icon: "download", color: "#2f80ed", title: "下载管理",
+        icon: "download", title: "下载管理",
         value: downloadQueue.length ? `队列 ${downloadQueue.length} 话` : downloadList.value.length ? `已下载 ${downloadList.value.length} 话` : "无下载",
         action: () => openSub("downloads"),
       },
       {
-        icon: "eyeOff", color: "#5b6b7f", title: t("settings.privacy"),
+        icon: "eyeOff", title: t("settings.privacy"),
         value: lockState.enabled ? "已锁定保护" : settings.nsfwSafeMode === "off" ? "未开启" : nsfwModeLabel.value,
         action: () => openSub("privacy"),
       },
@@ -914,17 +910,17 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     title: t("settings.group.services"),
     rows: [
       {
-        icon: "sparkles", color: "#d6336c", title: "AI 翻译",
+        icon: "sparkles", title: "AI 翻译",
         value: aiConfigured() ? aiConfig.model : "未配置",
         action: () => openSub("aiTranslate"),
       },
       {
-        icon: "cloud", color: "#2f80ed", title: t("settings.backup"),
+        icon: "cloud", title: t("settings.backup"),
         value: storageSummary.value,
         action: () => openSub("backupStorage"),
       },
       {
-        icon: "info", color: "#828282", title: t("settings.about"),
+        icon: "info", title: t("settings.about"),
         value: updateInfo.value?.isNewer ? "有新版" : `v${APP_VERSION}`,
         action: () => openSub("about"),
       },
@@ -949,7 +945,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             class="set-menu-row"
             @click="row.action()"
           >
-            <span class="set-menu-icon" :style="{ background: row.color }">
+            <span class="set-menu-icon">
               <Icon :name="row.icon" :size="19" />
             </span>
             <span class="set-menu-main">
@@ -1416,7 +1412,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
         <section v-if="downloadList.length" class="set-menu-card set-menu-card-gap">
           <div v-for="r in downloadList" :key="r.key" class="set-menu-row set-menu-row-static">
-            <span class="set-menu-icon" style="background: #9b51e0"><Icon name="download" :size="19" /></span>
+            <span class="set-menu-icon"><Icon name="download" :size="19" /></span>
             <span class="set-menu-title set-menu-title-ellipsis">
               {{ r.mangaTitle }}
               <small class="set-menu-sub">{{ r.chapterTitle }} · {{ r.pages.length }} 页</small>
@@ -1632,13 +1628,13 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         <div class="set-group-title">备份与恢复</div>
         <section class="set-menu-card">
           <button class="set-menu-row" :disabled="exporting" @click="exportBackup">
-            <span class="set-menu-icon" style="background: #2f80ed"><Icon name="download" :size="19" /></span>
+            <span class="set-menu-icon"><Icon name="download" :size="19" /></span>
             <span class="set-menu-title">导出备份</span>
             <span class="set-menu-value">书架 {{ shelfCount }} · 历史 {{ historyCount }} · 源 {{ storedSourceCount }}</span>
             <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
           <button class="set-menu-row" @click="fileInput?.click()">
-            <span class="set-menu-icon" style="background: #27ae60"><Icon name="upload" :size="19" /></span>
+            <span class="set-menu-icon"><Icon name="upload" :size="19" /></span>
             <span class="set-menu-title">导入恢复</span>
             <span class="set-menu-value">选择 JSON 文件</span>
             <Icon name="chevronRight" :size="16" class="set-menu-chev" />
@@ -1663,7 +1659,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
         <section class="set-menu-card">
           <button class="set-menu-row" :aria-expanded="davExpanded" @click="davExpanded = !davExpanded">
-            <span class="set-menu-icon" style="background: #2f80ed"><Icon name="cloud" :size="19" /></span>
+            <span class="set-menu-icon"><Icon name="cloud" :size="19" /></span>
             <span class="set-menu-main"><span class="set-menu-title">WebDAV 同步</span></span>
             <span class="set-menu-value">{{ davStatus }}</span>
             <Icon name="chevronRight" :size="16" class="set-menu-chev dav-chev" :class="{ open: davExpanded }" />

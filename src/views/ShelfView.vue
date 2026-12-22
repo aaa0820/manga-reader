@@ -144,7 +144,6 @@ function toEntries(list: ShelfItem[]): ShelfEntry[] {
   return entries;
 }
 const filteredEntries = computed(() => toEntries(filteredShelf.value));
-const visibleEntries = computed(() => toEntries(visibleShelf.value));
 
 function entrySub(entry: ShelfEntry): string {
   return entry.series

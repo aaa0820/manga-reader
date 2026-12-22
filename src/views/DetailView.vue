@@ -587,7 +587,7 @@ onMounted(() => {
 <template>
   <div
     class="detail-page"
-    :class="{ 'manga-detail-page': !isNovel, scrolled: detailScrolled }"
+    :class="{ 'manga-detail-page': !isNovel, scrolled: detailScrolled, 'no-cover-color': !coverRgb }"
     :style="coverRgb ? { '--detail-rgb': coverRgb } : undefined"
     @click="menuOpen = false"
   >
