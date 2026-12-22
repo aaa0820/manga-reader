@@ -145,6 +145,10 @@ jobs:
           grep -q "ttsConfigure" "$KT" || { echo "插件缺朗读设置 ttsConfigure"; exit 1; }
           grep -q "READ_PHONE_STATE" "$MANIFEST" || { echo "Manifest 缺 READ_PHONE_STATE（来电暂停）"; exit 1; }
           grep -q "SYSTEM_ALERT_WINDOW" "$MANIFEST" || { echo "Manifest 缺 SYSTEM_ALERT_WINDOW（朗读悬浮窗）"; exit 1; }
+          grep -q "ttsAudioPlay" "$KT" || { echo "插件缺在线朗读播放 ttsAudioPlay"; exit 1; }
+          grep -q "MediaPlayer" "$KT" || { echo "插件缺在线音频 MediaPlayer"; exit 1; }
+          grep -q "allow-tts-audio-play" src-tauri/plugins/tauri-plugin-apk-installer/permissions/default.toml || { echo "插件权限缺 allow-tts-audio-play"; exit 1; }
+          grep -q "tts_audio_play" src-tauri/plugins/tauri-plugin-apk-installer/build.rs || { echo "插件 build.rs 缺 tts_audio_play 命令"; exit 1; }
           # 注意：gen/android/settings.gradle 永远只有 include ':app' +
           # apply from: 'tauri.settings.gradle'，插件不在这里。
           # tauri.settings.gradle 由 tauri-build 在 cargo build 阶段生成
