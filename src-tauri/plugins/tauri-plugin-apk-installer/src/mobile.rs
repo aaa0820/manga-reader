@@ -97,6 +97,26 @@ impl<R: Runtime> ApkInstaller<R> {
         self.0.run_mobile_plugin::<()>("openTtsSettings", ()).map_err(Into::into)
     }
 
+    pub fn tts_audio_play(&self, payload: TtsAudioPlayRequest) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("ttsAudioPlay", payload).map_err(Into::into)
+    }
+
+    pub fn tts_audio_prefetch(&self, payload: TtsAudioPlayRequest) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("ttsAudioPrefetch", payload).map_err(Into::into)
+    }
+
+    pub fn tts_audio_pause(&self) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("ttsAudioPause", ()).map_err(Into::into)
+    }
+
+    pub fn tts_audio_resume(&self) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("ttsAudioResume", ()).map_err(Into::into)
+    }
+
+    pub fn tts_audio_stop(&self) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("ttsAudioStop", ()).map_err(Into::into)
+    }
+
     pub fn open_install_settings(&self) -> crate::Result<()> {
         self.0
             .run_mobile_plugin::<()>("openInstallSettings", ())

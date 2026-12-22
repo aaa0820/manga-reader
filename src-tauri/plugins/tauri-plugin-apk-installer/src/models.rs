@@ -55,8 +55,9 @@ pub struct TtsVoicesResponse {
 pub struct TtsInitRequest {
     pub engine: Option<String>,
     pub voice: Option<String>,
-    pub rate: f32,
-    pub pitch: f32,
+    /// None=跟随系统语速（Legado ttsFollowSys 默认开，不覆盖）
+    pub rate: Option<f32>,
+    pub pitch: Option<f32>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -65,8 +66,24 @@ pub struct TtsSpeakRequest {
     pub text: String,
     pub utterance_id: String,
     pub voice: Option<String>,
-    pub rate: f32,
-    pub pitch: f32,
+    pub rate: Option<f32>,
+    pub pitch: Option<f32>,
+}
+
+/// 在线朗读引擎播放（Legado HttpTTS：前端按规则拼请求，原生下载/流式播放音频）
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsAudioPlayRequest {
+    pub url: String,
+    pub method: Option<String>,
+    pub body: Option<String>,
+    /// 请求头 JSON 对象字符串
+    pub headers: Option<String>,
+    pub utterance_id: String,
+    /// 流式播放（边下边播）；关=整段下完再播
+    pub stream: bool,
+    pub content_type: Option<String>,
+    pub rate: Option<f32>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

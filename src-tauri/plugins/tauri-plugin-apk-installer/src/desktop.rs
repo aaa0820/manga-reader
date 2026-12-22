@@ -78,6 +78,20 @@ impl<R: Runtime> ApkInstaller<R> {
         Err(crate::Error::Message("系统 TTS 设置只支持安卓".to_string()))
     }
 
+    pub fn tts_audio_play(&self, _payload: TtsAudioPlayRequest) -> crate::Result<()> {
+        Err(crate::Error::Message("在线朗读只支持安卓".to_string()))
+    }
+
+    pub fn tts_audio_prefetch(&self, _payload: TtsAudioPlayRequest) -> crate::Result<()> {
+        Ok(())
+    }
+
+    pub fn tts_audio_pause(&self) -> crate::Result<()> { Ok(()) }
+
+    pub fn tts_audio_resume(&self) -> crate::Result<()> { Ok(()) }
+
+    pub fn tts_audio_stop(&self) -> crate::Result<()> { Ok(()) }
+
     pub fn open_install_settings(&self) -> crate::Result<()> {
         Err(crate::Error::Message("应用内安装只支持安卓".to_string()))
     }

@@ -53,7 +53,12 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::tts_request_phone_permission,
             commands::tts_floating,
             commands::open_overlay_settings,
-            commands::open_tts_settings
+            commands::open_tts_settings,
+            commands::tts_audio_play,
+            commands::tts_audio_prefetch,
+            commands::tts_audio_pause,
+            commands::tts_audio_resume,
+            commands::tts_audio_stop
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

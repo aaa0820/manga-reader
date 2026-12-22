@@ -119,3 +119,34 @@ pub(crate) async fn network_info<R: Runtime>(
 ) -> Result<NetworkInfoResponse> {
     app.apk_installer().network_info()
 }
+
+#[command]
+pub(crate) async fn tts_audio_play<R: Runtime>(
+    app: AppHandle<R>,
+    payload: TtsAudioPlayRequest,
+) -> Result<()> {
+    app.apk_installer().tts_audio_play(payload)
+}
+
+#[command]
+pub(crate) async fn tts_audio_prefetch<R: Runtime>(
+    app: AppHandle<R>,
+    payload: TtsAudioPlayRequest,
+) -> Result<()> {
+    app.apk_installer().tts_audio_prefetch(payload)
+}
+
+#[command]
+pub(crate) async fn tts_audio_pause<R: Runtime>(app: AppHandle<R>) -> Result<()> {
+    app.apk_installer().tts_audio_pause()
+}
+
+#[command]
+pub(crate) async fn tts_audio_resume<R: Runtime>(app: AppHandle<R>) -> Result<()> {
+    app.apk_installer().tts_audio_resume()
+}
+
+#[command]
+pub(crate) async fn tts_audio_stop<R: Runtime>(app: AppHandle<R>) -> Result<()> {
+    app.apk_installer().tts_audio_stop()
+}
