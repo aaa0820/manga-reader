@@ -632,6 +632,7 @@ const updateStatusLabel = computed(() => {
   if (appUpdateState.checking) return t("update.checking");
   const info = updateInfo.value;
   if (!info) return appUpdateState.lastCheckAt ? t("update.latest") : "还没检查过";
+  if (info.unknown) return `${info.unknownReason ?? "查不到版本号"}，可直接下载最新版`;
   if (info.isNewer) {
     return info.kind === "release"
       ? t("update.available", { v: info.label.startsWith("#") ? `Build ${info.label}` : `v${info.label}` })
@@ -642,7 +643,7 @@ const updateStatusLabel = computed(() => {
 async function runAppUpdateCheck() {
   try {
     const info = await checkAppUpdate();
-    showToast(info.isNewer ? updateStatusLabel.value : t("update.latest"));
+    showToast(info.unknown || info.isNewer ? updateStatusLabel.value : t("update.latest"));
   } catch (e) {
     showToast(t("update.failed", { e: e instanceof Error ? e.message : String(e) }));
   }
@@ -1825,7 +1826,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               :disabled="!isTauri"
               @click="startUpdateDownload"
             >
-              {{ updateDownloadState.phase === "failed" ? "重试下载" : "下载并安装" }}
+              {{ updateDownloadState.phase === "failed" ? "重试下载" : updateInfo?.unknown ? "下载最新版" : "下载并安装" }}
             </button>
           </div>
           <div v-if="updateDownloadState.phase === 'downloading'" class="update-progress">
