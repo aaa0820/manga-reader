@@ -463,11 +463,9 @@ function makeDollar(ctx: Ctx): AnyObj {
     const o = typeof opts === "string" ? { url: opts, success: maybeCb } : (opts ?? {});
     const method = String(o.type ?? o.method ?? "GET").toUpperCase();
     let url = String(o.url ?? "");
-    let body: string | undefined;
     if (o.data != null) {
       const dataStr = typeof o.data === "string" ? o.data : $.param(o.data);
       if (method === "GET") url += (url.includes("?") ? "&" : "?") + dataStr;
-      else body = dataStr;
     }
     const p = (async () => {
       const c = await fetchCtx(url, ctx, ctx.sourceJson ?? { bookSourceName: "", bookSourceUrl: ctx.baseUrl });

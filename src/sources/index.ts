@@ -79,15 +79,6 @@ export function sortBySourceOrder<T extends { id: string }>(list: T[]): T[] {
 }
 
 /* 旧置顶接口保留给备份兼容：导出顺序表，导入旧备份的置顶则排到最前 */
-export function pinnedSourceIds(): string[] {
-  return sourceOrderIds();
-}
-export function isPinnedSource(_id: string): boolean {
-  return false;
-}
-export function togglePinnedSource(_id: string): boolean {
-  return false;
-}
 export function replacePinnedSources(ids: string[]) {
   const rest = sourceOrderIds().filter((id) => !ids.includes(id));
   setSourceOrder([...ids, ...rest]);
