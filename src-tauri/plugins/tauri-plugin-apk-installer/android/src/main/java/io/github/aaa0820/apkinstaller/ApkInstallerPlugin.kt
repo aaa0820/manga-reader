@@ -276,6 +276,12 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var ttsEngine: String? = null
+    // 当前实例上实际设过的发音人/语速/音调。安卓 TTS 没有「取消设置」的 API：
+    // 切回默认发音人或跟随系统语速时，光传 null 不会恢复，必须重建实例
+    // （Legado upSpeechRate(reset=true) 也是 clearTTS()+initTts() 同款）。
+    private var ttsAppliedVoice: String? = null
+    private var ttsAppliedRate: Float? = null
+    private var ttsAppliedPitch: Float? = null
 
     @Command
     fun ttsEngines(invoke: Invoke) {
@@ -325,14 +331,73 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         val t = tts ?: return
         if (!voice.isNullOrBlank()) {
             try {
-                t.voices?.firstOrNull { it.name == voice }?.let { t.voice = it }
+                val v = t.voices?.firstOrNull { it.name == voice }
+                if (v != null) { t.voice = v; ttsAppliedVoice = voice }
             } catch (e: Exception) { /* 发音人失效就用默认，不中断朗读 */ }
         }
         // 默认发音人不自动挑：只设语言 zh-CN（Legado onInit 里 language=Locale.CHINA 同款），
-        // 具体音色由引擎默认决定，和阅读里系统 TTS 一致。
+        // 具体音色由引擎默认决定，和阅读里系统 TTS 一致。Legado 从不 setVoice。
         // 语速/音调 null=跟随系统设置，不覆盖（Legado ttsFollowSys 默认开、从不 setPitch）。
-        if (rate != null) t.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
-        if (pitch != null) t.setPitch(pitch.coerceIn(0.5f, 2.0f))
+        if (rate != null) { t.setSpeechRate(rate.coerceIn(0.5f, 2.0f)); ttsAppliedRate = rate }
+        if (pitch != null) { t.setPitch(pitch.coerceIn(0.5f, 2.0f)); ttsAppliedPitch = pitch }
+    }
+
+    /** 本次请求要「回到默认」但实例已被设过 voice/rate/pitch 时为 true，须重建实例 */
+    private fun ttsNeedsReset(voice: String?, rate: Float?, pitch: Float?): Boolean =
+        (voice.isNullOrBlank() && ttsAppliedVoice != null) ||
+        (rate == null && ttsAppliedRate != null) ||
+        (pitch == null && ttsAppliedPitch != null)
+
+    /** 建新 TTS 实例（引擎包名 null=系统默认，与 Legado TextToSpeech(ctx, listener) 一致） */
+    private fun createTts(engine: String?, onReady: (Boolean) -> Unit) {
+        tts?.stop(); tts?.shutdown(); tts = null; ttsReady = false
+        ttsAppliedVoice = null; ttsAppliedRate = null; ttsAppliedPitch = null
+        ttsEngine = engine?.takeIf { it.isNotBlank() }
+        val listener = TextToSpeech.OnInitListener { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                ttsReady = true
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        val o = JSObject()
+                        o.put("utteranceId", utteranceId ?: "")
+                        o.put("status", "done")
+                        trigger("tts-utterance", o)
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        val o = JSObject()
+                        o.put("utteranceId", utteranceId ?: "")
+                        o.put("status", "error")
+                        trigger("tts-utterance", o)
+                    }
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        val o = JSObject()
+                        o.put("utteranceId", utteranceId ?: "")
+                        o.put("status", "error")
+                        o.put("errorCode", errorCode)
+                        trigger("tts-utterance", o)
+                    }
+                })
+                // 与 Legado onInit 完全一致：只设语言，不挑发音人
+                try { tts?.language = Locale.CHINA } catch (e: Exception) { }
+                onReady(true)
+            } else {
+                ttsReady = false
+                onReady(false)
+            }
+        }
+        tts = if (ttsEngine != null) TextToSpeech(activity, listener, ttsEngine)
+              else TextToSpeech(activity, listener)
+    }
+
+    private fun ttsDiag(ret: JSObject) {
+        // 诊断：实际生效的引擎/默认发音人/当前发音人，前端可忽略
+        try {
+            ret.put("engine", tts?.defaultEngine ?: "")
+            ret.put("defaultVoice", tts?.defaultVoice?.name ?: "")
+            ret.put("currentVoice", tts?.voice?.name ?: "")
+        } catch (e: Exception) { }
     }
 
     @Command
@@ -340,46 +405,17 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(TtsInitArgs::class.java)
         activity.runOnUiThread {
             try {
-                tts?.stop(); tts?.shutdown(); tts = null; ttsReady = false
-                ttsEngine = args.engine?.takeIf { it.isNotBlank() }
-                val listener = TextToSpeech.OnInitListener { status ->
-                    if (status == TextToSpeech.SUCCESS) {
-                        ttsReady = true
-                        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                            override fun onStart(utteranceId: String?) {}
-                            override fun onDone(utteranceId: String?) {
-                                val o = JSObject()
-                                o.put("utteranceId", utteranceId ?: "")
-                                o.put("status", "done")
-                                trigger("tts-utterance", o)
-                            }
-                            @Deprecated("Deprecated in Java")
-                            override fun onError(utteranceId: String?) {
-                                val o = JSObject()
-                                o.put("utteranceId", utteranceId ?: "")
-                                o.put("status", "error")
-                                trigger("tts-utterance", o)
-                            }
-                            override fun onError(utteranceId: String?, errorCode: Int) {
-                                val o = JSObject()
-                                o.put("utteranceId", utteranceId ?: "")
-                                o.put("status", "error")
-                                o.put("errorCode", errorCode)
-                                trigger("tts-utterance", o)
-                            }
-                        })
-                        try { tts?.language = Locale.CHINA } catch (e: Exception) { }
+                createTts(args.engine) { ok ->
+                    if (ok) {
                         applyVoiceAndRate(args.voice, args.rate, args.pitch)
                         val ret = JSObject()
                         ret.put("voices", voicesJson())
+                        ttsDiag(ret)
                         invoke.resolve(ret)
                     } else {
-                        ttsReady = false
                         invoke.reject("语音引擎初始化失败：请到系统设置「文字转语音」里确认已装语音引擎（如讯飞/谷歌语音服务）并选好默认引擎，再回来重试")
                     }
                 }
-                tts = if (ttsEngine != null) TextToSpeech(activity, listener, ttsEngine)
-                      else TextToSpeech(activity, listener)
             } catch (e: Exception) {
                 invoke.reject("语音引擎初始化失败：${e.message ?: e.javaClass.simpleName}。请到系统设置「文字转语音」检查引擎")
             }
@@ -394,6 +430,7 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val ret = JSObject()
         ret.put("voices", voicesJson())
+        ttsDiag(ret)
         invoke.resolve(ret)
     }
 
@@ -408,30 +445,47 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         }
         activity.runOnUiThread {
             try {
-                applyVoiceAndRate(args.voice, args.rate, args.pitch)
-                val id = args.utteranceId?.takeIf { it.isNotBlank() } ?: "para"
-                // 照 Legado 按段送；长段按句切分排队（避免引擎截断、韵律逐句），
-                // 只有最后一片用正式 utteranceId 回 done，前端据此推进段落。
-                val chunks = splitSpeakChunks(text)
-                if (chunks.isEmpty()) {
-                    val o = JSObject(); o.put("utteranceId", id); o.put("status", "done")
-                    trigger("tts-utterance", o); invoke.resolve(); return@runOnUiThread
+                if (ttsNeedsReset(args.voice, args.rate, args.pitch)) {
+                    // 切回默认发音人/跟随系统语速：旧实例设过的 voice/rate/pitch 无法取消，
+                    // 照 Legado upSpeechRate(reset) 重建实例（同引擎），再开口。
+                    val engine = ttsEngine
+                    createTts(engine) { ok ->
+                        if (!ok) {
+                            invoke.reject("语音引擎初始化失败：请到系统设置「文字转语音」检查引擎后重试")
+                        } else {
+                            try { doSpeak(args, text, invoke) }
+                            catch (e: Exception) { invoke.reject("朗读失败：${e.message ?: e.javaClass.simpleName}") }
+                        }
+                    }
+                } else {
+                    doSpeak(args, text, invoke)
                 }
-                onTtsSpeaking()
-                var r = TextToSpeech.SUCCESS
-                chunks.forEachIndexed { i, chunk ->
-                    val uid = if (i == chunks.lastIndex) id else "$id-part$i"
-                    val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                    // params 传 null 与 Legado 一致（不指定 AudioAttributes/音量）
-                    r = tts?.speak(chunk, mode, null, uid) ?: TextToSpeech.ERROR
-                }
-                if (r == TextToSpeech.ERROR) {
-                    invoke.reject("朗读启动失败：引擎可能不支持中文，请换引擎或发音人试试")
-                } else invoke.resolve()
             } catch (e: Exception) {
                 invoke.reject("朗读失败：${e.message ?: e.javaClass.simpleName}")
             }
         }
+    }
+
+    private fun doSpeak(args: TtsSpeakArgs, text: String, invoke: Invoke) {
+        applyVoiceAndRate(args.voice, args.rate, args.pitch)
+        val id = args.utteranceId?.takeIf { it.isNotBlank() } ?: "para"
+        // 长段按句切分排队（避免引擎截断）；只有最后一片用正式 utteranceId 回 done。
+        val chunks = splitSpeakChunks(text)
+        if (chunks.isEmpty()) {
+            val o = JSObject(); o.put("utteranceId", id); o.put("status", "done")
+            trigger("tts-utterance", o); invoke.resolve(); return
+        }
+        onTtsSpeaking()
+        var r = TextToSpeech.SUCCESS
+        chunks.forEachIndexed { i, chunk ->
+            val uid = if (i == chunks.lastIndex) id else "$id-part$i"
+            val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            // params 传 null 与 Legado 一致（不指定 AudioAttributes/音量，默认流）
+            r = tts?.speak(chunk, mode, null, uid) ?: TextToSpeech.ERROR
+        }
+        if (r == TextToSpeech.ERROR) {
+            invoke.reject("朗读启动失败：引擎可能不支持中文，请换引擎或发音人试试")
+        } else invoke.resolve()
     }
 
     /** 长段按句末标点切分（上限约180字）；纯标点段返回空（Legado notReadAloudRegex） */
