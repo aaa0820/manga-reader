@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.PowerManager
@@ -47,6 +48,10 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
 
 @InvokeArg
 class InstallArgs {
@@ -57,8 +62,9 @@ class InstallArgs {
 class TtsInitArgs {
     var engine: String? = null
     var voice: String? = null
-    var rate: Float = 1.0f
-    var pitch: Float = 1.0f
+    // null=跟随系统（Legado ttsFollowSys 默认开，不调 setSpeechRate/setPitch）
+    var rate: Float? = null
+    var pitch: Float? = null
 }
 
 @InvokeArg
@@ -66,8 +72,20 @@ class TtsSpeakArgs {
     var text: String? = null
     var utteranceId: String? = null
     var voice: String? = null
-    var rate: Float = 1.0f
-    var pitch: Float = 1.0f
+    var rate: Float? = null
+    var pitch: Float? = null
+}
+
+@InvokeArg
+class TtsAudioPlayArgs {
+    var url: String? = null
+    var method: String? = null
+    var body: String? = null
+    var headers: String? = null // JSON 对象字符串
+    var utteranceId: String? = null
+    var stream: Boolean = false
+    var contentType: String? = null
+    var rate: Float? = null
 }
 
 @InvokeArg
@@ -303,21 +321,18 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         return arr
     }
 
-    private fun applyVoiceAndRate(voice: String?, rate: Float, pitch: Float) {
+    private fun applyVoiceAndRate(voice: String?, rate: Float?, pitch: Float?) {
         val t = tts ?: return
         if (!voice.isNullOrBlank()) {
             try {
                 t.voices?.firstOrNull { it.name == voice }?.let { t.voice = it }
             } catch (e: Exception) { /* 发音人失效就用默认，不中断朗读 */ }
-        } else {
-            // 没选发音人：优先中文
-            try {
-                val zh = Locale.SIMPLIFIED_CHINESE
-                if (t.isLanguageAvailable(zh) >= TextToSpeech.LANG_AVAILABLE) t.language = zh
-            } catch (e: Exception) { }
         }
-        t.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
-        t.setPitch(pitch.coerceIn(0.5f, 2.0f))
+        // 默认发音人不自动挑：只设语言 zh-CN（Legado onInit 里 language=Locale.CHINA 同款），
+        // 具体音色由引擎默认决定，和阅读里系统 TTS 一致。
+        // 语速/音调 null=跟随系统设置，不覆盖（Legado ttsFollowSys 默认开、从不 setPitch）。
+        if (rate != null) t.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+        if (pitch != null) t.setPitch(pitch.coerceIn(0.5f, 2.0f))
     }
 
     @Command
@@ -353,6 +368,7 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
                                 trigger("tts-utterance", o)
                             }
                         })
+                        try { tts?.language = Locale.CHINA } catch (e: Exception) { }
                         applyVoiceAndRate(args.voice, args.rate, args.pitch)
                         val ret = JSObject()
                         ret.put("voices", voicesJson())
@@ -393,13 +409,22 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             try {
                 applyVoiceAndRate(args.voice, args.rate, args.pitch)
-                val params = Bundle()
                 val id = args.utteranceId?.takeIf { it.isNotBlank() } ?: "para"
-                // 安卓单次朗读有长度上限，超长截断（前端按段送，正常不会超）
-                val max = TextToSpeech.getMaxSpeechInputLength()
-                val speakText = if (text.length > max) text.substring(0, max) else text
+                // 照 Legado 按段送；长段按句切分排队（避免引擎截断、韵律逐句），
+                // 只有最后一片用正式 utteranceId 回 done，前端据此推进段落。
+                val chunks = splitSpeakChunks(text)
+                if (chunks.isEmpty()) {
+                    val o = JSObject(); o.put("utteranceId", id); o.put("status", "done")
+                    trigger("tts-utterance", o); invoke.resolve(); return@runOnUiThread
+                }
                 onTtsSpeaking()
-                val r = tts?.speak(speakText, TextToSpeech.QUEUE_FLUSH, params, id)
+                var r = TextToSpeech.SUCCESS
+                chunks.forEachIndexed { i, chunk ->
+                    val uid = if (i == chunks.lastIndex) id else "$id-part$i"
+                    val mode = if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                    // params 传 null 与 Legado 一致（不指定 AudioAttributes/音量）
+                    r = tts?.speak(chunk, mode, null, uid) ?: TextToSpeech.ERROR
+                }
                 if (r == TextToSpeech.ERROR) {
                     invoke.reject("朗读启动失败：引擎可能不支持中文，请换引擎或发音人试试")
                 } else invoke.resolve()
@@ -409,10 +434,36 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /** 长段按句末标点切分（上限约180字）；纯标点段返回空（Legado notReadAloudRegex） */
+    private fun splitSpeakChunks(text: String, maxLen: Int = 180): List<String> {
+        val t = text.trim()
+        if (t.isEmpty()) return emptyList()
+        if (t.all { it.isWhitespace() || it in "，。！？；：、,.!?;:…—·「」『』（）()【】[]《》<>\"'“”‘’~～" }) return emptyList()
+        if (t.length <= maxLen) return listOf(t)
+        val sentences = Regex("[^。！？!?；;…]+[。！？!?；;…]+[\"」』）)]*|[^。！？!?；;…]+$")
+            .findAll(t).map { it.value }.toList().ifEmpty { listOf(t) }
+        val chunks = mutableListOf<String>()
+        var cur = ""
+        for (sent in sentences) {
+            var rest = sent
+            while (rest.length > maxLen) {
+                if (cur.isNotEmpty()) { chunks.add(cur); cur = "" }
+                var cut = rest.lastIndexOf('，', maxLen)
+                cut = if (cut < maxLen / 2) maxLen else cut + 1
+                chunks.add(rest.substring(0, cut)); rest = rest.substring(cut)
+            }
+            if (cur.length + rest.length > maxLen) { chunks.add(cur); cur = rest }
+            else cur += rest
+        }
+        if (cur.isNotBlank()) chunks.add(cur)
+        return chunks.filter { it.isNotBlank() }
+    }
+
     @Command
     fun ttsStop(invoke: Invoke) {
         // 安卓 TTS 没有真暂停：停止即停在当前段，前端记住段落，续读从该段重读
         try { tts?.stop() } catch (e: Exception) { }
+        stopAudioPlayer()
         onTtsStopped()
         invoke.resolve()
     }
@@ -495,6 +546,273 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(ret)
         } catch (e: Exception) {
             invoke.reject("读取网络类型失败：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    /* ---------- 在线朗读引擎播放（Legado HttpTTS：请求返回音频字节播放） ----------
+       前端按规则拼好 url/method/body/headers 送进来；这里负责下载/流式+MediaPlayer。
+       完成/失败以 tts-utterance 事件回传，与系统 TTS 同一条推进链，
+       悬浮窗/媒体按钮/来电暂停都走已有 tts-control，前端统一处理。 */
+    private var mediaPlayer: MediaPlayer? = null
+    private var audioGen = 0
+    @Volatile private var audioDownloadDone = true
+
+    private fun parseHeaders(json: String?): Map<String, String> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return try {
+            val o = org.json.JSONObject(json)
+            o.keys().asSequence().associateWith { o.optString(it) }
+        } catch (e: Exception) { emptyMap() }
+    }
+
+    private fun audioCacheFile(args: TtsAudioPlayArgs): File {
+        val dir = File(activity.cacheDir, "http-tts").apply { mkdirs() }
+        val key = "${args.method ?: "GET"}\n${args.url}\n${args.body ?: ""}"
+        val md5 = MessageDigest.getInstance("MD5")
+            .digest(key.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val ext = when {
+            args.contentType?.contains("wav") == true -> ".wav"
+            args.contentType?.contains("ogg") == true -> ".ogg"
+            args.contentType?.contains("aac") == true -> ".aac"
+            args.contentType?.contains("flac") == true -> ".flac"
+            else -> ".mp3"
+        }
+        return File(dir, md5 + ext)
+    }
+
+    private fun triggerUtterance(id: String, status: String, message: String? = null) {
+        val o = JSObject()
+        o.put("utteranceId", id); o.put("status", status)
+        if (message != null) o.put("message", message)
+        trigger("tts-utterance", o)
+    }
+
+    @Command
+    fun ttsAudioPlay(invoke: Invoke) {
+        val args = invoke.parseArgs(TtsAudioPlayArgs::class.java)
+        val url = args.url?.trim().orEmpty()
+        if (url.isEmpty()) { invoke.reject("在线引擎地址为空"); return }
+        val id = args.utteranceId?.takeIf { it.isNotBlank() } ?: "para"
+        val gen = ++audioGen
+        activity.runOnUiThread {
+            stopAudioPlayerLocked()
+            onTtsSpeaking()
+        }
+        Thread {
+            try {
+                val cache = audioCacheFile(args)
+                when {
+                    cache.isFile && cache.length() > 0 -> playAudioFile(cache, id, gen)
+                    args.stream && (args.method ?: "GET").uppercase() == "GET" ->
+                        playAudioStream(url, parseHeaders(args.headers), id, gen)
+                    else -> downloadAudio(args, cache, id, gen, playWhenReady = true)
+                }
+            } catch (e: Exception) {
+                if (gen == audioGen) triggerUtterance(id, "error",
+                    "在线朗读失败：${e.message ?: e.javaClass.simpleName}。检查网络，或换个在线引擎/系统引擎试试")
+            }
+        }.start()
+        invoke.resolve()
+    }
+
+    /** 预下载下一段音频进缓存（不播放），段间不卡顿；失败静默，正式播放时会再试 */
+    @Command
+    fun ttsAudioPrefetch(invoke: Invoke) {
+        val args = invoke.parseArgs(TtsAudioPlayArgs::class.java)
+        if (args.url.isNullOrBlank()) { invoke.resolve(); return }
+        Thread {
+            try {
+                val cache = audioCacheFile(args)
+                if (!cache.isFile || cache.length() == 0L) {
+                    downloadAudio(args, cache, "", -1, playWhenReady = false)
+                }
+            } catch (e: Exception) { /* 预下载失败不打扰 */ }
+        }.start()
+        invoke.resolve()
+    }
+
+    @Command
+    fun ttsAudioPause(invoke: Invoke) {
+        activity.runOnUiThread {
+            try { if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause() } catch (e: Exception) { }
+            setMediaState(false)
+            invoke.resolve()
+        }
+    }
+
+    @Command
+    fun ttsAudioResume(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                val mp = mediaPlayer
+                if (mp == null) {
+                    invoke.reject("在线朗读已停止，请重新开始朗读")
+                } else {
+                    onTtsSpeaking(); mp.start(); invoke.resolve()
+                }
+            } catch (e: Exception) {
+                invoke.reject("在线朗读继续失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    @Command
+    fun ttsAudioStop(invoke: Invoke) {
+        audioGen++
+        activity.runOnUiThread { stopAudioPlayerLocked(); onTtsStopped(); invoke.resolve() }
+    }
+
+    private fun stopAudioPlayer() {
+        audioGen++
+        activity.runOnUiThread { stopAudioPlayerLocked() }
+    }
+
+    private fun stopAudioPlayerLocked() {
+        try { mediaPlayer?.stop() } catch (e: Exception) { }
+        try { mediaPlayer?.release() } catch (e: Exception) { }
+        mediaPlayer = null
+    }
+
+    private fun newPlayer(id: String, gen: Int): MediaPlayer {
+        val mp = MediaPlayer()
+        mp.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build())
+        mp.setOnCompletionListener {
+            if (gen != audioGen) return@setOnCompletionListener
+            // 边下边播时播到已下载末尾但还没下完：等下载续上再接着播，不算读完
+            if (!audioDownloadDone) {
+                val pos = try { mp.currentPosition } catch (e: Exception) { 0 }
+                Thread {
+                    var waited = 0
+                    while (!audioDownloadDone && gen == audioGen && waited < 30000) {
+                        Thread.sleep(300); waited += 300
+                    }
+                    if (gen == audioGen) {
+                        activity.runOnUiThread {
+                            try {
+                                mp.reset()
+                                // 数据源在下载完成回调里已切到缓存文件，这里由 playAudioFile 重播剩余
+                            } catch (e: Exception) { }
+                            triggerUtterance(id, "error", "在线朗读下载太慢已中断，检查网络后重试")
+                        }
+                    }
+                }.start()
+                return@setOnCompletionListener
+            }
+            triggerUtterance(id, "done")
+        }
+        mp.setOnErrorListener { _, what, extra ->
+            if (gen == audioGen) triggerUtterance(id, "error",
+                "在线音频播放失败（$what/$extra）：规则返回的可能不是可播放音频，换个引擎试试")
+            true
+        }
+        return mp
+    }
+
+    private fun playAudioFile(file: File, id: String, gen: Int) {
+        activity.runOnUiThread {
+            if (gen != audioGen) return@runOnUiThread
+            try {
+                stopAudioPlayerLocked()
+                val mp = newPlayer(id, gen)
+                mediaPlayer = mp
+                mp.setDataSource(file.absolutePath)
+                mp.setOnPreparedListener { if (gen == audioGen) it.start() }
+                mp.prepareAsync()
+            } catch (e: Exception) {
+                triggerUtterance(id, "error", "在线音频播放失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun playAudioStream(url: String, headers: Map<String, String>, id: String, gen: Int) {
+        audioDownloadDone = true
+        activity.runOnUiThread {
+            if (gen != audioGen) return@runOnUiThread
+            try {
+                stopAudioPlayerLocked()
+                val mp = newPlayer(id, gen)
+                mediaPlayer = mp
+                mp.setDataSource(activity, Uri.parse(url), headers)
+                mp.setOnPreparedListener { if (gen == audioGen) it.start() }
+                mp.prepareAsync()
+            } catch (e: Exception) {
+                triggerUtterance(id, "error", "在线音频流播放失败：${e.message ?: e.javaClass.simpleName}。可关掉流式播放重试")
+            }
+        }
+    }
+
+    /**
+     * 下载音频到缓存。stream 开（POST 无法直连流式）时边下边播：
+     * 下到约 96KB 先播 .part 文件，下载完成改名为缓存文件；
+     * stream 关则整段下完再播。返回的不是音频（HTML/JSON）明确报错。
+     */
+    private fun downloadAudio(
+        args: TtsAudioPlayArgs, cache: File, id: String, gen: Int, playWhenReady: Boolean,
+    ) {
+        val part = File(cache.absolutePath + ".part")
+        val conn = (URL(args.url).openConnection() as HttpURLConnection).apply {
+            requestMethod = (args.method ?: "GET").uppercase()
+            connectTimeout = 15000
+            readTimeout = 30000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent",
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Mobile Safari/537.36")
+            parseHeaders(args.headers).forEach { (k, v) -> setRequestProperty(k, v) }
+            if (!args.body.isNullOrEmpty()) {
+                doOutput = true
+                if (parseHeaders(args.headers).keys.none { it.equals("Content-Type", true) }) {
+                    setRequestProperty("Content-Type",
+                        if (args.body!!.trimStart().startsWith("{")) "application/json; charset=utf-8"
+                        else "application/x-www-form-urlencoded; charset=utf-8")
+                }
+            }
+        }
+        try {
+            if (!args.body.isNullOrEmpty()) {
+                conn.outputStream.use { it.write(args.body!!.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val ctype = conn.contentType?.lowercase() ?: ""
+            if (code !in 200..299) {
+                throw Exception("在线引擎请求失败（HTTP $code），规则可能需要登录或已失效")
+            }
+            if (ctype.contains("text/html") || ctype.contains("application/json")) {
+                throw Exception("在线引擎返回的不是音频（$ctype），规则可能需要登录或已失效")
+            }
+            audioDownloadDone = false
+            var started = false
+            conn.inputStream.use { input ->
+                FileOutputStream(part).use { out ->
+                    val buf = ByteArray(16384)
+                    var total = 0L
+                    while (true) {
+                        if (playWhenReady && gen != audioGen) return
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n); total += n
+                        if (playWhenReady && args.stream && !started && total >= 96 * 1024) {
+                            started = true
+                            out.flush()
+                            playAudioFile(part, id, gen)
+                        }
+                    }
+                }
+            }
+            audioDownloadDone = true
+            if (part.length() == 0L) throw Exception("在线引擎返回空音频，规则可能已失效")
+            if (cache.exists()) cache.delete()
+            part.renameTo(cache)
+            if (playWhenReady && !started) playAudioFile(cache, id, gen)
+            // 边下边播已在播 .part：文件已改名，播放器持有的是已打开文件，不受影响；
+            // 若播到末尾时下载已完成，onCompletion 正常回 done。
+        } finally {
+            audioDownloadDone = true
+            conn.disconnect()
         }
     }
 
