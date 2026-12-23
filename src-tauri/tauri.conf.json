@@ -16,7 +16,7 @@
         "height": 800,
         "minHeight": 560,
         "minWidth": 360,
-        "title": "漫读",
+        "title": "Yomari",
         "width": 1100
       }
     ]
@@ -43,6 +43,6 @@
     }
   },
   "identifier": "io.github.aaa0820.mangareader",
-  "productName": "漫读",
+  "productName": "Yomari",
   "version": "1.0.1"
 }

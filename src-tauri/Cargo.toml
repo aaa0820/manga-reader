@@ -1,7 +1,7 @@
 [package]
 name = "manga-reader"
 version = "1.0.1"
-description = "漫读：开源跨平台漫画阅读器"
+description = "Yomari：开源安卓漫画 + 小说阅读器"
 authors = ["manga-reader contributors"]
 edition = "2021"
 rust-version = "1.77"
