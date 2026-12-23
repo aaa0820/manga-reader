@@ -931,74 +931,117 @@ function jsResult(ctx: Ctx, result: AnyObj): AnyObj {
   return ctx.raw ?? "";
 }
 
-/** 把 JS 切成 [前面的语句, 尾表达式]（顶层分号切分，粗略跳过字符串） */
-function splitLastStatement(code: string): [string, string] | null {
-  let depth = 0, lastSemi = -1, quote = "";
-  for (let i = 0; i < code.length; i++) {
-    const ch = code[i];
-    if (quote) {
-      if (ch === "\\") i++;
-      else if (ch === quote) quote = "";
-      continue;
+/** JS 扫描跳过字符串/注释/正则字面量，返回跳过后的下标（不是则 -1）。
+ *  prevSig 是前一个有效字符（判 / 是正则还是除法）。书源 JS 里正则
+ *  字面量常含引号/括号（如文库 /".+(?=")/gi），不跳过会把扫描状态
+ *  带偏：尾表达式切分失效、await 变换误判（真机文库发现页复现）。 */
+function skipJsLiteral(code: string, i: number, prevSig: string): number {
+  const ch = code[i];
+  if (ch === '"' || ch === "'" || ch === "`") {
+    for (let j = i + 1; j < code.length; j++) {
+      if (code[j] === "\\") j++;
+      else if (code[j] === ch) return j + 1;
+      else if (ch !== "`" && code[j] === "\n") return j; // 未闭合，按行尾止
     }
-    if (ch === '"' || ch === "'" || ch === "`") quote = ch;
-    else if ("([{".includes(ch)) depth++;
+    return code.length;
+  }
+  if (ch === "/" && code[i + 1] === "/") {
+    const nl = code.indexOf("\n", i);
+    return nl < 0 ? code.length : nl;
+  }
+  if (ch === "/" && code[i + 1] === "*") {
+    const end = code.indexOf("*/", i + 2);
+    return end < 0 ? code.length : end + 2;
+  }
+  if (ch === "/") {
+    // 前一个有效字符是标识符/数字/) ] } 时是除法；关键字后是正则
+    const prevWord = code.slice(0, i).match(/([A-Za-z_$][\w$]*)\s*$/)?.[1] ?? "";
+    const regexAfterKeyword = /^(return|typeof|case|delete|void|in|of|instanceof|new|yield|await|else|do)$/.test(prevWord);
+    if (!regexAfterKeyword && /[\w$)\]}]/.test(prevSig)) return -1;
+    let inClass = false;
+    for (let j = i + 1; j < code.length; j++) {
+      const c = code[j];
+      if (c === "\\") j++;
+      else if (c === "[") inClass = true;
+      else if (c === "]") inClass = false;
+      else if (c === "/" && !inClass) {
+        let k = j + 1;
+        while (k < code.length && /[a-z]/i.test(code[k])) k++; // flags
+        return k;
+      } else if (c === "\n") return -1; // 正则不能跨行，是除法
+    }
+    return -1;
+  }
+  return -1;
+}
+
+/** 把 JS 切成 [前面的语句, 尾表达式]（顶层分号/换行切分，跳过字符串/正则）。
+ *  文库 exploreUrl 全靠换行分句、无分号，尾行 JSON.stringify(res) 是
+ *  返回值：只认分号会切不出尾表达式，runJs 返回 undefined、发现页为空。 */
+function splitLastStatement(code: string): [string, string] | null {
+  let depth = 0, lastSemi = -1, lastNl = -1, prevSig = "";
+  for (let i = 0; i < code.length; i++) {
+    const skip = skipJsLiteral(code, i, prevSig);
+    if (skip > i) { if (!(code[i] === "/" && (code[i + 1] === "/" || code[i + 1] === "*"))) prevSig = ")"; i = skip - 1; continue; }
+    const ch = code[i];
+    if ("([{".includes(ch)) depth++;
     else if (")]}".includes(ch)) depth--;
     else if (ch === ";" && depth === 0) lastSemi = i;
+    else if (ch === "\n" && depth === 0 && !/[(,+\-*/%=<>!&|?:.]/.test(prevSig)) lastNl = i;
+    if (!/\s/.test(ch)) prevSig = ch;
   }
-  if (lastSemi < 0) return null;
-  const tail = code.slice(lastSemi + 1).trim();
+  // 优先用更靠后的边界；换行边界要求尾部是单行表达式（非续行/语句头）
+  let boundary = lastSemi;
+  if (lastNl > lastSemi) {
+    const tailAfterNl = code.slice(lastNl + 1).trim();
+    if (tailAfterNl && !tailAfterNl.includes("\n")
+      && !/^[.})\],+\-*/%=<>!&|?:]/.test(tailAfterNl)) boundary = lastNl;
+  }
+  if (boundary < 0) return null;
+  const tail = code.slice(boundary + 1).trim().replace(/;$/, "");
   if (!tail || /^(var|let|const|if|for|while|do|switch|try|function|class|})\b/.test(tail)) {
     return null;
   }
-  return [code.slice(0, lastSemi), tail];
+  return [code.slice(0, boundary), tail];
 }
 
 /** Legado 的 java.ajax/connect/post 等是同步返回，宿主里是 async。
  *  书源同步用返回值（content=java.ajax(...) 后立刻 content.indexOf）
  *  时自动补 await：把未 await 的调用包成 (await java.ajax(...))。
- *  扫描时跳过字符串/注释，已写 await 的不动。 */
+ *  单遍扫描跳过字符串/注释/正则，已写 await 的不动。 */
 function awaitAsyncJava(code: string): string {
-  const re = /\bjava\.(ajax|ajaxAll|connect|post|head|importScript|cacheFile|downloadFile)\s*\(/g;
-  let out = "", last = 0, m: RegExpExecArray | null;
-  const inStringOrComment = (idx: number): boolean => {
-    let q = "";
-    for (let i = 0; i < idx; i++) {
-      const c = code[i];
-      if (q) { if (c === "\\") i++; else if (c === q) q = ""; }
-      else if (c === '"' || c === "'" || c === "`") q = c;
-      else if (c === "/" && code[i + 1] === "/") {
-        const nl = code.indexOf("\n", i);
-        if (nl < 0 || nl > idx) return true;
-        i = nl;
-      } else if (c === "/" && code[i + 1] === "*") {
-        const end = code.indexOf("*/", i + 2);
-        if (end < 0 || end > idx) return true;
-        i = end + 1;
+  const callRe = /^java\.(ajax|ajaxAll|connect|post|head|importScript|cacheFile|downloadFile)\s*\(/;
+  let out = "", prevSig = "";
+  for (let i = 0; i < code.length; i++) {
+    const skip = skipJsLiteral(code, i, prevSig);
+    if (skip > i) { out += code.slice(i, skip); if (!(code[i] === "/" && (code[i + 1] === "/" || code[i + 1] === "*"))) prevSig = ")"; i = skip - 1; continue; }
+    const m = (i === 0 || !/[\w$.]/.test(code[i - 1]))
+      ? code.slice(i).match(callRe) : null;
+    if (m && !/\bawait\s*$/.test(out.slice(-12))) {
+      // 找匹配的右括号（跳过字符串/正则）
+      let depth = 0, end = -1, p = "";
+      for (let j = i + m[0].length - 1; j < code.length; j++) {
+        const s2 = skipJsLiteral(code, j, p);
+        if (s2 > j) { if (!(code[j] === "/" && (code[j + 1] === "/" || code[j + 1] === "*"))) p = ")"; j = s2 - 1; continue; }
+        const c = code[j];
+        if (c === "(") depth++;
+        else if (c === ")" && --depth === 0) { end = j; break; }
+        if (!/\s/.test(c)) p = c;
+      }
+      if (end > i) {
+        out += "(await " + code.slice(i, end + 1) + ")";
+        i = end;
+        prevSig = ")";
+        continue;
       }
     }
-    return q !== "";
-  };
-  while ((m = re.exec(code))) {
-    const start = m.index;
-    if (inStringOrComment(start)) continue;
-    if (/\bawait\s*$/.test(code.slice(Math.max(0, start - 12), start))) continue;
-    // 找匹配的右括号（跳过字符串）
-    let depth = 0, q = "", end = -1;
-    for (let i = start + m[0].length - 1; i < code.length; i++) {
-      const c = code[i];
-      if (q) { if (c === "\\") i++; else if (c === q) q = ""; continue; }
-      if (c === '"' || c === "'" || c === "`") q = c;
-      else if (c === "(") depth++;
-      else if (c === ")" && --depth === 0) { end = i; break; }
-    }
-    if (end < 0) break;
-    out += code.slice(last, start) + "(await " + code.slice(start, end + 1) + ")";
-    last = end + 1;
-    re.lastIndex = end + 1;
+    out += code[i];
+    if (!/\s/.test(code[i])) prevSig = code[i];
   }
-  return out + code.slice(last);
+  return out;
 }
+
+let runJsDepth = 0;
 
 async function runJs(rawCode: string, ctx: Ctx, result: AnyObj): Promise<AnyObj> {
   const code = awaitAsyncJava(rawCode);
@@ -1051,13 +1094,30 @@ async function runJs(rawCode: string, ctx: Ctx, result: AnyObj): Promise<AnyObj>
       } else fn = compile(body);
     }
   }
-  return fn(
-    jsResult(ctx, result), ctx.baseUrl, ctx.java, ctx.key ?? "", ctx.page ?? 1,
-    ctx.book ?? {}, source, ctx.chapter ?? {}, cookie, cache,
-    ctx.title ?? ctx.chapter?.title ?? "", ctx.raw ?? "",
-    ctx.chapter?.nextChapterUrl ?? "", makePackages(ctx), dollar,
-  );
+  // 递归保护：java.ajax -> fetchRaw -> header/UrlOption JS -> java.ajax
+  // 这类互调成环时深度失控会爆栈（Maximum call stack size exceeded），
+  // 超限报可读错误。正常链路深度个位数，40 足够宽。
+  if (runJsDepth >= 40) {
+    throw new Error("书源 JS 嵌套调用过深（疑似 java.ajax/header 脚本互调成环），已中止");
+  }
+  runJsDepth++;
+  try {
+    return await fn(
+      jsResult(ctx, result), ctx.baseUrl, ctx.java, ctx.key ?? "", ctx.page ?? 1,
+      ctx.book ?? {}, source, ctx.chapter ?? {}, cookie, cache,
+      ctx.title ?? ctx.chapter?.title ?? "", ctx.raw ?? "",
+      ctx.chapter?.nextChapterUrl ?? "", makePackages(ctx), dollar,
+    );
+  } catch (e) {
+    if (e instanceof RangeError) {
+      throw new Error(`书源 JS 执行爆栈（${e.message}）：源脚本正则/递归在当前页面数据下失控`);
+    }
+    throw e;
+  } finally {
+    runJsDepth--;
+  }
 }
+
 
 /** JS 返回值 -> 字符串列表（元素/集合/对象都尽量转可读文本） */
 function jsValueToStrings(v: AnyObj): string[] {
@@ -1208,7 +1268,13 @@ function evalRuleListSync(rule: string, ctx: Ctx): string[] | null {
 }
 
 /** 执行一条规则，返回字符串列表 */
+let ruleDepth = 0;
 async function evalRuleList(rule: string, ctx: Ctx): Promise<string[]> {
+  if (ruleDepth >= 100) throw new Error("书源规则嵌套过深，已中止");
+  ruleDepth++;
+  try { return await evalRuleListInner(rule, ctx); } finally { ruleDepth--; }
+}
+async function evalRuleListInner(rule: string, ctx: Ctx): Promise<string[]> {
   rule = (rule ?? "").trim();
   if (!rule) return [];
   const sync = evalRuleListSync(rule, ctx);
@@ -1359,6 +1425,11 @@ function evalElementsSync(rule: string, ctx: Ctx): Ctx[] | null {
 
 /** 列表规则：返回元素/JSON 对象/正则匹配组数组（支持 @js 列表） */
 async function evalElements(rule: string, ctx: Ctx): Promise<Ctx[]> {
+  if (ruleDepth >= 100) throw new Error("书源规则嵌套过深，已中止");
+  ruleDepth++;
+  try { return await evalElementsInner(rule, ctx); } finally { ruleDepth--; }
+}
+async function evalElementsInner(rule: string, ctx: Ctx): Promise<Ctx[]> {
   rule = (rule ?? "").trim();
   if (!rule) return [];
   const sync = evalElementsSync(rule, ctx);
