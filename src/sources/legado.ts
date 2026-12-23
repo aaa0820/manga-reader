@@ -461,15 +461,42 @@ function makeDollar(ctx: Ctx): AnyObj {
   // $.ajax/get/post：异步（Promise + success/error 回调都支持）
   const ajax = (opts: AnyObj, maybeCb?: AnyObj) => {
     const o = typeof opts === "string" ? { url: opts, success: maybeCb } : (opts ?? {});
-    const method = String(o.type ?? o.method ?? "GET").toUpperCase();
+    const explicitMethod = o.type ?? o.method;
+    const method = String(explicitMethod ?? "GET").toUpperCase();
     let url = String(o.url ?? "");
+    const contentType = typeof o.contentType === "string" ? o.contentType : undefined;
+    let body: string | undefined;
     if (o.data != null) {
-      const dataStr = typeof o.data === "string" ? o.data : $.param(o.data);
-      if (method === "GET") url += (url.includes("?") ? "&" : "?") + dataStr;
+      // jQuery 语义：GET/HEAD 把 data 拼进 query，其余方法把 data 作请求体
+      // （对象默认表单编码，contentType 含 json 时 JSON 序列化，字符串原样）。
+      // 旧实现 POST 只算了 dataStr 却从不发送，登录/搜索类 POST 源会静默丢参数。
+      if (method === "GET" || method === "HEAD") {
+        const dataStr = typeof o.data === "string" ? o.data : $.param(o.data);
+        if (dataStr) url += (url.includes("?") ? "&" : "?") + dataStr;
+      } else if (typeof o.data === "string") {
+        body = o.data;
+      } else if (contentType?.includes("json")) {
+        body = JSON.stringify(o.data);
+      } else {
+        body = $.param(o.data);
+      }
+    }
+    const headers: Record<string, string> = { ...(o.headers ?? {}) };
+    if (body !== undefined && o.contentType !== false &&
+        !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+      headers["Content-Type"] = contentType ?? "application/x-www-form-urlencoded; charset=UTF-8";
     }
     const p = (async () => {
-      const c = await fetchCtx(url, ctx, ctx.sourceJson ?? { bookSourceName: "", bookSourceUrl: ctx.baseUrl });
-      const text = c.raw ?? "";
+      const r = await fetchRaw(
+        url, ctx,
+        ctx.sourceJson ?? { bookSourceName: "", bookSourceUrl: ctx.baseUrl },
+        // 没显式写 method 时不覆盖 URL ,{method:...} 后缀解析出的值
+        { method: explicitMethod ? method : undefined, body, headers },
+      );
+      if (r.status < 200 || r.status >= 400) {
+        throw new Error(`请求失败（HTTP ${r.status}）：${r.url}`);
+      }
+      const text = r.body ?? "";
       let data: AnyObj = text;
       if (o.dataType === "json") { try { data = JSON.parse(text); } catch { /* 原文 */ } }
       o.success?.(data, "success");
@@ -480,10 +507,10 @@ function makeDollar(ctx: Ctx): AnyObj {
     return p;
   };
   $.ajax = ajax;
-  $.get = (url: string, data?: AnyObj, cb?: AnyObj) =>
-    ajax({ url, data: typeof data === "function" ? undefined : data, success: typeof data === "function" ? data : cb });
-  $.post = (url: string, data?: AnyObj, cb?: AnyObj) =>
-    ajax({ url, method: "POST", data: typeof data === "function" ? undefined : data, success: typeof data === "function" ? data : cb });
+  $.get = (url: string, data?: AnyObj, cb?: AnyObj, dataType?: string) =>
+    ajax({ url, data: typeof data === "function" ? undefined : data, success: typeof data === "function" ? data : cb, dataType });
+  $.post = (url: string, data?: AnyObj, cb?: AnyObj, dataType?: string) =>
+    ajax({ url, method: "POST", data: typeof data === "function" ? undefined : data, success: typeof data === "function" ? data : cb, dataType });
   $.getJSON = (url: string, cb?: AnyObj) => ajax({ url, dataType: "json", success: cb });
   return $;
 }
