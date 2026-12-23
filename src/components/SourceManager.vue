@@ -82,8 +82,8 @@ const menuUp = ref(false);
 function toggleMenu(e: MouseEvent, card: SourceCard) {
   if (menuId.value === card.id) { menuId.value = null; return; }
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  const menuH = 270; // 6 项菜单约高
-  menuUp.value = window.innerHeight - rect.bottom < menuH && rect.top > menuH;
+  const menuH = 380; // 6 项菜单实测约 310 + 底栏约 70，估小了删除会被底栏盖住
+  menuUp.value = window.innerHeight - rect.bottom < menuH && rect.top > 320;
   menuId.value = card.id;
   confirmRemoveId.value = null;
 }
@@ -985,6 +985,7 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
 .src-swipe { position: relative; border-radius: 18px; overflow: hidden; }
 /* ⋮菜单打开时放开裁剪并抬到相邻卡片之上，否则菜单被卡片底边切掉 */
 .src-swipe.menu-open { overflow: visible; z-index: 30; }
+.src-swipe.menu-open .src-swipe-del { display: none; }
 .src-swipe .src-card { position: relative; z-index: 1; touch-action: pan-y; transition: transform .22s ease; }
 .src-swipe .src-card.swiping { transition: none; }
 .src-swipe-del {

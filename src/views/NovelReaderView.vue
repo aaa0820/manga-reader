@@ -217,7 +217,9 @@ function saveProgress(para: number) {
 }
 
 async function load(force = false) {
-  loading.value = true; error.value = ""; paragraphs.value = []; stopAuto();
+  // 不先清正文/亮「加载中」：下一章已预缓存时同步换章，章末翻页不闪空白；
+  // 确认缓存未命中要联网时才进加载态（见下方）。
+  error.value = ""; stopAuto();
   let ttsResume = false;
   try {
     const k = `novel-tts-resume:${props.sourceId}:${props.mangaId}:${props.chapter.id}`;
@@ -228,6 +230,7 @@ async function load(force = false) {
     let paras: string[] | null = null;
     if (!force) { try { const c = localStorage.getItem(cacheKey(props.chapter.id)); if (c) paras = JSON.parse(c); } catch {} }
     if (!paras) {
+      loading.value = true; paragraphs.value = [];
       const source = getSource(props.sourceId);
       if (!source.chapterText) throw new Error("这个源不支持小说正文");
       paras = (await source.chapterText(props.chapter.id, props.mangaId)).paragraphs;
@@ -355,7 +358,9 @@ function settle(commit: boolean, velocity = 0) {
   phase.value = "settle";
   const token = ++settleToken;
   const durMs = settleMs.value;
-  const yFrom = dragY, yTo = settings.animation === "simulation" ? (dragY <= viewport.value.h / 2 ? 6 : viewport.value.h - 6) : viewport.value.h / 2;
+  // 仿真收尾触点 Y 停在 62%/38% 高度（折线浅斜整页卷起），绝不推到页角：ty→cy 时中点法
+  // c2y 分母 (cy-my)→0 爆到数千 px，背面裁剪多边形自交、文字碎片满屏（真机录屏）。
+  const yFrom = dragY, yTo = settings.animation === "simulation" ? viewport.value.h * (dragY <= viewport.value.h / 2 ? 0.38 : 0.62) : viewport.value.h / 2;
   let t0 = 0;
   const step = (t: number) => {
     if (token !== settleToken || phase.value !== "settle") return;
@@ -536,7 +541,8 @@ function drawCurlDom() {
   // 触摸点（下一页坐标系）：页角被拖走 lift px，Y 跟手指
   let tx = Math.max(-W * 0.4, Math.min(W - 0.1, W - lift));
   let ty = Math.max(1, Math.min(H - 1, dragY));
-  if (cornerY === 0) ty = Math.min(ty, H * 0.94); else ty = Math.max(ty, H * 0.06);
+  // 触点与页角 Y 至少隔 12% 高度（跟手拖到贴边也钳）：太近折线角度极端、c2y 爆炸
+  if (cornerY === 0) ty = Math.max(H * 0.12, Math.min(ty, H * 0.94)); else ty = Math.min(H * 0.88, Math.max(ty, H * 0.06));
   const cx = W, cy = cornerY;
   // 中点法求贝塞尔控制点/起点（折线是触摸点与页角连线的垂直平分线弯曲版）
   let mx = (tx + cx) / 2, my = (ty + cy) / 2;
@@ -612,7 +618,7 @@ function drawCurlDom() {
   let nx = cornerPt.x - foldMid.x, ny = cornerPt.y - foldMid.y;
   const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl; // 法线指向卷起区（下层一侧）
   const angle = Math.atan2(ny, nx);
-  const bandW = Math.max(36, Math.min(130, lift * 0.55));
+  const bandW = Math.max(30, Math.min(88, lift * 0.4));
   const place = (el: HTMLElement | null, offset: number, width: number, opacity: number) => {
     if (!el) return;
     el.style.width = `${width.toFixed(0)}px`;

@@ -30,7 +30,7 @@ const REPO = "aaa0820/yomari";
 export const REPO_URL = `https://github.com/${REPO}`;
 
 const STATE_KEY = "manga-reader:app-update";
-const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const AUTO_CHECK_INTERVAL_MS = 0; // 每次启动都查：version.json 只有一百多字节，24h 间隔会让新版迟迟不弹
 
 export interface AppUpdateInfo {
   kind: "release" | "build";
@@ -344,7 +344,7 @@ export function closeUpdatePopup() {
   updatePopupState.show = false;
 }
 
-/** 启动自动检查（设置开启、距上次检查 ≥24h 才联网查）：
+/** 启动自动检查（设置开启时每次启动联网查）：
  *  缓存里已有新版且没被稍后/跳过时直接弹窗（稍后过的次日也靠这条再弹）；
  *  发现新版弹窗，失败/限流静默不弹。 */
 export async function maybeAutoCheckAppUpdate() {
@@ -418,8 +418,11 @@ export async function openInstallSettings(): Promise<void> {
 
 /** 下载并安装：进度实时更新到 updateDownloadState，失败 phase=failed 可重试 */
 export async function downloadAndInstallUpdate(): Promise<void> {
-  const info = appUpdateState.latest;
   if (updateDownloadState.phase === "downloading") return;
+  // 下载前先联网刷新版本信息：缓存的 latest 可能已落后于 Release 的 latest 包，
+  // 拿旧大小/哈希校验新包必然对不上（v244 缓存 #248、包已是 #249 时真机复现）。
+  let info = appUpdateState.latest;
+  try { info = await checkAppUpdate(); } catch { /* 刷新失败用缓存继续 */ }
   updateDownloadState.phase = "downloading";
   updateDownloadState.percent = 0;
   updateDownloadState.downloaded = 0;
