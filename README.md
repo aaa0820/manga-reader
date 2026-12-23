@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="app-icon.png" width="112" alt="漫读图标" />
+<img src="app-icon.png" width="112" alt="Yomari 图标" />
 
-# 漫读
+# Yomari
 
 ### 轻量、好看、能自己扩展的开源安卓漫画 + 小说阅读器
 
@@ -10,24 +10,24 @@
 Free and open-source manga & novel reader for Android — Venera JS sources + Legado book sources, built with Tauri 2 + Rust.<br/>
 Tauri 2 + Rust + Vue 3 构建，APK 约 11 MB
 
-[![最新版下载](https://img.shields.io/badge/下载最新版-APK-2f7cf6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-arm64.apk)
-[![GitHub Release](https://img.shields.io/github/v/release/aaa0820/manga-reader?label=Release&style=for-the-badge)](https://github.com/aaa0820/manga-reader/releases/tag/latest)
+[![最新版下载](https://img.shields.io/badge/下载最新版-APK-2f7cf6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/aaa0820/yomari/releases/download/latest/yomari-arm64.apk)
+[![GitHub Release](https://img.shields.io/github/v/release/aaa0820/yomari?label=Release&style=for-the-badge)](https://github.com/aaa0820/yomari/releases/tag/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Android%20arm64-3ddc84?style=for-the-badge&logo=android&logoColor=white)](#下载)
-[![GitHub stars](https://img.shields.io/github/stars/aaa0820/manga-reader?style=for-the-badge&logo=github)](https://github.com/aaa0820/manga-reader/stargazers)
-[![GitHub downloads](https://img.shields.io/github/downloads/aaa0820/manga-reader/total?style=for-the-badge&logo=github&label=Downloads)](https://github.com/aaa0820/manga-reader/releases)
+[![GitHub stars](https://img.shields.io/github/stars/aaa0820/yomari?style=for-the-badge&logo=github)](https://github.com/aaa0820/yomari/stargazers)
+[![GitHub downloads](https://img.shields.io/github/downloads/aaa0820/yomari/total?style=for-the-badge&logo=github&label=Downloads)](https://github.com/aaa0820/yomari/releases)
 
-**[⬇️ 点此下载最新版 APK](https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-arm64.apk)**　·　[查看 Release](https://github.com/aaa0820/manga-reader/releases/tag/latest)　·　[功能清单](FEATURES.md)
+**[⬇️ 点此下载最新版 APK](https://github.com/aaa0820/yomari/releases/download/latest/yomari-arm64.apk)**　·　[查看 Release](https://github.com/aaa0820/yomari/releases/tag/latest)　·　[功能清单](FEATURES.md)
 
 </div>
 
 ---
 
-> **漫读本身不提供、不内置任何漫画或小说内容，也不内置漫画源、书源或源库地址。**
+> **Yomari 本身不提供、不内置任何漫画或小说内容，也不内置漫画源、书源或源库地址。**
 > 它只是一个阅读器：在线漫画通过你自己添加的 JS 源插件获取，在线小说通过你自己导入的 Legado / 阅读书源获取，本地文件由你从设备导入。
 > 请只添加你有权使用的来源，并遵守当地法律法规与原站规则。
 
-## 为什么用漫读？
+## 为什么用 Yomari？
 
 - **小而快**：Tauri 2 + Rust 核心，安卓 arm64 安装包约 11 MB；页面状态缓存让返回详情、首页不用重新加载。
 - **好看顺手**：浅色大圆角、毛玻璃、风格色与封面动态取色；首页全幅轮播、书架最近阅读大封面、阅读器上下栏随封面变色。
@@ -55,7 +55,7 @@ Tauri 2 + Rust + Vue 3 构建，APK 约 11 MB
 
 | 平台 | 下载 | 说明 |
 |---|---|---|
-| Android（arm64） | **[manga-reader-arm64.apk](https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-arm64.apk)** | 固定直链，免登录、不用解压，永远指向最新版 |
+| Android（arm64） | **[yomari-arm64.apk](https://github.com/aaa0820/yomari/releases/download/latest/yomari-arm64.apk)** | 固定直链，免登录、不用解压，永远指向最新版 |
 
 - 每次推送 `main` 并构建成功后，Release「latest」自动滚动更新；版本号随构建自动递增（`1.0.<Build 号>`）。
 - **升级请直接覆盖安装，不要卸载**，书架、源和设置会保留。
@@ -131,7 +131,7 @@ Tauri 2 + Rust + Vue 3 构建，APK 约 11 MB
 
 ## 源插件说明（漫画源 + 小说书源）
 
-漫读的在线能力全部来自用户自己添加的源：漫画是 **JS 源插件**（兼容层尽量兼容 **Venera** 的 JS 源格式），小说是 **Legado / 阅读书源**（JSON 规则）：
+Yomari 的在线能力全部来自用户自己添加的源：漫画是 **JS 源插件**（兼容层尽量兼容 **Venera** 的 JS 源格式），小说是 **Legado / 阅读书源**（JSON 规则）：
 
 - **不内置源、不内置源库**：首次打开插件仓库/书源管理为空，由你粘贴自己的源配置库 `index.json` 地址或导入书源 JSON 添加；已添加的地址会被保存，可添加多个源库。
 - 插件仓库支持源的安装、更新、卸载；源管理支持源设置编辑（选项/输入/开关）、置顶、启停、筛选与成人源标记。
@@ -197,7 +197,7 @@ npm run tauri android build
 
 ## 免责声明
 
-漫读仅为通用阅读工具，不提供、不存储、不分发任何漫画或小说内容，也不内置任何漫画源或书源。
+Yomari 仅为通用阅读工具，不提供、不存储、不分发任何漫画或小说内容，也不内置任何漫画源或书源。
 用户通过第三方源插件或本地导入获取的内容，其合法性与版权责任由用户自行承担；
 请支持正版，尊重作者与译者的劳动成果。
 
@@ -207,4 +207,4 @@ npm run tauri android build
 
 ## 开源协议
 
-[MIT](LICENSE) © 漫读贡献者
+[MIT](LICENSE) © Yomari 贡献者
