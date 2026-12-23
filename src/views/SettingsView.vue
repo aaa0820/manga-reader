@@ -1281,7 +1281,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
       </template>
 
       <!-- 笔记：书签备注真列表 -->
-      <template v-if="sub === 'notes'">
+      <template v-else-if="sub === 'notes'">
         <section v-if="sortedNotes.length" class="set-menu-card profile-achievements me-list">
           <div v-for="n in sortedNotes" :key="n.id" class="profile-achievement">
             <span class="profile-achievement-icon"><Icon name="bookmark" :size="18" /></span>
@@ -1297,7 +1297,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
       </template>
 
       <!-- 作者管理：统计/书签里真有的作者 -->
-      <template v-if="sub === 'authors'">
+      <template v-else-if="sub === 'authors'">
         <section class="set-menu-card profile-achievements me-list">
           <div v-for="a in authorRows" :key="a.name" class="profile-achievement">
             <span class="profile-achievement-icon"><Icon name="user" :size="18" /></span>
@@ -1311,7 +1311,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
       </template>
 
       <!-- 外观与首页 -->
-      <template v-if="sub === 'appearanceHome'">
+      <template v-else-if="sub === 'appearanceHome'">
         <!-- 实时预览卡（照 Koreplay 主题页）：风格色/深浅/圆角/玻璃改动立刻可见 -->
         <section class="appearance-preview" aria-label="外观预览">
           <div class="appearance-preview-head">
@@ -2095,7 +2095,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           <div class="set-row set-row-stack">
             <span class="set-icon"><Icon name="database" :size="18" /></span>
             <span class="set-main"><span class="set-title">图片缓存上限</span></span>
-            <div class="segmented segmented-wrap">
+            <div class="segmented segmented-wrap segmented-5">
               <button v-for="mb in [0, 256, 512, 1024, 2048]" :key="mb"
                 :class="{ active: settings.imageCacheLimitMb === mb }"
                 @click="updateSettings({ imageCacheLimitMb: mb }); void trimCacheToLimit().then(() => refreshStorage())">{{ mb === 0 ? "不限" : mb >= 1024 ? `${mb / 1024}GB` : `${mb}MB` }}</button>
@@ -2202,11 +2202,15 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
         </section>
 
-        <section class="set-card about-card">
+        <!-- 有新版/下载中才出现的下载区，与上方检查更新是同一入口 -->
+        <section
+          v-if="updateInfo?.isNewer || ['downloading', 'needPermission', 'installerOpened', 'failed'].includes(updateDownloadState.phase)"
+          class="set-card about-card"
+        >
           <div class="set-row">
             <span class="set-icon"><Icon name="download" :size="18" /></span>
             <span class="set-main">
-              <span class="set-title">应用内更新</span>
+              <span class="set-title">下载新版</span>
               <button class="update-copy-link" @click="copyUpdateLink">复制直链</button>
             </span>
             <button
