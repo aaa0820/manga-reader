@@ -93,8 +93,8 @@ jobs:
           grep -n '"version"' src-tauri/tauri.conf.json
           grep -n 'versionCode' src-tauri/tauri.conf.json
 
-      - name: Generate icons
-        run: npx tauri icon app-icon.svg
+      # 图标已提交在 src-tauri/icons（adaptive 前景手工内缩到安全区、背景米色），
+      # 不要用 tauri icon 重新生成，会把前景内缩和背景色覆盖掉。
 
       - name: Initialize Android project
         run: npx tauri android init --ci
@@ -333,7 +333,7 @@ jobs:
 
   # 安卓 都成功才发 Release：滚动更新固定 tag「latest」，
   # 下载直链永远不变、免登录、不用解压：
-  # https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-arm64.apk
+  # https://github.com/aaa0820/yomari/releases/download/latest/yomari-arm64.apk
   release:
     name: Publish Release (latest)
     needs: [android]
@@ -355,12 +355,12 @@ jobs:
           if [ -z "$APK" ]; then echo "产物缺失"; find artifacts -type f; exit 1; fi
           ls -lh "$APK"
           {
-            echo "漫读 v1.0.${{ github.run_number }} · Build #${{ github.run_number }} · commit ${{ github.sha }}"
+            echo "Yomari v1.0.${{ github.run_number }} · Build #${{ github.run_number }} · commit ${{ github.sha }}"
             echo "run_id: ${{ github.run_id }}"
             echo ""
-            echo "安卓：下载 manga-reader-arm64.apk 直接安装（arm64 release 小包，覆盖安装别卸载，数据保留）。"
+            echo "安卓：下载 yomari-arm64.apk 直接安装（arm64 release 小包，覆盖安装别卸载，数据保留）。"
             echo ""
-            echo "固定直链（永远是最新版）：https://github.com/${{ github.repository }}/releases/download/latest/manga-reader-arm64.apk"
+            echo "固定直链（永远是最新版）：https://github.com/${{ github.repository }}/releases/download/latest/yomari-arm64.apk"
           } > notes.md
           # version.json 随 Release 发布：App 查更新走固定直链读它，
           # 不经 GitHub API（未登录限流 60 次/小时/IP，VPN 共享出口必被限，
@@ -372,7 +372,8 @@ jobs:
             "$SIZE" "$SHA256" "$(date -u +%FT%TZ)" > version.json
           cat version.json
           gh release delete latest --repo "${{ github.repository }}" --cleanup-tag --yes || true
-          gh release create latest "$APK" version.json \
+          cp "$APK" "$(dirname "$APK")/yomari-arm64.apk"
+          gh release create latest "$APK" "$(dirname "$APK")/yomari-arm64.apk" version.json \
             --repo "${{ github.repository }}" \
             --title "Build #${{ github.run_number }}" \
             --notes-file notes.md \
