@@ -33,6 +33,7 @@
  */
 import { applyWebLoginUa, httpRequest, nativeHttpRequest } from "../platform";
 import { registerImageConfig } from "../imageConfig";
+import { cleanTags } from "../tags";
 import { hashBytes, hmacBytes } from "./convert";
 import type {
   Chapter, ChapterText, ExploreSection, MangaDetail, MangaSource, MangaSummary,
@@ -2450,15 +2451,7 @@ function absUrl(v: string, base: string): string {
 
 /** kind 标签拆分：不拆「总字数:9.9 万」这类带空格的词 */
 function splitKind(kind: string): string[] {
-  const out: string[] = [];
-  for (const part of kind.split(/[,，、|/\n]+/)) {
-    for (const tok of part.trim().split(/\s+/).filter(Boolean)) {
-      const prev = out[out.length - 1];
-      if (prev && (/[:：\d]$/.test(prev) || /^[万千百亿字]$/.test(tok))) out[out.length - 1] = prev + tok;
-      else out.push(tok);
-    }
-  }
-  return out;
+  return cleanTags([kind]);
 }
 
 /**

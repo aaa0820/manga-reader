@@ -22,6 +22,7 @@ import type { ChapterHint, SwitchOutcome } from "../switchSource";
 import { registerBackHandler } from "../back";
 import { getPageCache, setPageCache } from "../pageCache";
 import { readingStats, formatDuration } from "../stats";
+import { cleanTags } from "../tags";
 
 const props = defineProps<{ sourceId: string; mangaId: string }>();
 const emit = defineEmits<{
@@ -36,6 +37,8 @@ const emit = defineEmits<{
 }>();
 
 const detail = ref<MangaDetail | null>(null);
+/** 标签渲染前再清洗一遍：本地书/旧缓存的凌乱标签也受益 */
+const detailTags = computed(() => cleanTags(detail.value?.tags));
 const chapters = ref<Chapter[]>([]);
 const loading = ref(true);
 const error = ref("");
@@ -183,6 +186,21 @@ const latestChapterTitle = computed(() => chapters.value[chapters.value.length -
 const readDuration = computed(() => {
   const b = Object.values(readingStats.books).find(x => x.sourceId === props.sourceId && x.mangaId === props.mangaId);
   return b?.seconds ? formatDuration(b.seconds) : "";
+});
+/** 全书字数胶囊：优先源标签里的字数（清洗前原始值），其次章节字数求和（覆盖过半才算） */
+const wordCountLabel = computed(() => {
+  for (const t of detail.value?.tags ?? []) {
+    const m = String(t).match(/(?:总?字数|words?)\s*[:：]?\s*([\d,.]+)\s*(万|w)?/i);
+    if (m) {
+      const n = parseFloat(m[1].replace(/,/g, ""));
+      if (n > 0) return `${Math.round(m[2] ? n * 10000 : n)}字`;
+    }
+  }
+  const withWc = chapters.value.filter((c) => c.wordCount);
+  if (withWc.length && withWc.length >= chapters.value.length / 2) {
+    return `${withWc.reduce((s, c) => s + (c.wordCount ?? 0), 0)}字`;
+  }
+  return "";
 });
 /** 进度章节及之前的都算已读（列表变灰），进度章本身高亮。 */
 const progressIdx = computed(() =>
@@ -587,7 +605,7 @@ onMounted(() => {
 <template>
   <div
     class="detail-page"
-    :class="{ 'manga-detail-page': !isNovel, scrolled: detailScrolled, 'no-cover-color': !coverRgb }"
+    :class="{ 'manga-detail-page': !isNovel, 'novel-detail-page': isNovel, scrolled: detailScrolled, 'no-cover-color': !coverRgb }"
     :style="coverRgb ? { '--detail-rgb': coverRgb } : undefined"
     @click="menuOpen = false"
   >
@@ -637,15 +655,15 @@ onMounted(() => {
         </div>
         <div class="novel-detail-info">
           <h1>{{ detail.title }}</h1>
-          <div class="novel-detail-author">{{ detail.author ?? "作者未知" }}<template v-if="readDuration"> · 阅读时长 {{ readDuration }}</template></div>
+          <div class="novel-detail-author">{{ detail.author ?? "作者未知" }}<template v-if="statusLabel"> · {{ statusLabel }}</template></div>
           <div v-if="latestChapterTitle" class="novel-detail-latest">最新：{{ latestChapterTitle }}</div>
+          <div v-if="readDuration" class="novel-detail-duration">阅读时长: {{ readDuration }}</div>
+          <div v-if="wordCountLabel" class="novel-detail-pill">{{ wordCountLabel }}</div>
+          <div v-if="detailTags.length" class="novel-detail-pill novel-detail-tagpill">
+            <button v-for="t in (tagsExpanded ? detailTags : detailTags.slice(0, 6))" :key="t" @click="emit('search', props.sourceId, t)">{{ t }}</button>
+            <button v-if="detailTags.length > 6" @click="tagsExpanded = !tagsExpanded">{{ tagsExpanded ? "收起" : `+${detailTags.length - 6}` }}</button>
+          </div>
         </div>
-      </div>
-      <!-- 标签整行放头部下方（用户拍板），不再挤右侧列 -->
-      <div v-if="detail && isNovel" class="novel-detail-tags novel-detail-tags-row">
-        <span v-if="chapters.length">共 {{ chapters.length }} 章</span>
-        <span v-if="statusLabel">{{ statusLabel }}</span>
-        <button v-for="t in (detail.tags ?? []).slice(0, 6)" :key="t" @click="emit('search', props.sourceId, t)">{{ t }}</button>
       </div>
     </div>
 
@@ -740,14 +758,14 @@ onMounted(() => {
         </div>
 
         <!-- 标签：默认只显一行，溢出才出展开，别占满屏把章节挤下去 -->
-        <div v-if="detail.tags?.length && !isNovel" class="detail-tags-wrap">
+        <div v-if="detailTags.length && !isNovel" class="detail-tags-wrap">
           <div
             ref="tagsEl"
             class="detail-tags"
             :class="{ expanded: tagsExpanded }"
           >
             <button
-              v-for="t in detail.tags" :key="t"
+              v-for="t in detailTags" :key="t"
               @click="emit('search', props.sourceId, t)"
             >{{ t }}</button>
           </div>
@@ -757,7 +775,7 @@ onMounted(() => {
             :aria-expanded="tagsExpanded"
             @click="tagsExpanded = !tagsExpanded"
           >
-            {{ tagsExpanded ? "收起" : `展开 ${detail.tags.length}` }}
+            {{ tagsExpanded ? "收起" : `展开 ${detailTags.length}` }}
             <Icon :name="tagsExpanded ? 'chevronUp' : 'chevronDown'" :size="15" />
           </button>
         </div>

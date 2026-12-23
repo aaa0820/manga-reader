@@ -15,6 +15,7 @@
  */
 import { applyWebLoginUa, httpGet, httpRequest } from "../platform";
 import { registerImageConfig } from "../imageConfig";
+import { cleanTags } from "../tags";
 import {
   decryptAesCbc, decryptAesCfb, decryptAesEcb, decryptAesOfb,
   hashBytes, hmacBytes,
@@ -791,7 +792,7 @@ export async function fetchRepoIndex(indexUrl: string): Promise<{ entries: RepoE
 
 function toSummary(sourceId: string, c: AnyObj): MangaSummary {
   const tags = Array.isArray(c.tags)
-    ? c.tags.map(String).filter(Boolean)
+    ? cleanTags(c.tags.map(String))
     : undefined;
   return {
     id: String(c.id), sourceId, title: String(c.title ?? ""),
@@ -1228,7 +1229,7 @@ export function adaptSource(stored: StoredSource): MangaSource {
         coverUrl: d.cover || undefined,
         author: d.subtitle ?? d.uploader ?? undefined,
         description: d.description ?? undefined,
-        tags: tags.slice(0, 24),
+        tags: cleanTags(tags).slice(0, 24),
       };
       await registerCoverConfigs(stored, [detail.coverUrl]);
       return detail;
