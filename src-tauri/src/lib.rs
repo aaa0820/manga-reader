@@ -2342,7 +2342,7 @@ async fn export_cbz(
 /// 更新包只下本仓库滚动 Release 的固定直链，白名单写死，
 /// 前端传什么 URL 都不接受，避免被源插件/网页内容诱导装任意 APK。
 const UPDATE_APK_URL: &str =
-    "https://github.com/aaa0820/manga-reader/releases/download/latest/manga-reader-arm64.apk";
+    "https://github.com/aaa0820/yomari/releases/download/latest/yomari-arm64.apk";
 /// GitHub 下载重定向落点域名（初始地址已白名单，这里再核最终落点）
 const UPDATE_REDIRECT_HOSTS: &[&str] = &[
     "github.com",
