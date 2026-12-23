@@ -95,6 +95,17 @@ function setNum(k: string, e: Event) {
             <span class="miuix-sign">+</span></div>
         </div>
       </div>
+      <div class="iface-slider iface-bright">
+        <div class="iface-slider-head"><span>亮度</span>
+          <button class="iface-bright-auto" :class="{ on: novelSettings.brightnessAuto }"
+            @click="updateNovelSettings({ brightnessAuto: !novelSettings.brightnessAuto })">
+            {{ novelSettings.brightnessAuto ? "自动" : "手动" }}</button></div>
+        <div class="miuix" :class="{ disabled: novelSettings.brightnessAuto }"><span class="miuix-sign">−</span>
+          <input type="range" min="20" max="100" :disabled="novelSettings.brightnessAuto"
+            :value="novelSettings.brightnessAuto ? 60 : 100 - novelSettings.brightnessShade" aria-label="亮度"
+            @input="updateNovelSettings({ brightnessShade: 100 - Number(($event.target as HTMLInputElement).value) })">
+          <span class="miuix-sign">+</span></div>
+      </div>
     </section>
 
     <section class="iface-card">
@@ -232,6 +243,10 @@ function setNum(k: string, e: Event) {
 .iface-speed-row button{border:0;background:transparent;color:inherit;font-size:13px;padding:7px 0;border-radius:9px;min-height:34px}
 .iface-speed-row button.on{background:#e93b36;color:#fff}
 .iface-weight{margin-top:2px}
+.iface-bright-auto{border:0;background:transparent;color:#8a7a7a;font-size:12.5px;font-weight:600;padding:2px 4px;border-radius:8px}
+.iface-bright-auto.on{color:#e23b32}
+.miuix.disabled{opacity:.55}
+.miuix.disabled .miuix-sign{color:#9a8f8f}
 .iface-actions{display:grid;grid-template-columns:repeat(5,1fr);margin-top:3px}
 .iface-actions button{border:0;background:transparent;color:inherit;font-size:13px;padding:7px 0;min-height:35px}
 .iface-actions button.on{color:#e23b32;font-weight:600}
