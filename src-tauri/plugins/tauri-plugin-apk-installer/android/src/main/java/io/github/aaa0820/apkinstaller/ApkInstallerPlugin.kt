@@ -1334,6 +1334,9 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.loadsImagesAutomatically = true
+                    // 登录站可能 https 页里嵌 http 资源（wenku8 过 CF 后降 http），
+                    // 只放宽这个登录 WebView 的混合内容，不影响主 WebView。
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     settings.useWideViewPort = true
                     settings.loadWithOverviewMode = true
                     settings.setSupportZoom(true)

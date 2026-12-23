@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 明文策略：默认全禁，只放行轻小说文库。
+     wenku8 过 CF 后站点自己把 https 登录页重定向到 http://www.wenku8.net/login.php，
+     WebView 网页登录被 ERR_CLEARTEXT_NOT_PERMITTED 拦死（v1.0.251 真机）。
+     强升 https 会跟站点降级打架（重定向循环），故按域名放行明文；
+     不要改成全局 usesCleartextTraffic=true，那会放开整个 App。 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">wenku8.net</domain>
+    </domain-config>
+</network-security-config>
