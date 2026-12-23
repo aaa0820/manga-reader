@@ -14,7 +14,7 @@ const agreed = ref(false);
 const FEATURES = [
   { icon: "bookOpen", title: "漫画 + 小说双体系", desc: "两套书架、历史与阅读器，各读各的互不打扰" },
   { icon: "layers", title: "源插件自己加", desc: "兼容 Venera JS 源与 Legado 书源，装什么源你说了算" },
-  { icon: "headphones", title: "朗读与沉浸阅读", desc: "小说卷页翻页、系统/在线朗读、专注页跟读" },
+  { icon: "headphones", title: "朗读与沉浸阅读", desc: "小说跟手翻页、系统/在线朗读、专注页跟读" },
   { icon: "chart", title: "统计与等级", desc: "阅读时长、趋势排行，看得越久等级越高" },
 ];
 

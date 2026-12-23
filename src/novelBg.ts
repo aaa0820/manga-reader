@@ -2,8 +2,8 @@ import { ref } from "vue";
 
 /**
  * 小说阅读自定义背景图（照 Legado 界面面板背景）：用户选图后长边缩到
- * 1600px、转 JPEG 存 IndexedDB（localStorage 装不下），DOM 阅读层与
- * 仿真卷页 canvas 位图共用同一张图。背景图不进备份，换机需重新导入。
+ * 1600px、转 JPEG 存 IndexedDB（localStorage 装不下），DOM 阅读层使用。
+ * 背景图不进备份，换机需重新导入。
  * 只做小说阅读背景，不做 App 全局壁纸（用户此前明确删过全局壁纸）。
  */
 const DB_NAME = "manga-reader-novel-bg";
@@ -37,14 +37,11 @@ interface StoredBg { name: string; blob: Blob; luminance: number }
 
 /** 当前背景图 objectURL（界面面板缩略图 + 阅读层共用），无图为空 */
 export const novelBgUrl = ref("");
-/** 卷页 canvas 绘制用的位图 */
-export const novelBgBitmap = ref<ImageBitmap | null>(null);
 let loadedFor = "";
 
-function setCurrent(blob: Blob, name: string, bitmap: ImageBitmap) {
+function setCurrent(blob: Blob, name: string) {
   if (novelBgUrl.value) URL.revokeObjectURL(novelBgUrl.value);
   novelBgUrl.value = URL.createObjectURL(blob);
-  novelBgBitmap.value = bitmap;
   loadedFor = name;
 }
 
@@ -76,14 +73,13 @@ export async function importNovelBg(file: File): Promise<{ name: string; luminan
   const ctx = c.getContext("2d");
   if (!ctx) throw new Error("图片处理失败");
   ctx.drawImage(src, 0, 0, w, h);
+  const luminance = sampleLuminance(src);
   src.close();
   const blob = await new Promise<Blob | null>((res) => c.toBlob(res, "image/jpeg", 0.82));
   if (!blob) throw new Error("图片处理失败");
-  const bitmap = await createImageBitmap(blob);
-  const luminance = sampleLuminance(bitmap);
   const name = file.name.replace(/\.[^.]+$/, "").slice(0, 40) || "自定义背景";
   await idb("readwrite", (s) => s.put({ name, blob, luminance } satisfies StoredBg, KEY));
-  setCurrent(blob, name, bitmap);
+  setCurrent(blob, name);
   return { name, luminance };
 }
 
@@ -94,8 +90,7 @@ export async function ensureNovelBgLoaded(expectedName: string): Promise<boolean
   try {
     const stored = await idb<StoredBg | undefined>("readonly", (s) => s.get(KEY));
     if (!stored?.blob) return false;
-    const bitmap = await createImageBitmap(stored.blob);
-    setCurrent(stored.blob, stored.name, bitmap);
+    setCurrent(stored.blob, stored.name);
     return true;
   } catch {
     return false;
@@ -106,7 +101,5 @@ export async function removeNovelBg(): Promise<void> {
   loadedFor = "";
   if (novelBgUrl.value) URL.revokeObjectURL(novelBgUrl.value);
   novelBgUrl.value = "";
-  novelBgBitmap.value?.close();
-  novelBgBitmap.value = null;
   try { await idb("readwrite", (s) => s.delete(KEY)); } catch { /* 忽略 */ }
 }

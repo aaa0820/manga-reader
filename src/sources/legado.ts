@@ -1066,6 +1066,11 @@ function splitConnector(rule: string): { op: string; parts: string[] } | null {
   return null;
 }
 
+/** 书源请求默认 UA（源 header 没声明时）；网页登录 WebView 必须用同一个，
+ *  cf_clearance 绑 UA，不一致 cookie 回填后仍 403。 */
+const DEFAULT_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+  "(KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36";
 const JS_RULE_RE = /^@js:([\s\S]*)$/i;
 const JS_TAG_RE = /^<js>([\s\S]*)<\/js>$/i;
 
@@ -1585,9 +1590,7 @@ async function fetchRaw(
   // 不兜底会骨架屏转几分钟。35 秒没结果就报错（后台请求自行结束）。
   const r = await Promise.race([
     httpRequest(method, url, {
-      "User-Agent":
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-        "(KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
+      "User-Agent": DEFAULT_UA,
       ...headers,
     }, body, { timeoutMs: 20000 }),
     new Promise<never>((_, reject) => setTimeout(
@@ -2547,7 +2550,18 @@ export function legadoWebLoginInfo(
     const h = JSON.parse(source.header ?? "{}") as Record<string, string>;
     userAgent = Object.entries(h)
       .find(([k]) => k.toLowerCase() === "user-agent")?.[1] ?? "";
-  } catch { /* header 不是 JSON 就用默认 UA */ }
+  } catch { /* header 不是 JSON（<js> 脚本等）走下面正则提取 */ }
+  if (!userAgent && source.header) {
+    // header 是 <js>/@js: 脚本时 JSON.parse 必失败（哔哩轻小说真机复现：
+    // WebView 用安卓默认 UA 过 CF，cf_clearance 绑那个 UA，书源请求带
+    // 脚本里声明的桌面 UA，cookie 拿回来也 403）。从脚本文本里抠
+    // "User-Agent": "..." 字面量，与请求实际 UA 逐字一致。
+    userAgent = source.header
+      .match(/["']User-Agent["']\s*:\s*["']([^"']+)["']/i)?.[1] ?? "";
+  }
+  // 源没声明 UA 时书源请求用 fetchRaw 的默认桌面 UA，WebView 必须同款，
+  // 不能落回安卓默认 UA（同样绑错 cf_clearance）。
+  if (!userAgent) userAgent = DEFAULT_UA;
   return { url, userAgent, name: source.bookSourceName };
 }
 

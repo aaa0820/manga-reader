@@ -88,7 +88,7 @@ function toggleMenu(e: MouseEvent, card: SourceCard) {
   menuId.value = card.id;
   confirmRemoveId.value = null;
 }
-/** 网页登录（只对声明 loginUrl 的 Legado 源显示）：WebView 过验证/登录，cookie 回填 */
+/** 网页登录（只对声明 loginUrl 的 Legado / JS 源显示）：WebView 过验证/登录，cookie 回填 */
 const webLoginBusy = ref(false);
 const cookieTick = ref(0);
 function canWebLogin(card: SourceCard): boolean {
@@ -103,10 +103,15 @@ async function doWebLogin(card: SourceCard) {
   if (webLoginBusy.value) return;
   webLoginBusy.value = true;
   try {
-    const n = await openWebLogin(card.stored);
+    const r = await openWebLogin(card.stored);
     cookieTick.value++;
-    if (n > 0) msg.value = `「${card.name}」已保存 ${n} 条登录/验证 cookie，现在可以搜索阅读了`;
-    else if (n === 0) msg.value = "没拿到 cookie：先在网页里过完验证/登录，再点右上角「完成」";
+    if (r && r.count > 0) {
+      msg.value = `「${card.name}」已保存 ${r.count} 条登录/验证 cookie` +
+        (r.hasCfClearance ? "（含 cf_clearance）" : "（未抓到 cf_clearance，若仍被验证拦请再过一次）") +
+        "，现在可以搜索阅读了";
+    } else if (r) {
+      msg.value = "没拿到 cookie：先在网页里过完验证/登录，再点右上角「完成」";
+    }
   } catch (e) {
     msg.value = e instanceof Error ? e.message : String(e);
   } finally {

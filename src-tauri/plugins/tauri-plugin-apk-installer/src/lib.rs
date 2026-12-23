@@ -61,12 +61,6 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::tts_audio_stop,
             commands::web_login_open,
             commands::web_cookies_clear,
-            commands::curl_prepare,
-            commands::curl_begin,
-            commands::curl_move,
-            commands::curl_end,
-            commands::curl_dismiss,
-            commands::curl_cancel
         ])
         .setup(|app, api| {
             #[cfg(mobile)]

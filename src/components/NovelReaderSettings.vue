@@ -57,7 +57,7 @@ function pickPreset(bg: string) {
 }
 const anims = [
   { v: "cover", label: "覆盖" }, { v: "micro", label: "微读" },
-  { v: "slide", label: "滑动" }, { v: "simulation", label: "仿真" },
+  { v: "slide", label: "滑动" },
   { v: "scroll", label: "滚动" }, { v: "none", label: "无动画" },
 ] as const;
 const speeds = [["fast", "极速"], ["standard", "标准"], ["slow", "舒缓"], ["elegant", "优雅"]] as const;

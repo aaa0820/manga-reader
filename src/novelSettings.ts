@@ -22,7 +22,7 @@ export interface NovelReaderSettings {
   fontWeight: number;
   /** 亮度遮罩 0-80（越大越暗） */
   brightnessShade: number;
-  animation: "cover" | "micro" | "slide" | "simulation" | "scroll" | "none";
+  animation: "cover" | "micro" | "slide" | "scroll" | "none";
   autoSpeed: number;
   /** 阅读设置页（与界面排版分开） */
   keepAwake: boolean;
@@ -192,7 +192,7 @@ export function sanitizeNovelSettings(raw: unknown): NovelReaderSettings {
     letterSpacing: clamp(src.letterSpacing, -1, 2, 0),
     fontWeight: clamp(src.fontWeight, 100, 900, 400),
     brightnessShade: clamp(src.brightnessShade, 0, 80, 0),
-    animation: ["cover","micro","slide","simulation","scroll","none"].includes(src.animation as string)
+    animation: ["cover","micro","slide","scroll","none"].includes(src.animation as string)
       ? src.animation as NovelReaderSettings["animation"]
       : (src.mode === "scroll" ? "scroll" : "cover"),
     autoSpeed: clamp(src.autoSpeed, 10, 120, 40),

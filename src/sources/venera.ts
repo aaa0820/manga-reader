@@ -422,19 +422,22 @@ function parse210Wait(body: string, headers: Record<string, string>): number | n
   return m ? parseInt(m[1], 10) : null;
 }
 
-function makeNetwork(stored: StoredSource) {
-  const cookieHeader = (url: string): string => {
-    try {
-      const host = new URL(url).hostname;
-      const pairs: string[] = [];
-      for (const [domain, list] of Object.entries(stored.cookies)) {
-        if (host === domain || host.endsWith(`.${domain.replace(/^\./, "")}`)) {
-          for (const c of list) pairs.push(`${c.name}=${c.value}`);
-        }
+/** 该源 cookie jar 里匹配 url host（含父域）的 Cookie 头；无则空串 */
+function cookieHeaderFor(stored: StoredSource, url: string): string {
+  try {
+    const host = new URL(url).hostname;
+    const pairs: string[] = [];
+    for (const [domain, list] of Object.entries(stored.cookies)) {
+      if (host === domain || host.endsWith(`.${domain.replace(/^\./, "")}`)) {
+        for (const c of list) pairs.push(`${c.name}=${c.value}`);
       }
-      return pairs.join("; ");
-    } catch { return ""; }
-  };
+    }
+    return pairs.join("; ");
+  } catch { return ""; }
+}
+
+function makeNetwork(stored: StoredSource) {
+  const cookieHeader = (url: string): string => cookieHeaderFor(stored, url);
   const send = async (method: string, url: string, headers: Record<string, string> = {}, data?: unknown) => {
     const h: Record<string, string> = { ...(headers ?? {}) };
     const hasCookie = Object.keys(h).some((k) => k.toLowerCase() === "cookie");
@@ -946,17 +949,27 @@ async function registerCoverConfigs(
     : typeof inst.comic?.onImageLoad === "function"
       ? (u: string) => inst.comic.onImageLoad(u, "", null)
       : null;
-  if (!fn) return;
   await Promise.all(urls.map(async (url) => {
     try {
-      const cfg = await fn(url);
-      if (!cfg || typeof cfg !== "object") return;
-      const headers = cfg.headers && typeof cfg.headers === "object"
+      const cfg = fn ? await fn(url) : null;
+      const rawHeaders = cfg && typeof cfg === "object" && cfg.headers && typeof cfg.headers === "object"
         ? Object.fromEntries(
             Object.entries(cfg.headers as Record<string, unknown>)
               .filter(([, v]) => v != null)
               .map(([k, v]) => [k, String(v)]))
         : undefined;
+      // 网页登录回填的 cookie 带到封面请求（源给了 Cookie 头则不覆盖）
+      const ck = cookieHeaderFor(stored, url);
+      const headers = ck && !(rawHeaders && Object.keys(rawHeaders)
+        .some((k) => k.toLowerCase() === "cookie"))
+        ? { ...(rawHeaders ?? {}), Cookie: ck }
+        : rawHeaders;
+      if (!cfg || typeof cfg !== "object") {
+        if (headers && Object.keys(headers).length) {
+          registerImageConfig(url, { headers });
+        }
+        return;
+      }
       let resolved = typeof cfg.url === "string" && cfg.url ? cfg.url : undefined;
       // 相对 URL：拿 Referer（或源主页）当基准补全
       const base = headers?.referer ?? headers?.Referer;
@@ -1255,19 +1268,28 @@ export function adaptSource(stored: StoredSource): MangaSource {
       // （modifyImage 脚本 / descrambleNum 条带解扰）更是逐图声明
       // （禁漫条带数按图名算），只取第一张会让其余页乱序。
       // 并发调用、单图失败只丢该图配置不拖垮整话。
+      // 网页登录回填的 cookie 也带到图片请求（图床同域验证时需要），
+      // 源自己给了 Cookie 头则不覆盖
+      const withCookie = (url: string, headers?: Record<string, string>) => {
+        const ck = cookieHeaderFor(stored, url);
+        if (!ck || (headers && Object.keys(headers).some((k) => k.toLowerCase() === "cookie"))) {
+          return headers;
+        }
+        return { ...(headers ?? {}), Cookie: ck };
+      };
       if (typeof inst.comic.onImageLoad !== "function" || !images.length) {
-        return images.map((url): PageImage => ({ url }));
+        return images.map((url): PageImage => ({ url, headers: withCookie(url) }));
       }
       return Promise.all(images.map(async (url): Promise<PageImage> => {
         try {
           const cfg = await inst.comic.onImageLoad(url, mangaId ?? "", chapterId || null);
-          if (!cfg || typeof cfg !== "object") return { url };
-          const headers = cfg.headers && typeof cfg.headers === "object"
+          if (!cfg || typeof cfg !== "object") return { url, headers: withCookie(url) };
+          const headers = withCookie(url, cfg.headers && typeof cfg.headers === "object"
             ? Object.fromEntries(
                 Object.entries(cfg.headers as Record<string, unknown>)
                   .filter(([, v]) => v != null)
                   .map(([k, v]) => [k, String(v)]))
-            : undefined;
+            : undefined);
           const num = Math.floor(Number(cfg.descrambleNum));
           return {
             url: typeof cfg.url === "string" && cfg.url ? cfg.url : url,
@@ -1289,6 +1311,68 @@ export function adaptSource(stored: StoredSource): MangaSource {
       }));
     },
   };
+}
+
+/* ---------- JS 源网页登录 / 过验证（WebView cookie 回填） ---------- */
+
+/** JS 源声明的网页登录信息：源类里写 loginUrl = "https://…"（可选
+ *  loginUserAgent = "…"，须与源请求实际 UA 逐字一致，cf_clearance 绑 UA）。
+ *  只做字面量提取不实例化：源管理列表渲染时逐卡调用，实例化全部源太重，
+ *  且 init 可能发请求。没声明返回 null（不显示入口）。 */
+export function jsWebLoginInfo(
+  stored: StoredSource,
+): { url: string; userAgent: string; name: string } | null {
+  if (stored.kind === "legado") return null;
+  const url = stored.code
+    .match(/\bloginUrl\s*=\s*["'`](https?:\/\/[^"'`\s]+)["'`]/)?.[1] ?? "";
+  if (!url) return null;
+  const userAgent = stored.code
+    .match(/\bloginUserAgent\s*=\s*["'`]([^"'`]+)["'`]/)?.[1] ?? "";
+  return { url, userAgent, name: stored.name };
+}
+
+/** WebView 提取的 cookie 存入该 JS 源 jar：按裸域（父域）存，
+ *  cookieHeaderFor 的子域匹配能覆盖 api./uploads. 等子域请求与图片。 */
+export function setJsWebCookies(
+  stored: StoredSource, url: string, cookie: string,
+): void {
+  if (!cookie.trim()) return;
+  let host = "";
+  try { host = new URL(url).hostname; } catch { return; }
+  const bare = host.replace(/^www\./, "");
+  for (const domain of new Set([bare, host])) {
+    const list = stored.cookies[domain] ?? (stored.cookies[domain] = []);
+    for (const part of cookie.split(";")) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      const name = part.slice(0, eq).trim();
+      const value = part.slice(eq + 1).trim();
+      const idx = list.findIndex((c) => c.name === name);
+      if (idx >= 0) list[idx].value = value;
+      else list.push({ name, value, domain });
+    }
+  }
+  persist(stored);
+}
+
+/** 该 JS 源登录域下是否已有 cookie（卡片「已登录」徽标用） */
+export function jsHasWebCookies(stored: StoredSource): boolean {
+  const info = jsWebLoginInfo(stored);
+  if (!info) return false;
+  return cookieHeaderFor(stored, info.url).length > 0;
+}
+
+/** 清除该 JS 源登录域（含子域）cookie，不动其他域的源自有 cookie */
+export function clearJsWebCookies(stored: StoredSource): void {
+  const info = jsWebLoginInfo(stored);
+  if (!info) return;
+  let bare = "";
+  try { bare = new URL(info.url).hostname.replace(/^www\./, ""); } catch { return; }
+  for (const domain of Object.keys(stored.cookies)) {
+    const d = domain.replace(/^\./, "");
+    if (d === bare || d.endsWith(`.${bare}`)) delete stored.cookies[domain];
+  }
+  persist(stored);
 }
 
 export function customSources(): MangaSource[] {

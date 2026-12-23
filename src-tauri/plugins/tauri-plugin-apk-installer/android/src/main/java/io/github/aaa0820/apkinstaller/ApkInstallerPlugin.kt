@@ -21,10 +21,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color
-import android.util.Base64
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
@@ -152,43 +149,6 @@ class WebCookiesArgs {
 }
 
 
-@InvokeArg
-class CurlPageArg {
-    var key: String? = null
-    var data: String? = null // dataURL（webp/png base64）
-}
-
-@InvokeArg
-class CurlPrepareArgs {
-    var pages: Array<CurlPageArg>? = null
-}
-
-@InvokeArg
-class CurlBeginArgs {
-    var frontKey: String? = null
-    var underKey: String? = null
-    var dir: Int = 1
-    var cornerTop: Boolean = false
-    var rectLeft: Float = 0f   // css px
-    var rectW: Float = 0f      // css px
-    var rectH: Float = 0f      // css px
-    var cssW: Float = 0f       // 窗口 css 宽，算 css→设备像素比
-    var bgColor: String? = null
-    var mode: String? = null   // tap / drag
-    var durationMs: Int = 375
-}
-
-@InvokeArg
-class CurlMoveArgs {
-    var dx: Float = 0f // css px，相对按下点
-    var dy: Float = 0f
-}
-
-@InvokeArg
-class CurlEndArgs {
-    var commit: Boolean = false
-    var durationMs: Int = 300
-}
 
 @TauriPlugin
 class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
@@ -1375,12 +1335,31 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /** 当前页/起始页 + 裸域/www 变体的 URL 列表：cf_clearance 常种在父域
+     *  .example.com，只查当前页 URL 在部分 WebView 上取不到父域 cookie，
+     *  裸域与 www 各查一遍合并（哔哩轻小说 403 排查项）。 */
+    private fun cookieUrlVariants(vararg urls: String): List<String> {
+        val out = linkedSetOf<String>()
+        for (u in urls) {
+            out.add(u)
+            try {
+                val uri = android.net.Uri.parse(u)
+                val host = uri.host ?: continue
+                val bare = host.removePrefix("www.")
+                val scheme = uri.scheme ?: "https"
+                out.add("$scheme://$bare/")
+                out.add("$scheme://www.$bare/")
+            } catch (e: Exception) { }
+        }
+        return out.toList()
+    }
+
     private fun finishWebLogin(web: WebView, startUrl: String) {
         val cm = CookieManager.getInstance()
         cm.flush()
-        // 当前页 + 起始页两个 URL 的 cookie 合并（登录后可能跳到别的子域/路径）
+        // 当前页 + 起始页 + 父域变体的 cookie 合并（登录后可能跳到别的子域/路径）
         val parts = linkedMapOf<String, String>()
-        for (u in listOf(web.url ?: startUrl, startUrl)) {
+        for (u in cookieUrlVariants(web.url ?: startUrl, startUrl)) {
             cm.getCookie(u)?.split(";")?.forEach { part ->
                 val i = part.indexOf('=')
                 if (i > 0) parts[part.substring(0, i).trim()] = part.substring(i + 1).trim()
@@ -1420,10 +1399,13 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             try {
                 val cm = CookieManager.getInstance()
-                cm.getCookie(url)?.split(";")?.forEach { part ->
-                    val name = part.substringBefore('=').trim()
-                    if (name.isNotEmpty()) {
-                        cm.setCookie(url, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+                // 裸域/www 变体都清，父域种的 cf_clearance 不留尾巴
+                for (u in cookieUrlVariants(url)) {
+                    cm.getCookie(u)?.split(";")?.forEach { part ->
+                        val name = part.substringBefore('=').trim()
+                        if (name.isNotEmpty()) {
+                            cm.setCookie(u, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+                        }
                     }
                 }
                 cm.flush()
@@ -1432,170 +1414,5 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject("清除网页 cookie 失败：${e.message ?: e.javaClass.simpleName}")
             }
         }
-    }
-
-    /* ---------- 原生仿真翻页 ----------
-     * 前端空闲时把整页位图（dataURL）送入缓存，动画期 PageCurlView 覆盖层
-     * 接管绘制；位图缺失/解码失败一律回 fallback，前端走旧 canvas 版，
-     * 不白屏不卡死。缓存上限 5 张全屏位图，淘汰即回收。 */
-    private val curlBitmaps = object : LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean {
-            if (size > 5) { try { eldest.value.recycle() } catch (e: Exception) { }; return true }
-            return false
-        }
-    }
-    private var curlView: PageCurlView? = null
-    private var curlEndInvoke: Invoke? = null
-    private var curlCssScale = 1f
-    private var curlDismissGuard: Runnable? = null
-
-    @Command
-    fun curlPrepare(invoke: Invoke) {
-        val args = invoke.parseArgs(CurlPrepareArgs::class.java)
-        activity.runOnUiThread {
-            try {
-                for (page in args.pages ?: emptyArray()) {
-                    val key = page.key ?: continue
-                    if (curlBitmaps.containsKey(key)) continue
-                    val data = page.data ?: continue
-                    val b64 = data.substringAfter(",", "")
-                    if (b64.isEmpty()) continue
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
-                    curlBitmaps[key] = bmp
-                }
-                val ret = JSObject()
-                val keys = JSArray()
-                for (k in curlBitmaps.keys) keys.put(k)
-                ret.put("keys", keys)
-                invoke.resolve(ret)
-            } catch (e: Exception) {
-                invoke.reject("翻页位图缓存失败：${e.message ?: e.javaClass.simpleName}")
-            }
-        }
-    }
-
-    @Command
-    fun curlBegin(invoke: Invoke) {
-        val args = invoke.parseArgs(CurlBeginArgs::class.java)
-        activity.runOnUiThread {
-            try {
-                val front = args.frontKey?.let { curlBitmaps[it] }
-                val under = args.underKey?.let { curlBitmaps[it] }
-                if (front == null || under == null || front.isRecycled || under.isRecycled
-                    || args.rectW <= 0f || args.cssW <= 0f) {
-                    val ret = JSObject(); ret.put("ok", false); ret.put("result", "fallback")
-                    invoke.resolve(ret); return@runOnUiThread
-                }
-                removeCurlView()
-                val decor = activity.window.decorView as android.view.ViewGroup
-                val scale = decor.width / args.cssW
-                curlCssScale = scale
-                val view = PageCurlView(activity)
-                view.front = front
-                view.under = under
-                view.dir = if (args.dir < 0) -1 else 1
-                view.cornerTop = args.cornerTop
-                view.rectLeft = args.rectLeft * scale
-                view.rectTop = 0f
-                view.rectW = args.rectW * scale
-                view.rectH = args.rectH * scale
-                view.bgColor = try {
-                    Color.parseColor(args.bgColor ?: "#ffffff")
-                } catch (e: Exception) { Color.WHITE }
-                view.isClickable = false
-                view.isFocusable = false
-                decor.addView(view, FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-                curlView = view
-                if (args.mode == "tap") {
-                    // 点按：本命令挂到动画结束才 resolve，前端据此切页
-                    curlEndInvoke = invoke
-                    view.onFinished = { commit -> finishCurl(commit) }
-                    view.tapTurn(args.durationMs.toLong())
-                } else {
-                    view.beginDrag()
-                    val ret = JSObject(); ret.put("ok", true)
-                    invoke.resolve(ret)
-                }
-            } catch (e: Exception) {
-                removeCurlView()
-                val ret = JSObject(); ret.put("ok", false); ret.put("result", "fallback")
-                invoke.resolve(ret)
-            }
-        }
-    }
-
-    @Command
-    fun curlMove(invoke: Invoke) {
-        val args = invoke.parseArgs(CurlMoveArgs::class.java)
-        activity.runOnUiThread {
-            curlView?.dragTo(args.dx, args.dy, curlCssScale)
-            invoke.resolve()
-        }
-    }
-
-    @Command
-    fun curlEnd(invoke: Invoke) {
-        val args = invoke.parseArgs(CurlEndArgs::class.java)
-        activity.runOnUiThread {
-            val view = curlView
-            if (view == null) {
-                val ret = JSObject(); ret.put("result", "fallback")
-                invoke.resolve(ret); return@runOnUiThread
-            }
-            curlEndInvoke = invoke
-            view.onFinished = { commit -> finishCurl(commit) }
-            view.settle(args.commit, args.durationMs.toLong())
-        }
-    }
-
-    /** 前端切页完成（DOM 已换到新页）后撤覆盖层，防旧页闪一帧 */
-    @Command
-    fun curlDismiss(invoke: Invoke) {
-        activity.runOnUiThread {
-            removeCurlView()
-            invoke.resolve()
-        }
-    }
-
-    /** 异常中断（切章/卸载/方向翻转）：立即撤层，未决命令回 fallback */
-    @Command
-    fun curlCancel(invoke: Invoke) {
-        activity.runOnUiThread {
-            val inv = curlEndInvoke; curlEndInvoke = null
-            removeCurlView()
-            if (inv != null) {
-                val ret = JSObject(); ret.put("result", "fallback")
-                inv.resolve(ret)
-            }
-            invoke.resolve()
-        }
-    }
-
-    private fun finishCurl(commit: Boolean) {
-        val inv = curlEndInvoke; curlEndInvoke = null
-        if (inv != null) {
-            val ret = JSObject()
-            ret.put("ok", true)
-            ret.put("result", if (commit) "commit" else "cancel")
-            inv.resolve(ret)
-        }
-        // 前端切页后调 curlDismiss 撤层；1.5s 没撤（前端异常）自动撤，防覆盖层卡死
-        val view = curlView
-        curlDismissGuard?.let { view?.removeCallbacks(it) }
-        val guard = Runnable { if (curlView === view) removeCurlView() }
-        curlDismissGuard = guard
-        view?.postDelayed(guard, 1500)
-    }
-
-    private fun removeCurlView() {
-        curlDismissGuard?.let { curlView?.removeCallbacks(it) }
-        curlDismissGuard = null
-        try {
-            curlView?.stopAnim()
-            (curlView?.parent as? android.view.ViewGroup)?.removeView(curlView)
-        } catch (e: Exception) { }
-        curlView = null
     }
 }
