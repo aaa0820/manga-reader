@@ -58,6 +58,11 @@ export interface LegadoSourceJson {
   ruleContent?: AnyObj;
   jsLib?: string;
   enabledExplore?: boolean;
+  /** 网页登录地址（Legado loginUrl）：有它才显示「网页登录」入口 */
+  loginUrl?: string;
+  /** 登录表单 UI 定义（Legado loginUi）：本宿主不渲染表单，统一走 WebView 登录 */
+  loginUi?: string;
+  enabledCookieJar?: boolean;
 }
 
 /** 判断一段文本是不是 Legado 书源 JSON（单个对象或数组取第一个文本源） */
@@ -1536,6 +1541,17 @@ function hostOf(url: string): string {
   try { return new URL(url).host; } catch { return url; }
 }
 
+/** 补齐 ctx 的共享状态（vars/cookie jar/java），fetchRaw 与 explore @js 共用 */
+function ensureCtx(ctx: Ctx, source: LegadoSourceJson): void {
+  if (ctx.java && ctx.vars && ctx.cookies) return;
+  const state = sourceState(source);
+  ctx.vars ??= state.vars;
+  ctx.cookies ??= state.cookies;
+  ctx.sourceJson ??= source;
+  ctx.jsLib ??= source.jsLib;
+  ctx.java ??= makeJava(ctx, source);
+}
+
 interface RawResponse {
   status: number; body: string; url: string;
   headers: Record<string, string>;
@@ -1545,14 +1561,7 @@ async function fetchRaw(
   tpl: string, ctx: Ctx, source: LegadoSourceJson,
   extra?: { method?: string; body?: string; headers?: Record<string, string> },
 ): Promise<RawResponse> {
-  if (!ctx.java || !ctx.vars || !ctx.cookies) {
-    const state = sourceState(source);
-    ctx.vars ??= state.vars;
-    ctx.cookies ??= state.cookies;
-    ctx.sourceJson ??= source;
-    ctx.jsLib ??= source.jsLib;
-    ctx.java ??= makeJava(ctx, source);
-  }
+  ensureCtx(ctx, source);
   const resolved = await resolveUrl(tpl, ctx, source);
   let { url, method, body, headers } = resolved;
   if (extra?.method) method = extra.method;
@@ -1613,9 +1622,13 @@ async function fetchCtx(
   tpl: string, ctx: Ctx, source: LegadoSourceJson,
 ): Promise<Ctx> {
   const r = await fetchRaw(tpl, ctx, source);
-  if (r.status < 200 || r.status >= 400) {
-    const hint = r.status === 403
-      ? "。站点拦截当前网络（常见于 Cloudflare 拦 VPN 出口），可关 VPN/换节点或换个书源"
+  const cfChallenge = /just a moment|enable javascript and cookies|cf-challenge|attention required/i
+    .test(r.body.slice(0, 4096));
+  if (r.status < 200 || r.status >= 400 || cfChallenge) {
+    const hint = (r.status === 403 || cfChallenge)
+      ? (source.loginUrl
+        ? "。站点有人机验证：去源管理点这个源的「网页登录」，过验证/登录后再试"
+        : "。站点拦截当前网络（常见于 Cloudflare 拦 VPN 出口），可关 VPN/换节点或换个书源")
       : "";
     throw new Error(`请求失败（HTTP ${r.status}）：${r.url}${hint}`);
   }
@@ -2336,7 +2349,43 @@ export function adaptLegadoSource(
     return ctx;
   };
   const explore: ExploreSection[] = [];
-  if (source.exploreUrl && source.ruleExplore?.bookList) {
+  const exploreJs = typeof source.exploreUrl === "string"
+    ? source.exploreUrl.trim().match(/^@js:([\s\S]+)$/)?.[1]
+      ?? source.exploreUrl.trim().match(/^<js>([\s\S]+)<\/js>$/)?.[1]
+    : undefined;
+  if (exploreJs && source.ruleExplore?.bookList) {
+    // exploreUrl @js（轻小说文库等）：JS 现抓分类页返回 [{title,url}] JSON。
+    // 分区要联网才知道，先放一个占位分区，load 时执行 JS 把真实分区
+    // 原地替换进 explore 数组（下次进首页/源选择器即是真实分类），
+    // 本次先加载第一个真实分区。
+    let resolved: ExploreEntry[] | null = null;
+    const sectionFor = (e: ExploreEntry): ExploreSection => ({
+      title: e.title,
+      async load(page) {
+        const ctx = await fetchCtx(e.url,
+          { ...base, baseUrl: source.bookSourceUrl, page } as Ctx, source);
+        const items = await bookList(source.ruleExplore, ctx, id, source);
+        return { items, hasMore: items.length > 0 && e.url.includes("{{page}}") };
+      },
+    });
+    explore.push({
+      title: "发现",
+      async load(page) {
+        if (!resolved) {
+          const ctx = { ...base, baseUrl: source.bookSourceUrl, page } as Ctx;
+          ensureCtx(ctx, source);
+          const out = await runJs(exploreJs, ctx, undefined);
+          const text = typeof out === "string" ? out : JSON.stringify(out ?? []);
+          resolved = parseExploreUrl(text).slice(0, 100);
+          if (!resolved.length) {
+            throw new Error(`书源「${source.bookSourceName}」发现页为空（站点可能有人机验证，先去源管理「网页登录」过验证）`);
+          }
+          explore.splice(0, explore.length, ...resolved.map(sectionFor));
+        }
+        return explore[0].load(page);
+      },
+    });
+  } else if (source.exploreUrl && source.ruleExplore?.bookList) {
     // exploreUrl：JSON 数组 / 多行标题::URL / && 分隔，见 parseExploreUrl
     for (const e of parseExploreUrl(source.exploreUrl).slice(0, 100)) {
       explore.push({
@@ -2479,4 +2528,60 @@ export function adaptLegadoSource(
       return { paragraphs, title };
     },
   };
+}
+
+/* ---------- 网页登录 / 过验证（WebView cookie 回填） ---------- */
+
+/** 源声明的网页登录信息；没声明 loginUrl 返回 null（不显示入口，不臃肿）。
+ *  UA 取源 header 里的 User-Agent，与书源请求完全一致——cf_clearance 绑
+ *  UA+IP，WebView 用别的 UA 过的验证，cookie 拿回来也无效。 */
+export function legadoWebLoginInfo(
+  source: LegadoSourceJson,
+): { url: string; userAgent: string; name: string } | null {
+  const raw = (source.loginUrl ?? "").trim();
+  if (!raw) return null;
+  let url = raw;
+  try { url = new URL(raw, source.bookSourceUrl).href; } catch { return null; }
+  let userAgent = "";
+  try {
+    const h = JSON.parse(source.header ?? "{}") as Record<string, string>;
+    userAgent = Object.entries(h)
+      .find(([k]) => k.toLowerCase() === "user-agent")?.[1] ?? "";
+  } catch { /* header 不是 JSON 就用默认 UA */ }
+  return { url, userAgent, name: source.bookSourceName };
+}
+
+/** WebView 提取的 cookie 存入该源 jar（持久化），后续请求自动带上。
+ *  同时按父域名各存一份：cf_clearance 常种在 .wenku8.net，请求 host 是
+ *  www.wenku8.net，jar 按 host 精确取，不补父域会漏。 */
+export function setLegadoWebCookies(
+  source: LegadoSourceJson, url: string, cookie: string,
+): void {
+  if (!cookie.trim()) return;
+  const state = sourceState(source);
+  const host = hostOf(url);
+  const hosts = new Set([host, hostOf(source.bookSourceUrl)]);
+  const bare = host.replace(/^www\./, "");
+  hosts.add(bare); hosts.add(`www.${bare}`);
+  for (const h of hosts) {
+    state.cookies.set(h, mergeCookies(state.cookies.get(h) ?? "", cookie));
+  }
+  persistSourceState({
+    sourceJson: source, vars: state.vars, cookies: state.cookies,
+  } as Ctx);
+}
+
+/** 该源 jar 里是否已有 cookie（卡片状态徽标用） */
+export function legadoHasCookies(source: LegadoSourceJson): boolean {
+  const state = sourceState(source);
+  return [...state.cookies.values()].some((v) => v.trim().length > 0);
+}
+
+/** 清除该源全部 cookie（登录态/验证 cookie 一起清） */
+export function clearLegadoCookies(source: LegadoSourceJson): void {
+  const state = sourceState(source);
+  state.cookies.clear();
+  persistSourceState({
+    sourceJson: source, vars: state.vars, cookies: state.cookies,
+  } as Ctx);
 }

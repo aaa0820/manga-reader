@@ -21,7 +21,10 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.util.Base64
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.Settings
@@ -35,7 +38,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.view.KeyEvent
 import android.view.View
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.TextView
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -130,6 +138,58 @@ class ImmersiveArgs {
  * 没允许「安装未知应用」时先回报 need_permission，前端引导去系统设置，
  * 用户授权回来再调一次即可继续装（APK 还在缓存里，不用重下）。
  */
+
+@InvokeArg
+class WebLoginArgs {
+    var url: String? = null
+    var userAgent: String? = null
+    var title: String? = null
+}
+
+@InvokeArg
+class WebCookiesArgs {
+    var url: String? = null
+}
+
+
+@InvokeArg
+class CurlPageArg {
+    var key: String? = null
+    var data: String? = null // dataURL（webp/png base64）
+}
+
+@InvokeArg
+class CurlPrepareArgs {
+    var pages: Array<CurlPageArg>? = null
+}
+
+@InvokeArg
+class CurlBeginArgs {
+    var frontKey: String? = null
+    var underKey: String? = null
+    var dir: Int = 1
+    var cornerTop: Boolean = false
+    var rectLeft: Float = 0f   // css px
+    var rectW: Float = 0f      // css px
+    var rectH: Float = 0f      // css px
+    var cssW: Float = 0f       // 窗口 css 宽，算 css→设备像素比
+    var bgColor: String? = null
+    var mode: String? = null   // tap / drag
+    var durationMs: Int = 375
+}
+
+@InvokeArg
+class CurlMoveArgs {
+    var dx: Float = 0f // css px，相对按下点
+    var dy: Float = 0f
+}
+
+@InvokeArg
+class CurlEndArgs {
+    var commit: Boolean = false
+    var durationMs: Int = 300
+}
+
 @TauriPlugin
 class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
 
@@ -1222,5 +1282,317 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
             }
         } catch (e: Exception) { }
         floatingView = null; floatingPlayBtn = null
+    }
+
+    /* ---------- 网页登录 / 过验证（Legado 同款思路） ----------
+     * 全屏 WebView 打开源站，用户过 Cloudflare 人机验证/登录后点「完成」，
+     * 把该域名 cookie（含 cf_clearance）回给前端存进书源 cookie jar，
+     * 后续 HTTP 请求自动带上。UA 必须与书源请求一致：cf_clearance 绑 UA+IP，
+     * UA 不一致 cookie 拿回去也无效。 */
+    private var webLoginView: View? = null
+    private var webLoginInvoke: Invoke? = null
+
+    @Command
+    fun webLoginOpen(invoke: Invoke) {
+        val args = invoke.parseArgs(WebLoginArgs::class.java)
+        val url = args.url?.trim().orEmpty()
+        if (!url.startsWith("http")) { invoke.reject("网页登录地址为空"); return }
+        activity.runOnUiThread {
+            try {
+                closeWebLogin(cancelled = true)
+                webLoginInvoke = invoke
+                val root = FrameLayout(activity).apply {
+                    setBackgroundColor(Color.WHITE)
+                    isFocusable = true; isFocusableInTouchMode = true
+                }
+                val column = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                val bar = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundColor(Color.rgb(245, 246, 248))
+                    setPadding(24, 18, 24, 18)
+                }
+                fun barBtn(text: String, bold: Boolean, onClick: () -> Unit) =
+                    TextView(activity).apply {
+                        this.text = text; textSize = 16f
+                        setTextColor(if (bold) Color.rgb(21, 101, 216) else Color.rgb(51, 51, 51))
+                        if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+                        setPadding(24, 12, 24, 12)
+                        setOnClickListener { onClick() }
+                    }
+                val titleView = TextView(activity).apply {
+                    text = args.title?.takeIf { it.isNotBlank() } ?: "网页登录"
+                    textSize = 16f; setTextColor(Color.rgb(26, 26, 26))
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val web = WebView(activity).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.loadsImagesAutomatically = true
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.setSupportZoom(true)
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                    args.userAgent?.takeIf { it.isNotBlank() }?.let { settings.userAgentString = it }
+                    webViewClient = WebViewClient()
+                    webChromeClient = WebChromeClient()
+                }
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(web, true)
+                bar.addView(barBtn("取消", false) { closeWebLogin(cancelled = true) })
+                bar.addView(titleView)
+                bar.addView(barBtn("完成", true) { finishWebLogin(web, url) })
+                column.addView(bar)
+                column.addView(web)
+                root.addView(column, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                root.setOnKeyListener { _, keyCode, ev ->
+                    if (keyCode == KeyEvent.KEYCODE_BACK && ev.action == KeyEvent.ACTION_UP) {
+                        if (web.canGoBack()) web.goBack() else closeWebLogin(cancelled = true)
+                        true
+                    } else false
+                }
+                val decor = activity.window.decorView as android.view.ViewGroup
+                decor.addView(root, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                webLoginView = root
+                root.requestFocus()
+                web.loadUrl(url)
+            } catch (e: Exception) {
+                webLoginInvoke = null
+                invoke.reject("打开网页登录失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun finishWebLogin(web: WebView, startUrl: String) {
+        val cm = CookieManager.getInstance()
+        cm.flush()
+        // 当前页 + 起始页两个 URL 的 cookie 合并（登录后可能跳到别的子域/路径）
+        val parts = linkedMapOf<String, String>()
+        for (u in listOf(web.url ?: startUrl, startUrl)) {
+            cm.getCookie(u)?.split(";")?.forEach { part ->
+                val i = part.indexOf('=')
+                if (i > 0) parts[part.substring(0, i).trim()] = part.substring(i + 1).trim()
+            }
+        }
+        val ret = JSObject()
+        ret.put("cancelled", false)
+        ret.put("url", web.url ?: startUrl)
+        ret.put("cookies", parts.entries.joinToString("; ") { "${it.key}=${it.value}" })
+        val inv = webLoginInvoke; webLoginInvoke = null
+        removeWebLoginView(web)
+        inv?.resolve(ret)
+    }
+
+    private fun closeWebLogin(cancelled: Boolean) {
+        val inv = webLoginInvoke; webLoginInvoke = null
+        removeWebLoginView(null)
+        if (cancelled && inv != null) {
+            val ret = JSObject(); ret.put("cancelled", true); ret.put("cookies", "")
+            inv.resolve(ret)
+        }
+    }
+
+    private fun removeWebLoginView(web: WebView?) {
+        try {
+            (webLoginView?.parent as? android.view.ViewGroup)?.removeView(webLoginView)
+        } catch (e: Exception) { }
+        webLoginView = null
+        try { web?.destroy() } catch (e: Exception) { }
+    }
+
+    /** 清除 WebView 里该站 cookie（与前端清 jar 配套，免得下次打开还是旧登录态） */
+    @Command
+    fun webCookiesClear(invoke: Invoke) {
+        val args = invoke.parseArgs(WebCookiesArgs::class.java)
+        val url = args.url?.trim().orEmpty()
+        activity.runOnUiThread {
+            try {
+                val cm = CookieManager.getInstance()
+                cm.getCookie(url)?.split(";")?.forEach { part ->
+                    val name = part.substringBefore('=').trim()
+                    if (name.isNotEmpty()) {
+                        cm.setCookie(url, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+                    }
+                }
+                cm.flush()
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject("清除网页 cookie 失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /* ---------- 原生仿真翻页 ----------
+     * 前端空闲时把整页位图（dataURL）送入缓存，动画期 PageCurlView 覆盖层
+     * 接管绘制；位图缺失/解码失败一律回 fallback，前端走旧 canvas 版，
+     * 不白屏不卡死。缓存上限 5 张全屏位图，淘汰即回收。 */
+    private val curlBitmaps = object : LinkedHashMap<String, Bitmap>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>): Boolean {
+            if (size > 5) { try { eldest.value.recycle() } catch (e: Exception) { }; return true }
+            return false
+        }
+    }
+    private var curlView: PageCurlView? = null
+    private var curlEndInvoke: Invoke? = null
+    private var curlCssScale = 1f
+    private var curlDismissGuard: Runnable? = null
+
+    @Command
+    fun curlPrepare(invoke: Invoke) {
+        val args = invoke.parseArgs(CurlPrepareArgs::class.java)
+        activity.runOnUiThread {
+            try {
+                for (page in args.pages ?: emptyArray()) {
+                    val key = page.key ?: continue
+                    if (curlBitmaps.containsKey(key)) continue
+                    val data = page.data ?: continue
+                    val b64 = data.substringAfter(",", "")
+                    if (b64.isEmpty()) continue
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
+                    curlBitmaps[key] = bmp
+                }
+                val ret = JSObject()
+                val keys = JSArray()
+                for (k in curlBitmaps.keys) keys.put(k)
+                ret.put("keys", keys)
+                invoke.resolve(ret)
+            } catch (e: Exception) {
+                invoke.reject("翻页位图缓存失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    @Command
+    fun curlBegin(invoke: Invoke) {
+        val args = invoke.parseArgs(CurlBeginArgs::class.java)
+        activity.runOnUiThread {
+            try {
+                val front = args.frontKey?.let { curlBitmaps[it] }
+                val under = args.underKey?.let { curlBitmaps[it] }
+                if (front == null || under == null || front.isRecycled || under.isRecycled
+                    || args.rectW <= 0f || args.cssW <= 0f) {
+                    val ret = JSObject(); ret.put("ok", false); ret.put("result", "fallback")
+                    invoke.resolve(ret); return@runOnUiThread
+                }
+                removeCurlView()
+                val decor = activity.window.decorView as android.view.ViewGroup
+                val scale = decor.width / args.cssW
+                curlCssScale = scale
+                val view = PageCurlView(activity)
+                view.front = front
+                view.under = under
+                view.dir = if (args.dir < 0) -1 else 1
+                view.cornerTop = args.cornerTop
+                view.rectLeft = args.rectLeft * scale
+                view.rectTop = 0f
+                view.rectW = args.rectW * scale
+                view.rectH = args.rectH * scale
+                view.bgColor = try {
+                    Color.parseColor(args.bgColor ?: "#ffffff")
+                } catch (e: Exception) { Color.WHITE }
+                view.isClickable = false
+                view.isFocusable = false
+                decor.addView(view, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                curlView = view
+                if (args.mode == "tap") {
+                    // 点按：本命令挂到动画结束才 resolve，前端据此切页
+                    curlEndInvoke = invoke
+                    view.onFinished = { commit -> finishCurl(commit) }
+                    view.tapTurn(args.durationMs.toLong())
+                } else {
+                    view.beginDrag()
+                    val ret = JSObject(); ret.put("ok", true)
+                    invoke.resolve(ret)
+                }
+            } catch (e: Exception) {
+                removeCurlView()
+                val ret = JSObject(); ret.put("ok", false); ret.put("result", "fallback")
+                invoke.resolve(ret)
+            }
+        }
+    }
+
+    @Command
+    fun curlMove(invoke: Invoke) {
+        val args = invoke.parseArgs(CurlMoveArgs::class.java)
+        activity.runOnUiThread {
+            curlView?.dragTo(args.dx, args.dy, curlCssScale)
+            invoke.resolve()
+        }
+    }
+
+    @Command
+    fun curlEnd(invoke: Invoke) {
+        val args = invoke.parseArgs(CurlEndArgs::class.java)
+        activity.runOnUiThread {
+            val view = curlView
+            if (view == null) {
+                val ret = JSObject(); ret.put("result", "fallback")
+                invoke.resolve(ret); return@runOnUiThread
+            }
+            curlEndInvoke = invoke
+            view.onFinished = { commit -> finishCurl(commit) }
+            view.settle(args.commit, args.durationMs.toLong())
+        }
+    }
+
+    /** 前端切页完成（DOM 已换到新页）后撤覆盖层，防旧页闪一帧 */
+    @Command
+    fun curlDismiss(invoke: Invoke) {
+        activity.runOnUiThread {
+            removeCurlView()
+            invoke.resolve()
+        }
+    }
+
+    /** 异常中断（切章/卸载/方向翻转）：立即撤层，未决命令回 fallback */
+    @Command
+    fun curlCancel(invoke: Invoke) {
+        activity.runOnUiThread {
+            val inv = curlEndInvoke; curlEndInvoke = null
+            removeCurlView()
+            if (inv != null) {
+                val ret = JSObject(); ret.put("result", "fallback")
+                inv.resolve(ret)
+            }
+            invoke.resolve()
+        }
+    }
+
+    private fun finishCurl(commit: Boolean) {
+        val inv = curlEndInvoke; curlEndInvoke = null
+        if (inv != null) {
+            val ret = JSObject()
+            ret.put("ok", true)
+            ret.put("result", if (commit) "commit" else "cancel")
+            inv.resolve(ret)
+        }
+        // 前端切页后调 curlDismiss 撤层；1.5s 没撤（前端异常）自动撤，防覆盖层卡死
+        val view = curlView
+        curlDismissGuard?.let { view?.removeCallbacks(it) }
+        val guard = Runnable { if (curlView === view) removeCurlView() }
+        curlDismissGuard = guard
+        view?.postDelayed(guard, 1500)
+    }
+
+    private fun removeCurlView() {
+        curlDismissGuard?.let { curlView?.removeCallbacks(it) }
+        curlDismissGuard = null
+        try {
+            curlView?.stopAnim()
+            (curlView?.parent as? android.view.ViewGroup)?.removeView(curlView)
+        } catch (e: Exception) { }
+        curlView = null
     }
 }

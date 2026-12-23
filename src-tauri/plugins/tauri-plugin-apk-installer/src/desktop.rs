@@ -60,6 +60,14 @@ impl<R: Runtime> ApkInstaller<R> {
         Ok(NetworkInfoResponse { connected: true, wifi: true, metered: false })
     }
 
+    pub fn web_login_open(&self, _payload: WebLoginRequest) -> crate::Result<WebLoginResponse> {
+        Ok(WebLoginResponse { cancelled: true, url: None, cookies: String::new() })
+    }
+
+    pub fn web_cookies_clear(&self, _payload: WebCookiesRequest) -> crate::Result<()> {
+        Ok(())
+    }
+
     pub fn tts_configure(&self, _payload: TtsConfigureRequest) -> crate::Result<TtsConfigureResponse> {
         Ok(TtsConfigureResponse::default())
     }
@@ -91,6 +99,25 @@ impl<R: Runtime> ApkInstaller<R> {
     pub fn tts_audio_resume(&self) -> crate::Result<()> { Ok(()) }
 
     pub fn tts_audio_stop(&self) -> crate::Result<()> { Ok(()) }
+
+
+    pub fn curl_prepare(&self, _payload: CurlPrepareRequest) -> crate::Result<CurlPrepareResponse> {
+        Ok(CurlPrepareResponse::default())
+    }
+
+    pub fn curl_begin(&self, _payload: CurlBeginRequest) -> crate::Result<CurlResultResponse> {
+        Ok(CurlResultResponse { ok: false, result: Some("fallback".to_string()) })
+    }
+
+    pub fn curl_move(&self, _payload: CurlMoveRequest) -> crate::Result<()> { Ok(()) }
+
+    pub fn curl_end(&self, _payload: CurlEndRequest) -> crate::Result<CurlResultResponse> {
+        Ok(CurlResultResponse { ok: false, result: Some("fallback".to_string()) })
+    }
+
+    pub fn curl_dismiss(&self) -> crate::Result<()> { Ok(()) }
+
+    pub fn curl_cancel(&self) -> crate::Result<()> { Ok(()) }
 
     pub fn open_install_settings(&self) -> crate::Result<()> {
         Err(crate::Error::Message("应用内安装只支持安卓".to_string()))

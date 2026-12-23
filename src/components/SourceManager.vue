@@ -21,6 +21,7 @@ import { getLastSourceUrl, setLastSourceUrl } from "../sourceRepos";
 import { homeSourceIdFor, settings } from "../store";
 import type { SourceType } from "../types";
 import { registerBackHandler } from "../back";
+import { clearWebCookies, hasWebCookies, openWebLogin, webLoginTarget } from "../webLogin";
 
 /**
  * 源管理（参考插件管理页）：标题 + 插件仓库入口 + 添加单个源、
@@ -82,11 +83,43 @@ const menuUp = ref(false);
 function toggleMenu(e: MouseEvent, card: SourceCard) {
   if (menuId.value === card.id) { menuId.value = null; return; }
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  const menuH = 380; // 6 项菜单实测约 310 + 底栏约 70，估小了删除会被底栏盖住
+  const menuH = canWebLogin(card) ? 470 : 380; // 6 项菜单实测约 310 + 底栏约 70，估小了删除会被底栏盖住
   menuUp.value = window.innerHeight - rect.bottom < menuH && rect.top > 320;
   menuId.value = card.id;
   confirmRemoveId.value = null;
 }
+/** 网页登录（只对声明 loginUrl 的 Legado 源显示）：WebView 过验证/登录，cookie 回填 */
+const webLoginBusy = ref(false);
+const cookieTick = ref(0);
+function canWebLogin(card: SourceCard): boolean {
+  return !!webLoginTarget(card.stored);
+}
+function hasCookies(card: SourceCard): boolean {
+  void cookieTick.value;
+  return hasWebCookies(card.stored);
+}
+async function doWebLogin(card: SourceCard) {
+  menuId.value = null;
+  if (webLoginBusy.value) return;
+  webLoginBusy.value = true;
+  try {
+    const n = await openWebLogin(card.stored);
+    cookieTick.value++;
+    if (n > 0) msg.value = `「${card.name}」已保存 ${n} 条登录/验证 cookie，现在可以搜索阅读了`;
+    else if (n === 0) msg.value = "没拿到 cookie：先在网页里过完验证/登录，再点右上角「完成」";
+  } catch (e) {
+    msg.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    webLoginBusy.value = false;
+  }
+}
+async function doClearCookies(card: SourceCard) {
+  menuId.value = null;
+  await clearWebCookies(card.stored);
+  cookieTick.value++;
+  msg.value = `已清除「${card.name}」的登录/验证 cookie`;
+}
+
 /** 展开设置编辑的源 key，及该源的设置项（定义+当前值） */
 const expandedKey = ref<string | null>(null);
 const expandedSettings = ref<{ def: SourceSettingDef; value: unknown }[]>([]);
@@ -769,6 +802,12 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
                 <button @click="toggleSettings(card)">
                   <Icon name="settings" :size="16" />源设置
                 </button>
+                <button v-if="canWebLogin(card)" :disabled="webLoginBusy" @click="doWebLogin(card)">
+                  <Icon name="globe" :size="16" />网页登录
+                </button>
+                <button v-if="canWebLogin(card) && hasCookies(card)" @click="doClearCookies(card)">
+                  <Icon name="trash" :size="16" />清除登录
+                </button>
                 <button @click="startGroupEdit(card)">
                   <Icon name="layers" :size="16" />设置分组
                 </button>
@@ -795,6 +834,7 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
               class="src-check-badge" :class="`status-${checkResults[card.stored.key].status}`"
               :title="checkResults[card.stored.key].error ?? ''"
             >{{ checkStatusText(checkResults[card.stored.key]) }}</span>
+            <span v-if="canWebLogin(card) && hasCookies(card)" class="src-group-badge">已登录</span>
             <span v-if="!card.enabled" class="src-card-off">已停用</span>
           </div>
           <p v-if="card.description" class="src-card-desc">{{ card.description }}</p>

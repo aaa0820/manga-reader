@@ -176,6 +176,37 @@ pub struct HttpResponse {
     headers: HashMap<String, String>,
 }
 
+
+/// 按响应 charset 解码 body：Content-Type 的 charset 优先，其次嗅探 HTML
+/// 前 2KB 的 meta charset，都没有按 UTF-8。GBK/GB2312 站（轻小说文库等）
+/// 不解码整页乱码，Legado 也是这样按 charset 解。
+fn decode_body(bytes: &[u8], headers: &HashMap<String, String>) -> String {
+    let mut label: Option<String> = None;
+    if let Some(ct) = headers.get("content-type") {
+        if let Some(i) = ct.to_ascii_lowercase().find("charset=") {
+            label = Some(ct[i + 8..].trim_matches(|c| c == '"' || c == '\'' || c == ' ')
+                .split(';').next().unwrap_or("").trim().to_string());
+        }
+    }
+    if label.as_deref().map_or(true, |l| l.is_empty()) {
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]).to_ascii_lowercase();
+        if let Some(i) = head.find("charset") {
+            let rest = &head[i + 7..];
+            let rest = rest.trim_start_matches(|c| c == '=' || c == '"' || c == '\'' || c == ' ');
+            label = Some(rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect());
+        }
+    }
+    match label.as_deref() {
+        Some(l) if !l.is_empty() && !l.eq_ignore_ascii_case("utf-8") && !l.eq_ignore_ascii_case("utf8") => {
+            match encoding_rs::Encoding::for_label(l.as_bytes()) {
+                Some(enc) => enc.decode(bytes).0.into_owned(),
+                None => String::from_utf8_lossy(bytes).into_owned(),
+            }
+        }
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
 /// GET 请求，返回状态码与文本 body（JSON 接口用）。
 #[tauri::command]
 async fn http_get(
@@ -198,7 +229,7 @@ async fn http_get(
         .map_err(|e| network_error(&url, &e))?;
     Ok(HttpResponse {
         status,
-        body: String::from_utf8_lossy(&bytes).into_owned(),
+        body: decode_body(&bytes, &resp_headers),
         headers: resp_headers,
     })
 }
@@ -239,7 +270,7 @@ async fn http_request(
         .map_err(|e| network_error(&url, &e))?;
     Ok(HttpResponse {
         status,
-        body: String::from_utf8_lossy(&bytes).into_owned(),
+        body: decode_body(&bytes, &resp_headers),
         headers: resp_headers,
     })
 }

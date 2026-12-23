@@ -77,6 +77,14 @@ impl<R: Runtime> ApkInstaller<R> {
         self.0.run_mobile_plugin("networkInfo", ()).map_err(Into::into)
     }
 
+    pub fn web_login_open(&self, payload: WebLoginRequest) -> crate::Result<WebLoginResponse> {
+        self.0.run_mobile_plugin("webLoginOpen", payload).map_err(Into::into)
+    }
+
+    pub fn web_cookies_clear(&self, payload: WebCookiesRequest) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("webCookiesClear", payload).map_err(Into::into)
+    }
+
     pub fn tts_configure(&self, payload: TtsConfigureRequest) -> crate::Result<TtsConfigureResponse> {
         self.0.run_mobile_plugin("ttsConfigure", payload).map_err(Into::into)
     }
@@ -115,6 +123,31 @@ impl<R: Runtime> ApkInstaller<R> {
 
     pub fn tts_audio_stop(&self) -> crate::Result<()> {
         self.0.run_mobile_plugin::<()>("ttsAudioStop", ()).map_err(Into::into)
+    }
+
+
+    pub fn curl_prepare(&self, payload: CurlPrepareRequest) -> crate::Result<CurlPrepareResponse> {
+        self.0.run_mobile_plugin("curlPrepare", payload).map_err(Into::into)
+    }
+
+    pub fn curl_begin(&self, payload: CurlBeginRequest) -> crate::Result<CurlResultResponse> {
+        self.0.run_mobile_plugin("curlBegin", payload).map_err(Into::into)
+    }
+
+    pub fn curl_move(&self, payload: CurlMoveRequest) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("curlMove", payload).map_err(Into::into)
+    }
+
+    pub fn curl_end(&self, payload: CurlEndRequest) -> crate::Result<CurlResultResponse> {
+        self.0.run_mobile_plugin("curlEnd", payload).map_err(Into::into)
+    }
+
+    pub fn curl_dismiss(&self) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("curlDismiss", ()).map_err(Into::into)
+    }
+
+    pub fn curl_cancel(&self) -> crate::Result<()> {
+        self.0.run_mobile_plugin::<()>("curlCancel", ()).map_err(Into::into)
     }
 
     pub fn open_install_settings(&self) -> crate::Result<()> {

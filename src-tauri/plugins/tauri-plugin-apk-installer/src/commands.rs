@@ -150,3 +150,61 @@ pub(crate) async fn tts_audio_resume<R: Runtime>(app: AppHandle<R>) -> Result<()
 pub(crate) async fn tts_audio_stop<R: Runtime>(app: AppHandle<R>) -> Result<()> {
     app.apk_installer().tts_audio_stop()
 }
+
+#[command]
+pub(crate) async fn web_login_open<R: Runtime>(
+    app: AppHandle<R>,
+    payload: WebLoginRequest,
+) -> Result<WebLoginResponse> {
+    app.apk_installer().web_login_open(payload)
+}
+
+#[command]
+pub(crate) async fn web_cookies_clear<R: Runtime>(
+    app: AppHandle<R>,
+    payload: WebCookiesRequest,
+) -> Result<()> {
+    app.apk_installer().web_cookies_clear(payload)
+}
+
+#[command]
+pub(crate) async fn curl_prepare<R: Runtime>(
+    app: AppHandle<R>,
+    payload: CurlPrepareRequest,
+) -> Result<CurlPrepareResponse> {
+    app.apk_installer().curl_prepare(payload)
+}
+
+#[command]
+pub(crate) async fn curl_begin<R: Runtime>(
+    app: AppHandle<R>,
+    payload: CurlBeginRequest,
+) -> Result<CurlResultResponse> {
+    app.apk_installer().curl_begin(payload)
+}
+
+#[command]
+pub(crate) async fn curl_move<R: Runtime>(
+    app: AppHandle<R>,
+    payload: CurlMoveRequest,
+) -> Result<()> {
+    app.apk_installer().curl_move(payload)
+}
+
+#[command]
+pub(crate) async fn curl_end<R: Runtime>(
+    app: AppHandle<R>,
+    payload: CurlEndRequest,
+) -> Result<CurlResultResponse> {
+    app.apk_installer().curl_end(payload)
+}
+
+#[command]
+pub(crate) async fn curl_dismiss<R: Runtime>(app: AppHandle<R>) -> Result<()> {
+    app.apk_installer().curl_dismiss()
+}
+
+#[command]
+pub(crate) async fn curl_cancel<R: Runtime>(app: AppHandle<R>) -> Result<()> {
+    app.apk_installer().curl_cancel()
+}

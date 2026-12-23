@@ -145,3 +145,87 @@ pub struct NetworkInfoResponse {
     pub wifi: bool,
     pub metered: bool,
 }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebLoginRequest {
+    /// 源站登录/验证页地址
+    pub url: String,
+    /// 与书源请求一致的 UA（cf_clearance 绑 UA，空 = WebView 默认）
+    pub user_agent: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebLoginResponse {
+    pub cancelled: bool,
+    pub url: Option<String>,
+    /// "k=v; k2=v2" 形式，含 cf_clearance
+    pub cookies: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebCookiesRequest {
+    pub url: String,
+}
+
+/// 原生仿真翻页：前端整页位图（dataURL）预送缓存
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurlPage {
+    pub key: String,
+    pub data: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurlPrepareRequest {
+    pub pages: Vec<CurlPage>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurlPrepareResponse {
+    pub keys: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurlBeginRequest {
+    pub front_key: String,
+    pub under_key: String,
+    pub dir: i32,
+    pub corner_top: bool,
+    pub rect_left: f32,
+    pub rect_w: f32,
+    pub rect_h: f32,
+    pub css_w: f32,
+    pub bg_color: String,
+    /// tap 点按整动画 / drag 跟手（move 转发 + end 收尾）
+    pub mode: String,
+    pub duration_ms: u32,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurlResultResponse {
+    pub ok: bool,
+    /// commit / cancel / fallback（原生不可用，前端走 canvas 版）
+    pub result: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurlMoveRequest {
+    pub dx: f32,
+    pub dy: f32,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurlEndRequest {
+    pub commit: bool,
+    pub duration_ms: u32,
+}
