@@ -5381,3 +5381,10 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 /* 点击反馈补齐：源卡/更新流条目此前按下无反应 */
 .src-card:active { background: var(--surface-2); }
 .feed-item:active { background: var(--surface-2); }
+
+/* 图片缓存上限：五格等宽一行排满，不换行不掉格 */
+.settings-page .set-row-stack .segmented-5 { flex-wrap: nowrap; }
+.settings-page .set-row-stack .segmented-5 button {
+  flex: 1 1 0; min-width: 0; padding: 6px 2px;
+  font-size: 12px; text-align: center; white-space: nowrap;
+}
