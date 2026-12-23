@@ -1473,6 +1473,22 @@ async function evalRuleListInner(rule: string, ctx: Ctx): Promise<string[]> {
     const r = await runJs(wholeJs[1], ctx, undefined);
     return jsValueToStrings(r);
   }
+  // 尾随 @js: 必须先于连接符/## 拆：文库 ruleExplore.kind 是
+  // `//p[3]/span/text()&&//p[2]/text()##更新:|字数:\n@js:\n…result.forEach…`，
+  // 先拆 && 会把前段切成单条、result 变成字符串，JS 里 result.forEach
+  // 直接报错、发现页整页挂（v1.0.261 回归）；ruleContent 的 ## 同理，
+  // 先拆 ## 会把整段 JS 吞进替换正则。前段先求值，结果作 result 喂尾 JS：
+  // 前段带 &&/%% 时 result 恒为数组（Legado 列表语义，哪怕只有一条）。
+  const tailJs = rule.match(/^([\s\S]+?)@js:([\s\S]*)$/i);
+  if (tailJs && tailJs[1].trim() && !/^@js:$/i.test(tailJs[1].trim())) {
+    const base = await evalRuleList(tailJs[1], ctx);
+    const baseConn = splitConnector(tailJs[1].trim());
+    const result = baseConn && baseConn.op !== "||"
+      ? base
+      : base.length > 1 ? base : (base[0] ?? "");
+    const r = await runJs(tailJs[2], ctx, result);
+    return jsValueToStrings(r);
+  }
   const conn = splitConnector(rule);
   if (conn) {
     const lists: string[][] = [];
@@ -1488,16 +1504,6 @@ async function evalRuleListInner(rule: string, ctx: Ctx): Promise<string[]> {
       for (const l of lists) if (i < l.length) out.push(l[i]);
     }
     return out;
-  }
-  // 尾随 @js: 必须先于 ## 拆：文库 ruleContent 是
-  // `id.content@html##本文来自.*|…！\n@js:\n…`，先拆 ## 会把整段 JS
-  // 吞进替换正则，JS 永不执行（不再提供该小说的 API 兜底失效）。
-  // 前段（含 ## 净化）先求值，结果作 result 喂给尾 JS。
-  const tailJs = rule.match(/^([\s\S]+?)@js:([\s\S]*)$/i);
-  if (tailJs && tailJs[1].trim() && !/^@js:$/i.test(tailJs[1].trim())) {
-    const base = await evalRuleList(tailJs[1], ctx);
-    const r = await runJs(tailJs[2], ctx, base.length > 1 ? base : (base[0] ?? ""));
-    return jsValueToStrings(r);
   }
   const [main, re, rep] = splitReplace(rule);
   const finish = (vals: string[]) => vals.map((v) => applyReplace(v, re, rep));
@@ -1627,6 +1633,15 @@ async function evalElementsInner(rule: string, ctx: Ctx): Promise<Ctx[]> {
     const r = await runJs(wholeJs[1], ctx, undefined);
     return jsValueToCtxList(r, ctx);
   }
+  // 尾随 @js: 先于连接符/## 拆（同 evalRuleListInner，防 JS 里的 &&/##
+  // 被当规则连接符/净化拆坏）
+  const tailJs = rule.match(/^([\s\S]+?)@js:([\s\S]*)$/i);
+  if (tailJs && tailJs[1].trim()) {
+    const base = await evalElements(tailJs[1], ctx);
+    const r = await runJs(tailJs[2], ctx,
+      base.map((c) => (c.node?.nodeType === 1 ? (c.node as Element).outerHTML : c.raw ?? "")));
+    return r == null ? base : jsValueToCtxList(r, ctx);
+  }
   const conn = splitConnector(rule);
   if (conn) {
     if (conn.op === "||") {
@@ -1644,14 +1659,6 @@ async function evalElementsInner(rule: string, ctx: Ctx): Promise<Ctx[]> {
       for (const l of lists) if (i < l.length) out.push(l[i]);
     }
     return out;
-  }
-  // 尾随 @js: 先于 ## 拆（同 evalRuleListInner，防 JS 被吞进替换正则）
-  const tailJs = rule.match(/^([\s\S]+?)@js:([\s\S]*)$/i);
-  if (tailJs && tailJs[1].trim()) {
-    const base = await evalElements(tailJs[1], ctx);
-    const r = await runJs(tailJs[2], ctx,
-      base.map((c) => (c.node?.nodeType === 1 ? (c.node as Element).outerHTML : c.raw ?? "")));
-    return r == null ? base : jsValueToCtxList(r, ctx);
   }
   const [main] = splitReplace(rule);
   const jsMatch = main.match(JS_RULE_RE) ?? main.match(JS_TAG_RE);
