@@ -125,6 +125,26 @@ export async function httpRequest(
   }
 }
 
+/**
+ * 安卓原生网络栈请求（HttpURLConnection，BoringSSL/Conscrypt TLS）。
+ * Cloudflare 的 cf_clearance 绑 UA+IP，也看 TLS 指纹：Rust rustls 的
+ * JA3 与 Chrome 差太远，带 cf_clearance 也可能 403（哔哩轻小说真机）。
+ * 带验证 cookie 的书源请求走这条，与 WebView 同属安卓原生栈。
+ * 非 Tauri/失败时抛错，调用方回退 httpRequest。
+ */
+export async function nativeHttpRequest(
+  method: string,
+  url: string,
+  headers: Record<string, unknown> = {},
+  body?: string,
+): Promise<HttpResponse> {
+  if (!isTauri) throw new Error("原生通道仅 App 内可用");
+  const h = await normalizeHeaders(headers);
+  return invoke<HttpResponse>("plugin:apk-installer|web_fetch", {
+    payload: { method, url, headers: h, body: body ?? null },
+  });
+}
+
 /** GET 请求，可带自定义头。Tauri 下由 Rust 代抓，浏览器下用 fetch。 */
 export async function httpGet(
   url: string,

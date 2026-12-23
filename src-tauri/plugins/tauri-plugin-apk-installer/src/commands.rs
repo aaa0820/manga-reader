@@ -166,3 +166,11 @@ pub(crate) async fn web_cookies_clear<R: Runtime>(
 ) -> Result<()> {
     app.apk_installer().web_cookies_clear(payload)
 }
+
+#[command]
+pub(crate) async fn web_fetch<R: Runtime>(
+    app: AppHandle<R>,
+    payload: WebFetchRequest,
+) -> Result<WebFetchResponse> {
+    app.apk_installer().web_fetch(payload)
+}

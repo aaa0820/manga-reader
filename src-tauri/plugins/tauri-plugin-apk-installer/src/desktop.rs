@@ -68,6 +68,10 @@ impl<R: Runtime> ApkInstaller<R> {
         Ok(())
     }
 
+    pub fn web_fetch(&self, _payload: WebFetchRequest) -> crate::Result<WebFetchResponse> {
+        Err(crate::Error::Message("原生通道仅安卓可用".into()))
+    }
+
     pub fn tts_configure(&self, _payload: TtsConfigureRequest) -> crate::Result<TtsConfigureResponse> {
         Ok(TtsConfigureResponse::default())
     }

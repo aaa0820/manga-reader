@@ -148,6 +148,14 @@ class WebCookiesArgs {
     var url: String? = null
 }
 
+@InvokeArg
+class WebFetchArgs {
+    var method: String? = null
+    var url: String? = null
+    var headers: Map<String, String>? = null
+    var body: String? = null
+}
+
 
 
 @TauriPlugin
@@ -1260,6 +1268,7 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             try {
                 closeWebLogin(cancelled = true)
+                webLoginRetried = false
                 webLoginInvoke = invoke
                 val root = FrameLayout(activity).apply {
                     setBackgroundColor(Color.WHITE)
@@ -1349,15 +1358,21 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
                 val scheme = uri.scheme ?: "https"
                 out.add("$scheme://$bare/")
                 out.add("$scheme://www.$bare/")
+                // cf_clearance 是 Secure cookie：页面降到 http（wenku8 登录页）
+                // 时只查 http 变体取不到，必须再查 https 变体
+                out.add("https://$bare/")
+                out.add("https://www.$bare/")
             } catch (e: Exception) { }
         }
         return out.toList()
     }
 
-    private fun finishWebLogin(web: WebView, startUrl: String) {
+    private var webLoginRetried = false
+
+    private fun captureWebCookies(web: WebView, startUrl: String): Map<String, String> {
         val cm = CookieManager.getInstance()
         cm.flush()
-        // 当前页 + 起始页 + 父域变体的 cookie 合并（登录后可能跳到别的子域/路径）
+        // 当前页 + 起始页 + 父域/https 变体的 cookie 合并
         val parts = linkedMapOf<String, String>()
         for (u in cookieUrlVariants(web.url ?: startUrl, startUrl)) {
             cm.getCookie(u)?.split(";")?.forEach { part ->
@@ -1365,11 +1380,41 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
                 if (i > 0) parts[part.substring(0, i).trim()] = part.substring(i + 1).trim()
             }
         }
+        return parts
+    }
+
+    private fun finishWebLogin(web: WebView, startUrl: String) {
+        val parts = captureWebCookies(web, startUrl)
+        // 没抓到 cf_clearance：可能刚过挑战 cookie 还没种下。主动重载
+        // 起始页确认一次，页面加载完等 1.5 秒再抓，仍没有才照常返回
+        // （前端提示未含 cf_clearance）。只重试一次，不困住用户。
+        if (!parts.containsKey("cf_clearance") && !webLoginRetried) {
+            webLoginRetried = true
+            web.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    web.postDelayed({
+                        if (webLoginInvoke != null) resolveWebLogin(web, startUrl)
+                    }, 1500)
+                }
+            }
+            web.loadUrl(startUrl)
+            // 兜底：页面迟迟不 finished（长连接）6 秒后强制收尾
+            web.postDelayed({
+                if (webLoginInvoke != null) resolveWebLogin(web, startUrl)
+            }, 6000)
+            return
+        }
+        resolveWebLogin(web, startUrl)
+    }
+
+    private fun resolveWebLogin(web: WebView, startUrl: String) {
+        val parts = captureWebCookies(web, startUrl)
         val ret = JSObject()
         ret.put("cancelled", false)
         ret.put("url", web.url ?: startUrl)
         ret.put("cookies", parts.entries.joinToString("; ") { "${it.key}=${it.value}" })
         val inv = webLoginInvoke; webLoginInvoke = null
+        webLoginRetried = false
         removeWebLoginView(web)
         inv?.resolve(ret)
     }
@@ -1414,5 +1459,89 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
                 invoke.reject("清除网页 cookie 失败：${e.message ?: e.javaClass.simpleName}")
             }
         }
+    }
+
+    /** 安卓原生网络栈请求（HttpURLConnection，BoringSSL TLS）。
+     *  cf_clearance 绑 UA+IP 且 CF 看 TLS 指纹，Rust rustls 指纹与
+     *  Chrome 差太远、带 cookie 仍可能 403（哔哩轻小说真机）；带验证
+     *  cookie 的书源请求走这条，与 WebView 同属安卓原生栈。
+     *  手动跟重定向（保 Cookie 头、收集 Set-Cookie），按 charset 解码。 */
+    @Command
+    fun webFetch(invoke: Invoke) {
+        val args = invoke.parseArgs(WebFetchArgs::class.java)
+        val startUrl = args.url?.trim().orEmpty()
+        if (!startUrl.startsWith("http")) { invoke.reject("webFetch 地址为空"); return }
+        Thread {
+            try {
+                var method = (args.method ?: "GET").uppercase()
+                var url = startUrl
+                var body = args.body
+                val setCookies = mutableListOf<String>()
+                var status = 0
+                var respBody = ""
+                var respHeaders = JSObject()
+                for (hop in 0..5) {
+                    val conn = URL(url).openConnection() as HttpURLConnection
+                    conn.instanceFollowRedirects = false
+                    conn.connectTimeout = 15000
+                    conn.readTimeout = 20000
+                    conn.requestMethod = method
+                    args.headers?.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                    if (body != null && method != "GET" && method != "HEAD") {
+                        conn.doOutput = true
+                        conn.outputStream.use { it.write(body!!.toByteArray(Charsets.UTF_8)) }
+                    }
+                    status = conn.responseCode
+                    conn.headerFields.forEach { (k, vs) ->
+                        if (k == null) return@forEach
+                        if (k.equals("set-cookie", true)) setCookies.addAll(vs)
+                        else respHeaders.put(k.lowercase(), vs.joinToString(", "))
+                    }
+                    if (setCookies.isNotEmpty()) {
+                        respHeaders.put("set-cookie", setCookies.joinToString(", "))
+                    }
+                    val location = conn.getHeaderField("Location")
+                    if (status in 301..308 && location != null && hop < 5) {
+                        url = URL(URL(url), location).toString()
+                        if (status == 303 || ((status == 301 || status == 302) && method == "POST")) {
+                            method = "GET"; body = null
+                        }
+                        conn.disconnect()
+                        continue
+                    }
+                    val stream = if (status >= 400) conn.errorStream else conn.inputStream
+                    val bytes = stream?.readBytes() ?: ByteArray(0)
+                    val charset = conn.contentType
+                        ?.substringAfter("charset=", "")?.trim()?.trim('"', '\'')
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: sniffCharset(bytes)
+                    respBody = try {
+                        String(bytes, charset(charset))
+                    } catch (e: Exception) {
+                        String(bytes, Charsets.UTF_8)
+                    }
+                    conn.disconnect()
+                    break
+                }
+                val ret = JSObject()
+                ret.put("status", status)
+                ret.put("body", respBody)
+                ret.put("headers", respHeaders)
+                invoke.resolve(ret)
+            } catch (e: Exception) {
+                invoke.reject("原生请求失败：${e.message ?: e.javaClass.simpleName}")
+            }
+        }.start()
+    }
+
+    private fun sniffCharset(bytes: ByteArray): String {
+        val head = String(bytes, 0, minOf(bytes.size, 2048), Charsets.ISO_8859_1).lowercase()
+        val i = head.indexOf("charset")
+        if (i >= 0) {
+            val rest = head.substring(i + 7).trimStart('=', '"', '\'', ' ')
+            val label = rest.takeWhile { it.isLetterOrDigit() || it == '-' || it == '_' }
+            if (label.isNotEmpty()) return label
+        }
+        return "UTF-8"
     }
 }

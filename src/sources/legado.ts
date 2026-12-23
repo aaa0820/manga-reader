@@ -31,7 +31,7 @@
  * 书源里同步用返回值的地方需 await；getString/getElements 等本地
  * 解析方法是同步的，与 Legado 一致。只导入可信书源。
  */
-import { httpRequest } from "../platform";
+import { httpRequest, nativeHttpRequest } from "../platform";
 import { registerImageConfig } from "../imageConfig";
 import { hashBytes, hmacBytes } from "./convert";
 import type {
@@ -954,7 +954,54 @@ function splitLastStatement(code: string): [string, string] | null {
   return [code.slice(0, lastSemi), tail];
 }
 
-async function runJs(code: string, ctx: Ctx, result: AnyObj): Promise<AnyObj> {
+/** Legado 的 java.ajax/connect/post 等是同步返回，宿主里是 async。
+ *  书源同步用返回值（content=java.ajax(...) 后立刻 content.indexOf）
+ *  时自动补 await：把未 await 的调用包成 (await java.ajax(...))。
+ *  扫描时跳过字符串/注释，已写 await 的不动。 */
+function awaitAsyncJava(code: string): string {
+  const re = /\bjava\.(ajax|ajaxAll|connect|post|head|importScript|cacheFile|downloadFile)\s*\(/g;
+  let out = "", last = 0, m: RegExpExecArray | null;
+  const inStringOrComment = (idx: number): boolean => {
+    let q = "";
+    for (let i = 0; i < idx; i++) {
+      const c = code[i];
+      if (q) { if (c === "\\") i++; else if (c === q) q = ""; }
+      else if (c === '"' || c === "'" || c === "`") q = c;
+      else if (c === "/" && code[i + 1] === "/") {
+        const nl = code.indexOf("\n", i);
+        if (nl < 0 || nl > idx) return true;
+        i = nl;
+      } else if (c === "/" && code[i + 1] === "*") {
+        const end = code.indexOf("*/", i + 2);
+        if (end < 0 || end > idx) return true;
+        i = end + 1;
+      }
+    }
+    return q !== "";
+  };
+  while ((m = re.exec(code))) {
+    const start = m.index;
+    if (inStringOrComment(start)) continue;
+    if (/\bawait\s*$/.test(code.slice(Math.max(0, start - 12), start))) continue;
+    // 找匹配的右括号（跳过字符串）
+    let depth = 0, q = "", end = -1;
+    for (let i = start + m[0].length - 1; i < code.length; i++) {
+      const c = code[i];
+      if (q) { if (c === "\\") i++; else if (c === q) q = ""; continue; }
+      if (c === '"' || c === "'" || c === "`") q = c;
+      else if (c === "(") depth++;
+      else if (c === ")" && --depth === 0) { end = i; break; }
+    }
+    if (end < 0) break;
+    out += code.slice(last, start) + "(await " + code.slice(start, end + 1) + ")";
+    last = end + 1;
+    re.lastIndex = end + 1;
+  }
+  return out + code.slice(last);
+}
+
+async function runJs(rawCode: string, ctx: Ctx, result: AnyObj): Promise<AnyObj> {
+  const code = awaitAsyncJava(rawCode);
   if (!ctx.java?.__urlOption) {
     // java 闭包必须绑当前 ctx（条目 ctx 的 node/raw 与父页不同）
     const src = ctx.sourceJson ?? { bookSourceName: "", bookSourceUrl: ctx.baseUrl };
@@ -964,7 +1011,7 @@ async function runJs(code: string, ctx: Ctx, result: AnyObj): Promise<AnyObj> {
     ctx.sourceJson ??= src;
     ctx.java = makeJava(ctx, src);
   }
-  const lib = await resolveJsLib(ctx.jsLib);
+  const lib = awaitAsyncJava(await resolveJsLib(ctx.jsLib));
   const body = `${lib}\n${code}`;
   // jsLib/规则里自己声明了 $/jQuery/cheerio 就不注入，避免重复声明报错
   const declares = (name: string) =>
@@ -984,8 +1031,11 @@ async function runJs(code: string, ctx: Ctx, result: AnyObj): Promise<AnyObj> {
     "Packages", "__dollar",
   ];
   const compile = (inner: string) =>
+    // 不加 "use strict"：Legado 用 Rhino 宽松模式，书源 JS 常给未声明
+    // 变量直接赋值（文库 exploreUrl 的 res=[]/content=...），严格模式
+    // 下直接 ReferenceError: res is not defined（真机复现）。
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
-    new Function(...params, `"use strict"; return (async () => { ${inject}\n${inner} })();`);
+    new Function(...params, `return (async () => { ${inject}\n${inner} })();`);
   let fn: AnyObj;
   if (/\breturn\b/.test(code)) {
     fn = compile(body);
@@ -1546,6 +1596,20 @@ function hostOf(url: string): string {
   try { return new URL(url).host; } catch { return url; }
 }
 
+/** jar 按域名层级取 cookie：cf_clearance 常种在父域 .bilinovel.net，
+ *  请求 host 是 www.bilinovel.net，精确 host 取不到（哔哩 403 排查项）。
+ *  从精确 host 逐级往父域合并，精确的优先。 */
+function cookieForHost(jar: Map<string, string>, host: string): string {
+  const parts = host.split(".");
+  let merged = "";
+  for (let i = parts.length - 2; i >= 0; i--) {
+    const h = parts.slice(i).join(".");
+    const c = jar.get(h);
+    if (c) merged = mergeCookies(c, merged);
+  }
+  return merged;
+}
+
 /** 补齐 ctx 的共享状态（vars/cookie jar/java），fetchRaw 与 explore @js 共用 */
 function ensureCtx(ctx: Ctx, source: LegadoSourceJson): void {
   if (ctx.java && ctx.vars && ctx.cookies) return;
@@ -1582,17 +1646,33 @@ async function fetchRaw(
     body = java2.body ? String(java2.body) : body;
     headers = Object.fromEntries(headerMap.entries());
   }
-  const cookie = ctx.cookies?.get(hostOf(url));
-  if (cookie && !Object.keys(headers).some((k) => k.toLowerCase() === "cookie")) {
+  const cookie = ctx.cookies ? cookieForHost(ctx.cookies, hostOf(url)) : "";
+  const cookieKey = Object.keys(headers).find((k) => k.toLowerCase() === "cookie");
+  if (cookie && !cookieKey) {
     headers = { ...headers, Cookie: cookie };
+  } else if (cookie && cookieKey) {
+    // header 脚本自己拼了 Cookie（哔哩 night=0+getCookie）：jar 里有而
+    // header 里缺的补进去，cf_clearance 不能被脚本的拼法漏掉
+    headers = { ...headers, [cookieKey]: mergeCookies(cookie, headers[cookieKey]) };
   }
   // 总超时兜底：Rust 层 GET 网络失败重试 5 次×单次超时，被 CF 拦/掐连接时
   // 不兜底会骨架屏转几分钟。35 秒没结果就报错（后台请求自行结束）。
+  const reqHeaders = { "User-Agent": DEFAULT_UA, ...headers };
+  // 带 cf_clearance 的请求走安卓原生网络栈：rustls 的 TLS 指纹与
+  // Chrome 差太远，CF 可能认 cookie 不认指纹仍 403（哔哩真机）。
+  // 原生通道失败回退 Rust，不挡正常请求。
+  const doFetch = async (): Promise<RawResponse> => {
+    if (/(^|;\s*)cf_clearance=/.test(cookie)) {
+      try {
+        const r = await nativeHttpRequest(method, url, reqHeaders, body);
+        return { status: r.status, body: r.body, headers: r.headers ?? {}, url };
+      } catch { /* 回退 Rust 通道 */ }
+    }
+    const r = await httpRequest(method, url, reqHeaders, body, { timeoutMs: 20000 });
+    return { status: r.status, body: r.body, headers: r.headers ?? {}, url };
+  };
   const r = await Promise.race([
-    httpRequest(method, url, {
-      "User-Agent": DEFAULT_UA,
-      ...headers,
-    }, body, { timeoutMs: 20000 }),
+    doFetch(),
     new Promise<never>((_, reject) => setTimeout(
       () => reject(new Error(
         `请求超时（35 秒）：${url}。站点可能拦截当前网络（VPN 出口/地区），可关 VPN/换节点或换个书源重试`,
@@ -1700,9 +1780,9 @@ function makeSourceObject(ctx: Ctx): AnyObj {
 function makeCookieObject(ctx: Ctx): AnyObj {
   const jar = ctx.cookies ?? new Map<string, string>();
   return {
-    getCookie: (url: string) => jar.get(hostOf(url)) ?? "",
+    getCookie: (url: string) => cookieForHost(jar, hostOf(url)),
     getKey: (url: string, key: string) => {
-      const hit = (jar.get(hostOf(url)) ?? "").split(";")
+      const hit = cookieForHost(jar, hostOf(url)).split(";")
         .map((p) => p.trim()).find((p) => p.startsWith(`${key}=`));
       return hit ? hit.slice(key.length + 1) : null;
     },

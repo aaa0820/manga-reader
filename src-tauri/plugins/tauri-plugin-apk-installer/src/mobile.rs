@@ -85,6 +85,10 @@ impl<R: Runtime> ApkInstaller<R> {
         self.0.run_mobile_plugin::<()>("webCookiesClear", payload).map_err(Into::into)
     }
 
+    pub fn web_fetch(&self, payload: WebFetchRequest) -> crate::Result<WebFetchResponse> {
+        self.0.run_mobile_plugin("webFetch", payload).map_err(Into::into)
+    }
+
     pub fn tts_configure(&self, payload: TtsConfigureRequest) -> crate::Result<TtsConfigureResponse> {
         self.0.run_mobile_plugin("ttsConfigure", payload).map_err(Into::into)
     }
