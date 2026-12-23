@@ -173,6 +173,27 @@ const inflight = new Map<string, Promise<string>>();
 /** onResponse 变换封面的 object URL 缓存（LRU 64） */
 const transformedCoverCache = new Map<string, Promise<string>>();
 
+/**
+ * 带 cf_clearance 的请求强制用网页登录 WebView 的实际 UA：
+ * cf_clearance 绑 UA+IP，源 header 自拼的桌面 UA 与安卓 WebView
+ * 过验证时的 UA 不一致，cookie 拿回来也 403；与桌面 UA 配套的
+ * sec-ch-ua*（含 platform=Windows）一并删，免得与移动 UA 矛盾。
+ * 无 cf_clearance 或没保存 WebView UA 时原样返回。
+ */
+export function applyWebLoginUa(
+  headers: Record<string, string>, cookie: string, webLoginUa?: string,
+): Record<string, string> {
+  if (!webLoginUa || !/(^|;\s*)cf_clearance=/.test(cookie)) return headers;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const lk = k.toLowerCase();
+    if (lk === "user-agent" || lk.startsWith("sec-ch-ua")) continue;
+    out[k] = v;
+  }
+  out["User-Agent"] = webLoginUa;
+  return out;
+}
+
 const APP_UA =
   "MangaReader/1.0.0 (open-source manga reader; +https://github.com/aaa0820/yomari)";
 

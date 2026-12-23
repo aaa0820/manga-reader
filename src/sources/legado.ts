@@ -31,7 +31,7 @@
  * 书源里同步用返回值的地方需 await；getString/getElements 等本地
  * 解析方法是同步的，与 Legado 一致。只导入可信书源。
  */
-import { httpRequest, nativeHttpRequest } from "../platform";
+import { applyWebLoginUa, httpRequest, nativeHttpRequest } from "../platform";
 import { registerImageConfig } from "../imageConfig";
 import { hashBytes, hmacBytes } from "./convert";
 import type {
@@ -1116,8 +1116,8 @@ function splitConnector(rule: string): { op: string; parts: string[] } | null {
   return null;
 }
 
-/** 书源请求默认 UA（源 header 没声明时）；网页登录 WebView 必须用同一个，
- *  cf_clearance 绑 UA，不一致 cookie 回填后仍 403。 */
+/** 书源请求默认 UA（源 header 没声明时）。带 cf_clearance 的请求不用它，
+ *  强制换网页登录 WebView 的实际 UA（见 fetchRaw）。 */
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36";
@@ -1657,7 +1657,11 @@ async function fetchRaw(
   }
   // 总超时兜底：Rust 层 GET 网络失败重试 5 次×单次超时，被 CF 拦/掐连接时
   // 不兜底会骨架屏转几分钟。35 秒没结果就报错（后台请求自行结束）。
-  const reqHeaders = { "User-Agent": DEFAULT_UA, ...headers };
+  // 带 cf_clearance 时 UA 强制换成网页登录 WebView 的实际 UA（保存于
+  // vars.webLoginUa）：源 header 自拼的桌面 UA 与过验证 UA 不一致必 403，
+  // 配套 sec-ch-ua* 一并删（applyWebLoginUa 内处理）。
+  const reqHeaders = applyWebLoginUa(
+    { "User-Agent": DEFAULT_UA, ...headers }, cookie, ctx.vars?.get("webLoginUa"));
   // 带 cf_clearance 的请求走安卓原生网络栈：rustls 的 TLS 指纹与
   // Chrome 差太远，CF 可能认 cookie 不认指纹仍 403（哔哩真机）。
   // 原生通道失败回退 Rust，不挡正常请求。
@@ -2044,7 +2048,7 @@ function makeJava(ctx: Ctx, source: LegadoSourceJson): AnyObj {
         return id;
       } catch { return "0000000000000000"; }
     },
-    getWebViewUA: () => navigator.userAgent,
+    getWebViewUA: () => ctx.vars?.get("webLoginUa") || navigator.userAgent,
     // 繁简转换无字典，原文返回（至少可读，见报告说明）
     t2s: (s: string) => String(s ?? ""),
     s2t: (s: string) => String(s ?? ""),
@@ -2457,7 +2461,17 @@ export function adaptLegadoSource(
         if (!resolved) {
           const ctx = { ...base, baseUrl: source.bookSourceUrl, page } as Ctx;
           ensureCtx(ctx, source);
-          const out = await runJs(exploreJs, ctx, undefined);
+          let out: unknown;
+          try {
+            out = await runJs(exploreJs, ctx, undefined);
+          } catch (e) {
+            // explore JS 拿到 CF 验证页时正则 match 为 null 取 [0] 等，
+            // 裸 TypeError 对用户没意义：翻译成可读提示引导网页登录
+            const msg = e instanceof Error ? e.message : String(e);
+            throw new Error(source.loginUrl
+              ? `发现页加载失败（${msg}）：站点可能有人机验证，先去源管理点这个源的「网页登录」过验证后再试`
+              : `发现页加载失败（${msg}）`);
+          }
           const text = typeof out === "string" ? out : JSON.stringify(out ?? []);
           resolved = parseExploreUrl(text).slice(0, 100);
           if (!resolved.length) {
@@ -2615,9 +2629,7 @@ export function adaptLegadoSource(
 
 /* ---------- 网页登录 / 过验证（WebView cookie 回填） ---------- */
 
-/** 源声明的网页登录信息；没声明 loginUrl 返回 null（不显示入口，不臃肿）。
- *  UA 取源 header 里的 User-Agent，与书源请求完全一致——cf_clearance 绑
- *  UA+IP，WebView 用别的 UA 过的验证，cookie 拿回来也无效。 */
+/** 源声明的网页登录信息；没声明 loginUrl 返回 null（不显示入口，不臃肿）。 */
 export function legadoWebLoginInfo(
   source: LegadoSourceJson,
 ): { url: string; userAgent: string; name: string } | null {
@@ -2625,34 +2637,24 @@ export function legadoWebLoginInfo(
   if (!raw) return null;
   let url = raw;
   try { url = new URL(raw, source.bookSourceUrl).href; } catch { return null; }
-  let userAgent = "";
-  try {
-    const h = JSON.parse(source.header ?? "{}") as Record<string, string>;
-    userAgent = Object.entries(h)
-      .find(([k]) => k.toLowerCase() === "user-agent")?.[1] ?? "";
-  } catch { /* header 不是 JSON（<js> 脚本等）走下面正则提取 */ }
-  if (!userAgent && source.header) {
-    // header 是 <js>/@js: 脚本时 JSON.parse 必失败（哔哩轻小说真机复现：
-    // WebView 用安卓默认 UA 过 CF，cf_clearance 绑那个 UA，书源请求带
-    // 脚本里声明的桌面 UA，cookie 拿回来也 403）。从脚本文本里抠
-    // "User-Agent": "..." 字面量，与请求实际 UA 逐字一致。
-    userAgent = source.header
-      .match(/["']User-Agent["']\s*:\s*["']([^"']+)["']/i)?.[1] ?? "";
-  }
-  // 源没声明 UA 时书源请求用 fetchRaw 的默认桌面 UA，WebView 必须同款，
-  // 不能落回安卓默认 UA（同样绑错 cf_clearance）。
-  if (!userAgent) userAgent = DEFAULT_UA;
-  return { url, userAgent, name: source.bookSourceName };
+  // userAgent 恒空：WebView 不再塞源 header 的桌面 UA。桌面 UA 在安卓
+  // WebView 上与真实平台/client hints（Sec-CH-UA-Platform=Android、
+  // navigator.platform 等）矛盾，CF 判定异常陷入验证循环（文库真机）。
+  // 改为 WebView 用设备一致的默认 UA 过验证，完成时把实际 UA 回传
+  // 保存，带 cf_clearance 的请求再强制覆盖成该 UA（见 fetchRaw）。
+  return { url, userAgent: "", name: source.bookSourceName };
 }
 
 /** WebView 提取的 cookie 存入该源 jar（持久化），后续请求自动带上。
  *  同时按父域名各存一份：cf_clearance 常种在 .wenku8.net，请求 host 是
  *  www.wenku8.net，jar 按 host 精确取，不补父域会漏。 */
 export function setLegadoWebCookies(
-  source: LegadoSourceJson, url: string, cookie: string,
+  source: LegadoSourceJson, url: string, cookie: string, webLoginUa?: string,
 ): void {
   if (!cookie.trim()) return;
   const state = sourceState(source);
+  // 保存 WebView 实际 UA：cf_clearance 绑它，后续带 cookie 请求强制用它
+  if (webLoginUa?.trim()) state.vars.set("webLoginUa", webLoginUa.trim());
   const host = hostOf(url);
   const hosts = new Set([host, hostOf(source.bookSourceUrl)]);
   const bare = host.replace(/^www\./, "");
@@ -2675,6 +2677,7 @@ export function legadoHasCookies(source: LegadoSourceJson): boolean {
 export function clearLegadoCookies(source: LegadoSourceJson): void {
   const state = sourceState(source);
   state.cookies.clear();
+  state.vars.delete("webLoginUa");
   persistSourceState({
     sourceJson: source, vars: state.vars, cookies: state.cookies,
   } as Ctx);

@@ -13,7 +13,7 @@
  * 源拿不到 Tauri invoke。注意：同 realm 执行无法做到强隔离（恶意代码仍可能
  * 通过原型链逃逸），只添加可信来源的源。
  */
-import { httpGet, httpRequest } from "../platform";
+import { applyWebLoginUa, httpGet, httpRequest } from "../platform";
 import { registerImageConfig } from "../imageConfig";
 import {
   decryptAesCbc, decryptAesCfb, decryptAesEcb, decryptAesOfb,
@@ -42,6 +42,8 @@ export interface StoredSource {
   settings: Record<string, unknown>;
   data: Record<string, unknown>;
   cookies: Record<string, { name: string; value: string; domain: string }[]>;
+  /** 网页登录 WebView 的实际 UA：cf_clearance 绑它，带 cookie 请求强制用它 */
+  webLoginUa?: string;
 }
 
 const STORAGE_KEY = "manga-reader.venera-sources.v1";
@@ -439,10 +441,14 @@ function cookieHeaderFor(stored: StoredSource, url: string): string {
 function makeNetwork(stored: StoredSource) {
   const cookieHeader = (url: string): string => cookieHeaderFor(stored, url);
   const send = async (method: string, url: string, headers: Record<string, string> = {}, data?: unknown) => {
-    const h: Record<string, string> = { ...(headers ?? {}) };
+    let h: Record<string, string> = { ...(headers ?? {}) };
     const hasCookie = Object.keys(h).some((k) => k.toLowerCase() === "cookie");
     const ck = cookieHeader(url);
     if (ck && !hasCookie) h["Cookie"] = ck;
+    // 带 cf_clearance 时 UA 换成网页登录 WebView 实际 UA、删配套 sec-ch-ua*
+    const cookieVal = ck || Object.entries(h)
+      .find(([k]) => k.toLowerCase() === "cookie")?.[1] || "";
+    h = applyWebLoginUa(h, cookieVal, stored.webLoginUa);
     let body: string | undefined;
     if (typeof data === "string") body = data;
     else if (data instanceof ArrayBuffer) body = new TextDecoder().decode(data);
@@ -960,10 +966,12 @@ async function registerCoverConfigs(
         : undefined;
       // 网页登录回填的 cookie 带到封面请求（源给了 Cookie 头则不覆盖）
       const ck = cookieHeaderFor(stored, url);
-      const headers = ck && !(rawHeaders && Object.keys(rawHeaders)
+      const merged = ck && !(rawHeaders && Object.keys(rawHeaders)
         .some((k) => k.toLowerCase() === "cookie"))
         ? { ...(rawHeaders ?? {}), Cookie: ck }
         : rawHeaders;
+      const headers = merged
+        ? applyWebLoginUa(merged, ck, stored.webLoginUa) : merged;
       if (!cfg || typeof cfg !== "object") {
         if (headers && Object.keys(headers).length) {
           registerImageConfig(url, { headers });
@@ -1272,10 +1280,11 @@ export function adaptSource(stored: StoredSource): MangaSource {
       // 源自己给了 Cookie 头则不覆盖
       const withCookie = (url: string, headers?: Record<string, string>) => {
         const ck = cookieHeaderFor(stored, url);
-        if (!ck || (headers && Object.keys(headers).some((k) => k.toLowerCase() === "cookie"))) {
-          return headers;
-        }
-        return { ...(headers ?? {}), Cookie: ck };
+        if (!ck) return headers;
+        const merged = headers && Object.keys(headers)
+          .some((k) => k.toLowerCase() === "cookie")
+          ? headers : { ...(headers ?? {}), Cookie: ck };
+        return applyWebLoginUa(merged, ck, stored.webLoginUa);
       };
       if (typeof inst.comic.onImageLoad !== "function" || !images.length) {
         return images.map((url): PageImage => ({ url, headers: withCookie(url) }));
@@ -1315,8 +1324,7 @@ export function adaptSource(stored: StoredSource): MangaSource {
 
 /* ---------- JS 源网页登录 / 过验证（WebView cookie 回填） ---------- */
 
-/** JS 源声明的网页登录信息：源类里写 loginUrl = "https://…"（可选
- *  loginUserAgent = "…"，须与源请求实际 UA 逐字一致，cf_clearance 绑 UA）。
+/** JS 源声明的网页登录信息：源类里写 loginUrl = "https://…"。
  *  只做字面量提取不实例化：源管理列表渲染时逐卡调用，实例化全部源太重，
  *  且 init 可能发请求。没声明返回 null（不显示入口）。 */
 export function jsWebLoginInfo(
@@ -1326,17 +1334,19 @@ export function jsWebLoginInfo(
   const url = stored.code
     .match(/\bloginUrl\s*=\s*["'`](https?:\/\/[^"'`\s]+)["'`]/)?.[1] ?? "";
   if (!url) return null;
-  const userAgent = stored.code
-    .match(/\bloginUserAgent\s*=\s*["'`]([^"'`]+)["'`]/)?.[1] ?? "";
-  return { url, userAgent, name: stored.name };
+  // userAgent 恒空：WebView 不塞源声明的桌面 UA（与安卓平台/client
+  // hints 矛盾，CF 验证循环，文库真机）；用设备一致 UA 过验证，
+  // 实际 UA 回传保存，带 cf_clearance 请求强制覆盖（见 makeNetwork）。
+  return { url, userAgent: "", name: stored.name };
 }
 
 /** WebView 提取的 cookie 存入该 JS 源 jar：按裸域（父域）存，
  *  cookieHeaderFor 的子域匹配能覆盖 api./uploads. 等子域请求与图片。 */
 export function setJsWebCookies(
-  stored: StoredSource, url: string, cookie: string,
+  stored: StoredSource, url: string, cookie: string, webLoginUa?: string,
 ): void {
   if (!cookie.trim()) return;
+  if (webLoginUa?.trim()) stored.webLoginUa = webLoginUa.trim();
   let host = "";
   try { host = new URL(url).hostname; } catch { return; }
   const bare = host.replace(/^www\./, "");
@@ -1372,6 +1382,7 @@ export function clearJsWebCookies(stored: StoredSource): void {
     const d = domain.replace(/^\./, "");
     if (d === bare || d.endsWith(`.${bare}`)) delete stored.cookies[domain];
   }
+  delete stored.webLoginUa;
   persist(stored);
 }
 

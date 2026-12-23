@@ -61,7 +61,7 @@ impl<R: Runtime> ApkInstaller<R> {
     }
 
     pub fn web_login_open(&self, _payload: WebLoginRequest) -> crate::Result<WebLoginResponse> {
-        Ok(WebLoginResponse { cancelled: true, url: None, cookies: String::new() })
+        Ok(WebLoginResponse { cancelled: true, url: None, cookies: String::new(), user_agent: String::new() })
     }
 
     pub fn web_cookies_clear(&self, _payload: WebCookiesRequest) -> crate::Result<()> {

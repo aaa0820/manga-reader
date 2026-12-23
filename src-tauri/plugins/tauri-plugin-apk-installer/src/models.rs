@@ -152,7 +152,9 @@ pub struct NetworkInfoResponse {
 pub struct WebLoginRequest {
     /// 源站登录/验证页地址
     pub url: String,
-    /// 与书源请求一致的 UA（cf_clearance 绑 UA，空 = WebView 默认）
+    /// 旧字段保留兼容，原生侧忽略（WebView 用设备一致 UA，桌面 UA
+    /// 塞进安卓 WebView 会让 CF 验证循环）
+    #[serde(default)]
     pub user_agent: String,
     pub title: String,
 }
@@ -164,6 +166,9 @@ pub struct WebLoginResponse {
     pub url: Option<String>,
     /// "k=v; k2=v2" 形式，含 cf_clearance
     pub cookies: String,
+    /// WebView 实际 UA，cf_clearance 绑它，前端保存后覆盖请求 UA
+    #[serde(default)]
+    pub user_agent: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

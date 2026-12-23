@@ -1255,8 +1255,12 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
     /* ---------- 网页登录 / 过验证（Legado 同款思路） ----------
      * 全屏 WebView 打开源站，用户过 Cloudflare 人机验证/登录后点「完成」，
      * 把该域名 cookie（含 cf_clearance）回给前端存进书源 cookie jar，
-     * 后续 HTTP 请求自动带上。UA 必须与书源请求一致：cf_clearance 绑 UA+IP，
-     * UA 不一致 cookie 拿回去也无效。 */
+     * 后续 HTTP 请求自动带上。WebView 用设备一致的 UA（默认 UA 去掉
+     * "; wv"/"Version/x.x" 标记，与安卓平台/client hints 自洽），不再塞
+     * 源声明的桌面 UA——桌面 UA 在安卓 WebView 上与真实平台矛盾，CF
+     * 判定异常陷入验证循环（轻小说文库真机）。cf_clearance 绑 UA+IP，
+     * 完成时把 WebView 实际 UA 回传前端保存，带 cookie 的书源请求
+     * 强制覆盖成该 UA。 */
     private var webLoginView: View? = null
     private var webLoginInvoke: Invoke? = null
 
@@ -1311,7 +1315,12 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
                     settings.setSupportZoom(true)
                     settings.builtInZoomControls = true
                     settings.displayZoomControls = false
-                    args.userAgent?.takeIf { it.isNotBlank() }?.let { settings.userAgentString = it }
+                    // 设备一致 UA：默认 UA 去掉 WebView 标记，平台/client
+                    // hints 与 UA 自洽，CF 不再陷入验证循环；args.userAgent
+                    // 忽略（旧前端传的桌面 UA 正是循环根因）
+                    settings.userAgentString = settings.userAgentString
+                        .replace("; wv", "")
+                        .replace(Regex("Version/[0-9.]+ "), "")
                     webViewClient = WebViewClient()
                     webChromeClient = WebChromeClient()
                 }
@@ -1413,6 +1422,9 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
         ret.put("cancelled", false)
         ret.put("url", web.url ?: startUrl)
         ret.put("cookies", parts.entries.joinToString("; ") { "${it.key}=${it.value}" })
+        // 回传 WebView 实际 UA：cf_clearance 绑它，前端保存后带 cookie
+        // 请求强制用它覆盖源自拼的桌面 UA
+        ret.put("userAgent", web.settings.userAgentString ?: "")
         val inv = webLoginInvoke; webLoginInvoke = null
         webLoginRetried = false
         removeWebLoginView(web)
