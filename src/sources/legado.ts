@@ -126,7 +126,16 @@ function extractFrom(el: Element, what: string, baseUrl: string): string {
     case "html": return el.innerHTML;
     case "all": return el.outerHTML;
     case "href": case "src": {
-      const v = el.getAttribute(what) ?? "";
+      // 本元素没有该属性时向祖先找：text.小说目录@href 命中的常是
+      // <a><font>小说目录</font></a> 里的 font，href 在父级 a 上；
+      // src 同理容忍懒加载 data-src/data-original 兜底
+      let v = el.getAttribute(what) ?? "";
+      if (!v && what === "src") {
+        v = el.getAttribute("data-src") ?? el.getAttribute("data-original") ?? "";
+      }
+      for (let p = el.parentElement; !v && p; p = p.parentElement) {
+        v = p.getAttribute(what) ?? "";
+      }
       try { return v ? new URL(v, baseUrl).href : ""; } catch { return v; }
     }
     default: {
@@ -139,26 +148,49 @@ function extractFrom(el: Element, what: string, baseUrl: string): string {
   }
 }
 
-/** Default 规则一段：class.name.index / tag.name.!0:2 / text.词 / children */
+/** Default 规则一段：class.name.index / tag.name.!0:2 / text.词 / children /
+ *  .0 子元素索引 / 其余按 CSS 选择器（img@src、img.book-cover@src 等） */
 function defaultSegment(nodes: Element[], seg: string): Element[] {
   if (seg === "children") return nodes.flatMap((n) => [...n.children]);
+  // .0 / .-1 / .0:2：子元素索引（Legado children 简写，详情封面规则常用）
+  if (/^\.-?\d+(:-?\d+)*$/.test(seg)) {
+    const idx = seg.slice(1).split(":").map((x) => parseInt(x, 10));
+    return nodes.flatMap((n) => {
+      const kids = [...n.children];
+      return idx.map((i) => kids[i < 0 ? kids.length + i : i]).filter(Boolean);
+    });
+  }
   const parts = seg.split(".");
   const type = parts[0];
   const name = parts[1] ?? "";
   const pos = parts.slice(2).join(".");
   let found: Element[] = [];
   for (const n of nodes) {
-    if (type === "class") found.push(...n.getElementsByClassName(name));
-    else if (type === "id") {
+    // Jsoup getElementsByClass/ByTag 含元素自身（DOM 版不含）：
+    // class.ccss@tag.td 在 td 自带 ccss 时靠自匹配才不漏
+    if (type === "class") {
+      if (n.classList?.contains(name)) found.push(n);
+      found.push(...n.getElementsByClassName(name));
+    } else if (type === "id") {
       const el = (n as AnyObj).getElementById?.(name)
         ?? n.querySelector?.(`#${CSS.escape(name)}`);
       if (el) found.push(el);
       if ((n as Element).id === name) found.push(n as Element);
-    } else if (type === "tag") found.push(...n.getElementsByTagName(name));
-    else if (type === "text") {
+    } else if (type === "tag") {
+      if (n.tagName?.toLowerCase() === name.toLowerCase()) found.push(n);
+      found.push(...n.getElementsByTagName(name));
+    } else if (type === "text") {
       const kw = parts.slice(1).join(".");
-      found.push(...[...n.querySelectorAll("*")].filter(
-        (e) => e.children.length === 0 && (e.textContent ?? "").includes(kw)));
+      // Legado getElementsContainingOwnText：自身文本含关键词的元素
+      const own = (e: Element) => [...e.childNodes]
+        .filter((c) => c.nodeType === 3)
+        .map((c) => c.textContent ?? "").join("");
+      found.push(...[n, ...n.querySelectorAll("*")].filter(
+        (e) => own(e).includes(kw)));
+    } else {
+      // 非 class/tag/id/text 前缀：Legado 按 Jsoup CSS 选择器求值
+      found.push(...queryAll([n], seg));
+      return [...new Set(found)];
     }
   }
   found = [...new Set(found)];
@@ -1184,6 +1216,20 @@ const DEFAULT_UA =
 const JS_RULE_RE = /^@js:([\s\S]*)$/i;
 const JS_TAG_RE = /^<js>([\s\S]*)<\/js>$/i;
 
+/**
+ * XPath 作用域对齐 Legado：它以当前元素为文档根求值，列表项内的
+ * //div[2]/b/a 只在该项内找；浏览器 document.evaluate 的 // 是整页
+ * 绝对路径，不改写会让每条列表项都取到第一本书（文库真机重复）。
+ * 整页上下文（Document）保持原样；元素上下文把行首/并集后的 //、/
+ * 改成相对 .//、./（.// 本来就是相对，不动）。
+ */
+function xpathForCtx(expr: string, ctx: Ctx): string {
+  if (ctx.node?.nodeType !== 1) return expr;
+  return expr
+    .replace(/(^|\|)\s*\/\//g, "$1.//")
+    .replace(/(^|\|)\s*\/(?![/.])/g, "$1./");
+}
+
 function ruleNeedsJs(rule: string): boolean {
   return rule.includes("{{") || JS_RULE_RE.test(rule.trim())
     || JS_TAG_RE.test(rule.trim()) || /@js:/i.test(rule);
@@ -1229,7 +1275,7 @@ function evalRuleListSync(rule: string, ctx: Ctx): string[] | null {
   }
   // XPath
   if (/^@xpath:/i.test(main) || main.startsWith("//") || main.startsWith(".//")) {
-    const expr = main.replace(/^@xpath:/i, "");
+    const expr = xpathForCtx(main.replace(/^@xpath:/i, ""), ctx);
     const doc = ctx.node?.ownerDocument ?? (ctx.node as Document);
     if (!doc?.evaluate) return [];
     try {
@@ -1392,7 +1438,7 @@ function evalElementsSync(rule: string, ctx: Ctx): Ctx[] | null {
     }));
   }
   if (/^@xpath:/i.test(main) || main.startsWith("//") || main.startsWith(".//")) {
-    const expr = main.replace(/^@xpath:/i, "");
+    const expr = xpathForCtx(main.replace(/^@xpath:/i, ""), ctx);
     const doc = ctx.node?.ownerDocument ?? (ctx.node as Document);
     if (!doc?.evaluate) return [];
     try {
