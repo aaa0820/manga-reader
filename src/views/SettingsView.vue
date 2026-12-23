@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
 import { listSources } from "../sources";
+import yomariIcon from "../assets/yomari-icon.png";
 import { immersiveSupported } from "../immersive";
 import { loadStoredSources } from "../sources/venera";
 import {
@@ -68,7 +69,13 @@ import {
   updateAiConfig,
 } from "../aiTranslate";
 import type { DownloadedChapter } from "../downloads";
+import { openWelcomeReview } from "../firstLaunch";
+import { STATEMENT_SECTIONS } from "../statement";
 import ReaderSettings from "../components/ReaderSettings.vue";
+import ProfilePage from "../components/ProfilePage.vue";
+import { avatarPreset, levelInfo, profile } from "../profile";
+import { formatDuration, readingStats } from "../stats";
+import { bookmarks, deleteBookmark } from "../bookmarks";
 import { localBooks } from "../local";
 import Icon from "../components/Icon.vue";
 import { registerBackHandler } from "../back";
@@ -84,12 +91,14 @@ import {
 } from "../appLock";
 import {
   APP_BUILD_ID,
+  APP_BUILD_NUMBER,
   APP_VERSION,
   appUpdateState,
   cancelUpdateDownload,
   checkAppUpdate,
   downloadAndInstallUpdate,
   installDownloadedUpdate,
+  maybeShowUpdatePopup,
   openAboutRequest,
   openInstallSettings,
   updateDownloadState,
@@ -115,20 +124,36 @@ import {
 const emit = defineEmits<{
   open: [sourceId: string, mangaId: string];
   goSources: [];
+  goStats: [];
+  goHistory: [];
 }>();
 
-type Sub = "appearanceHome" | "reader" | "shelfHistory" | "downloads" | "privacy" | "aiTranslate" | "backupStorage" | "about";
+type Sub = "profile" | "notes" | "authors" | "categories" | "appearanceHome" | "reader" | "shelfHistory" | "downloads" | "privacy" | "aiTranslate" | "syncBackup" | "storage" | "about" | "help" | "changelog" | "statement";
 const sub = ref<Sub | null>(null);
+/** 声明全文页标题：隐私政策/用户协议共用同一份声明，标题随入口 */
+const statementTitle = ref("隐私政策与用户协议");
+function openStatement(title: string) {
+  statementTitle.value = title;
+  openSub("statement");
+}
 
 const TITLES = computed<Record<Sub, { title: string }>>(() => ({
+  profile: { title: "我的" },
+  notes: { title: "笔记" },
+  authors: { title: "作者管理" },
+  categories: { title: "分类管理" },
   appearanceHome: { title: t("settings.appearance") },
   reader: { title: "漫画阅读设置" },
   shelfHistory: { title: t("settings.shelfHistory") },
   downloads: { title: "下载管理" },
   privacy: { title: t("settings.privacy") },
   aiTranslate: { title: "AI 翻译" },
-  backupStorage: { title: t("settings.backup") },
+  syncBackup: { title: "同步与备份" },
+  storage: { title: "存储与缓存" },
   about: { title: t("settings.about") },
+  help: { title: "帮助中心" },
+  changelog: { title: "更新日志" },
+  statement: { title: statementTitle.value },
 }));
 
 // 二级页打开时，返回键先回设置列表（确认弹窗打开时先关弹窗）
@@ -138,7 +163,8 @@ watch(sub, (v) => {
   unregisterBack = v
     ? registerBackHandler(() => {
         if (confirmState.value) { confirmState.value = null; settlePullConfirm(false); }
-        else sub.value = null;
+        // 关于的子页（帮助/更新日志/声明）返回回关于，其余回我的列表
+        else sub.value = ["help", "changelog", "statement"].includes(sub.value ?? "") ? "about" : null;
         window.scrollTo(0, 0);
         return true;
       })
@@ -149,11 +175,12 @@ onBeforeUnmount(() => unregisterBack?.());
 function openSub(c: Sub) {
   sub.value = c;
   window.scrollTo(0, 0);
-  if (c === "backupStorage") void refreshStorage();
+  if (c === "storage") void refreshStorage();
+  if (c === "syncBackup") davExpanded.value = true;
   if (c === "shelfHistory") void refreshNotifyPerm();
 }
 function backToList() {
-  sub.value = null;
+  sub.value = ["help", "changelog", "statement"].includes(sub.value ?? "") ? "about" : null;
   window.scrollTo(0, 0);
 }
 
@@ -262,6 +289,19 @@ async function toggleNotifyNew() {
 
 /* ---------- 备份与恢复 ---------- */
 const exporting = ref(false);
+/* 上次备份时间（手动导出/自动备份，存本机）：同步卡副标题与自动备份行真显示 */
+const lastBackupAt = ref(0);
+function refreshLastBackup() {
+  let v = 0;
+  try {
+    v = Math.max(
+      Number(localStorage.getItem("manga-reader:last-manual-backup")) || 0,
+      Number(localStorage.getItem("manga-reader:last-auto-backup")) || 0,
+    );
+  } catch { /* 忽略 */ }
+  lastBackupAt.value = v;
+}
+refreshLastBackup();
 async function exportBackup() {
   if (exporting.value) return;
   exporting.value = true;
@@ -269,6 +309,8 @@ async function exportBackup() {
     const content = JSON.stringify(buildBackup(), null, 2);
     const filename = backupFileName();
     const path = await exportBackupFile(filename, content);
+    try { localStorage.setItem("manga-reader:last-manual-backup", String(Date.now())); } catch { /* 忽略 */ }
+    refreshLastBackup();
     if (path) {
       showToast(`备份已保存：${path}`);
     } else {
@@ -566,7 +608,114 @@ function askClearCache() {
 }
 
 /* ---------- 关于 ---------- */
-const REPO_URL = "https://github.com/aaa0820/manga-reader";
+const REPO_URL = "https://github.com/aaa0820/yomari";
+
+/** 帮助中心：常见问题（真内容，与 App 实际功能对应） */
+const FAQ: { q: string; a: string }[] = [
+  {
+    q: "怎么添加漫画源 / 小说书源？",
+    a: "Yomari 不内置任何源。到底栏「源管理」，点右上角地球进「插件仓库」，添加你信任的源库地址后安装源；也可以在源管理里粘贴源的 JSON 或链接导入。漫画源兼容 Venera JS 源，小说书源兼容 Legado 书源 JSON。只添加你信任的来源。",
+  },
+  {
+    q: "漫画和小说怎么切换？",
+    a: "点首页顶部胶囊打开快捷面板，选「切换小说 / 切换漫画」。两个体系的书架、历史、源和阅读器完全分开，互不影响。",
+  },
+  {
+    q: "怎么更新 App？",
+    a: "打开 App 会自动检查（可在关于里关），有新版会弹窗提醒，点「立即更新」在 App 内下载并覆盖安装，书架和设置都保留，不要先卸载。也可以在「我的 → 关于 → 检查更新」手动查；查不到版本号时可复制直链用浏览器下载。",
+  },
+  {
+    q: "怎么备份和换机恢复？",
+    a: "「我的 → 同步」里可导出本地备份文件、导入恢复，也可配置 WebDAV 同步。备份包含书架、进度、源和设置；本地漫画文件和下载图片不在备份里。备份可能含源的登录状态，只自己保管，不要发给别人。",
+  },
+  {
+    q: "朗读声音不对怎么办？",
+    a: "系统朗读默认用系统默认引擎、不挑发音人、跟随系统语速，和系统设置一致。在小说阅读菜单进「朗读 → 引擎」，可导入在线朗读（HttpTTS）规则换声音；注意在线引擎会把朗读文字发送到规则的服务器，只导入你信任的规则。",
+  },
+  {
+    q: "封面或图片加载不出来？",
+    a: "多半是源站防盗链、限流或网络问题。先下拉刷新、换个网络试试；还不行在详情页用「换源」搜同名书，或到源管理里校验源是否失效。源站本身挂了只能等源恢复或换源。",
+  },
+  {
+    q: "本地书怎么导入？",
+    a: "书架右上角点「+」导入：漫画支持 CBZ/ZIP/7Z、图片、PDF、图片型 EPUB；小说支持 TXT、EPUB。导入后进对应体系的书架，可离线看。",
+  },
+  {
+    q: "等级怎么升级？",
+    a: "等级按累计阅读时长计算，漫画和小说都算，看得越久等级越高。在「我的」点头像或等级卡可看当前等级、距下一级还差多久和成就徽章。账号是本地的，不用注册登录。",
+  },
+  {
+    q: "隐私锁密码忘了怎么办？",
+    a: "密码只保存在本机且经过哈希，没有找回后门。忘了只能清除 App 数据重来，所以开隐私锁前请务必记牢，并先导出一份备份。",
+  },
+];
+const openFaq = ref(-1);
+
+/** 更新日志：本版 + 近几版真记录 */
+const CHANGELOG: { version: string; date: string; items: string[] }[] = [
+  {
+    version: `v${APP_VERSION}（本版）`,
+    date: "",
+    items: [
+      "「我的」页重构：本地账号、阅读等级与成就、同步/笔记双卡",
+      "首次打开介绍与使用声明，老用户升级不打扰",
+      "检测到新版弹窗提醒，可立即更新、稍后或跳过此版本",
+      "关于页重做：帮助中心、更新日志、隐私政策与用户协议",
+      "二级设置页与一级风格统一，风格色选择器重做",
+      "修复插件仓库转场残影，右上角 × 直接退出",
+      "修复部分书源 POST 请求丢参数",
+    ],
+  },
+  {
+    version: "v1.0.225",
+    date: "2026-12-22",
+    items: [
+      "朗读专注页照参考重做，背景随封面动态取色，进度可拖动跳段",
+      "阅读统计页重做：日/周/月/年/总、趋势、作者云、排行榜、阅读时段",
+      "封面更清晰：网格与轮播大图升级，失败自动回退原图",
+      "小说阅读时长与字数计入统计",
+      "源卡左滑删除（两段确认）",
+    ],
+  },
+  {
+    version: "v1.0.223",
+    date: "2026-12-22",
+    items: [
+      "删掉发音人列表与多角色，朗读用引擎默认声音",
+      "修复详情页加载时顶部泛蓝",
+      "源管理菜单靠下时向上展开，删除按钮不再被挡",
+      "设置页风格统一，首屏体积与解析耗时大幅优化",
+    ],
+  },
+  {
+    version: "v1.0.219",
+    date: "2026-12-22",
+    items: [
+      "App 内更新不再受 GitHub 接口限流影响",
+      "朗读沉浸页排版收紧，设置改四页签",
+      "清理旧版残留的发音人设置，系统默认声音对齐",
+    ],
+  },
+  {
+    version: "v1.0.215",
+    date: "2026-12-22",
+    items: [
+      "修复小说封面不加载（补齐防盗链请求头）",
+      "阅读菜单、界面面板、朗读页整体缩小更紧凑",
+      "修复朗读页封面不显示、当前句截断、底部按钮点不动",
+    ],
+  },
+  {
+    version: "v1.0.212",
+    date: "2026-12-22",
+    items: [
+      "朗读对齐 Legado：系统默认声音 + 在线引擎导入",
+      "长按选字菜单：替换、复制、书签、朗读、字典、搜索",
+      "本地 TXT/EPUB 文字书导入",
+      "书源分组与一键校验",
+    ],
+  },
+];
 const APK_URL = `${REPO_URL}/releases/download/latest/manga-reader-arm64.apk`;
 async function copyRepoUrl() {
   try {
@@ -575,6 +724,25 @@ async function copyRepoUrl() {
   } catch {
     showToast(REPO_URL);
   }
+}
+
+/* ---------- 外观恢复默认（页头右上角，照 Koreplay 二级页） ---------- */
+function resetAppearance() {
+  confirmState.value = {
+    title: "恢复默认外观？",
+    desc: "主题、风格色、语言、沉浸式全屏、启动页、液态玻璃和首页轮播都会回到默认。",
+    actionLabel: "恢复默认",
+    run: () => {
+      setTheme("light");
+      setAccent("wulan");
+      updateSettings({
+        language: "zh", appImmersive: true, startPage: "home", homeCarousel: true,
+        glassBlur: 18, glassOpacity: 36, glassSaturation: 160,
+        glassHighlight: 65, cornerRadius: 18,
+      });
+      showToast("外观已恢复默认");
+    },
+  };
 }
 
 /* ---------- 液态玻璃 ---------- */
@@ -643,7 +811,9 @@ const updateStatusLabel = computed(() => {
 async function runAppUpdateCheck() {
   try {
     const info = await checkAppUpdate();
-    showToast(info.unknown || info.isNewer ? updateStatusLabel.value : t("update.latest"));
+    // 手动查到新版弹同款更新弹窗；限流查不到/已最新不弹窗，只提示
+    if (maybeShowUpdatePopup(info, true)) return;
+    showToast(info.unknown ? updateStatusLabel.value : t("update.latest"));
   } catch (e) {
     showToast(t("update.failed", { e: e instanceof Error ? e.message : String(e) }));
   }
@@ -665,7 +835,7 @@ async function startUpdateDownload() {
   try {
     await downloadAndInstallUpdate();
     if (updateDownloadState.phase === "needPermission") {
-      showToast("先允许漫读安装未知应用，回来点继续安装");
+      showToast("先允许 Yomari 安装未知应用，回来点继续安装");
     }
   } catch (e) {
     showToast(e instanceof Error ? e.message : String(e));
@@ -862,6 +1032,41 @@ function toggleCategoryHidden(id: string, name: string, hidden: boolean) {
   showToast(hidden ? `分类「${name}」已取消隐藏` : `分类「${name}」已隐藏，书架需手动显示`);
 }
 
+
+/* ---------- 我的页：同步状态 / 笔记 / 作者（真数据） ---------- */
+const syncLabel = computed(() => {
+  if (webdavState.busy) return "同步中…";
+  const fmt = (ts: number, verb: string) => {
+    const d = new Date(ts);
+    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    return d.toDateString() === new Date().toDateString()
+      ? `今天 ${hm} 已${verb}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hm} 已${verb}`;
+  };
+  const syncAt = webdav.lastSyncAt || 0;
+  if (syncAt && syncAt >= lastBackupAt.value) return fmt(syncAt, "同步");
+  if (lastBackupAt.value) return fmt(lastBackupAt.value, "备份");
+  return webdavConfigured() ? "从未同步" : "同步与备份";
+});
+const sortedNotes = computed(() => [...bookmarks].sort((a, b) => b.time - a.time));
+const authorRows = computed(() => {
+  const map = new Map<string, { name: string; books: Set<string>; seconds: number }>();
+  for (const b of Object.values(readingStats.books)) {
+    if (!b.author) continue;
+    const row = map.get(b.author) ?? { name: b.author, books: new Set<string>(), seconds: 0 };
+    row.books.add(b.title); row.seconds += b.seconds; map.set(b.author, row);
+  }
+  for (const bm of bookmarks) {
+    if (!bm.bookAuthor) continue;
+    const row = map.get(bm.bookAuthor) ?? { name: bm.bookAuthor, books: new Set<string>(), seconds: 0 };
+    row.books.add(bm.bookName); map.set(bm.bookAuthor, row);
+  }
+  return [...map.values()].sort((a, b) => b.seconds - a.seconds || b.books.size - a.books.size);
+});
+function noteDate(t: number) {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
 /* ---------- 一级菜单定义 ---------- */
 interface MenuRow {
   icon: string;
@@ -872,7 +1077,32 @@ interface MenuRow {
 }
 const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
   {
-    title: t("settings.group.personal"),
+    title: "数据管理",
+    rows: [
+      {
+        icon: "layers", title: "分类管理",
+        value: `${store.categories.length} 个`,
+        action: () => openSub("categories"),
+      },
+      {
+        icon: "chart", title: "我的阅读",
+        value: formatDuration(levelInfo.value.seconds),
+        action: () => emit("goStats"),
+      },
+      {
+        icon: "history", title: "阅读历史",
+        value: `${historyCount.value} 部`,
+        action: () => emit("goHistory"),
+      },
+      ...(authorRows.value.length ? [{
+        icon: "book", title: "作者管理",
+        value: `${authorRows.value.length} 位`,
+        action: () => openSub("authors"),
+      }] : []),
+    ],
+  },
+  {
+    title: "外观与阅读",
     rows: [
       {
         icon: "palette", title: t("settings.appearance"),
@@ -884,16 +1114,21 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         value: readerSummary.value,
         action: () => openSub("reader"),
       },
-    ],
-  },
-  {
-    title: t("settings.group.shelf"),
-    rows: [
       {
         icon: "book", title: t("settings.shelfHistory"),
         value: `${shelfCount.value} 部`,
         action: () => openSub("shelfHistory"),
       },
+      {
+        icon: "sparkles", title: "AI 翻译",
+        value: aiConfigured() ? aiConfig.model : "未配置",
+        action: () => openSub("aiTranslate"),
+      },
+    ],
+  },
+  {
+    title: "资源与安全",
+    rows: [
       {
         icon: "download", title: "下载管理",
         value: downloadQueue.length ? `队列 ${downloadQueue.length} 话` : downloadList.value.length ? `已下载 ${downloadList.value.length} 话` : "无下载",
@@ -904,20 +1139,10 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         value: lockState.enabled ? "已锁定保护" : settings.nsfwSafeMode === "off" ? "未开启" : nsfwModeLabel.value,
         action: () => openSub("privacy"),
       },
-    ],
-  },
-  {
-    title: t("settings.group.services"),
-    rows: [
       {
-        icon: "sparkles", title: "AI 翻译",
-        value: aiConfigured() ? aiConfig.model : "未配置",
-        action: () => openSub("aiTranslate"),
-      },
-      {
-        icon: "cloud", title: t("settings.backup"),
+        icon: "database", title: "存储与缓存",
         value: storageSummary.value,
-        action: () => openSub("backupStorage"),
+        action: () => openSub("storage"),
       },
       {
         icon: "info", title: t("settings.about"),
@@ -934,25 +1159,68 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
     <!-- 一级：分组菜单（参考图样式） -->
     <template v-if="!sub">
       <div class="page-head-lg">
-        <h1>{{ t("settings.title") }}</h1>
+        <h1>我的</h1>
+      </div>
+      <!-- 头像昵称行（本地账号，无需登录） -->
+      <button class="me-profile-row" @click="openSub('profile')">
+        <span class="profile-avatar">
+          <img v-if="profile.avatarDataUrl" :src="profile.avatarDataUrl" alt="" />
+          <span v-else class="profile-avatar-preset" :style="{ background: `linear-gradient(135deg, ${avatarPreset.from}, ${avatarPreset.to})` }">
+            <Icon :name="avatarPreset.icon" :size="26" />
+          </span>
+        </span>
+        <span class="me-profile-name">{{ profile.nickname }}</span>
+        <Icon name="chevronRight" :size="18" class="set-menu-chev" />
+      </button>
+      <!-- 等级卡（替代会员卡，假账号为自己开心） -->
+      <button class="me-level-card" @click="openSub('profile')">
+        <span class="me-level-main">
+          <span class="me-level-title">
+            <span class="level-badge">Lv.{{ levelInfo.cur.level }}</span>
+            {{ levelInfo.cur.title }}
+          </span>
+          <span class="level-bar"><span :style="{ width: `${Math.round(levelInfo.progress * 100)}%` }"></span></span>
+          <span class="account-next">
+            <template v-if="levelInfo.isMax">已满级 · 累计阅读 {{ formatDuration(levelInfo.seconds) }}</template>
+            <template v-else>累计阅读 {{ formatDuration(levelInfo.seconds) }} · 距 Lv.{{ levelInfo.next!.level }}「{{ levelInfo.next!.title }}」还差 {{ formatDuration(levelInfo.remainSeconds) }}</template>
+          </span>
+        </span>
+        <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+      </button>
+      <!-- 同步 / 笔记双卡 -->
+      <div class="me-dual">
+        <button class="me-dual-card" @click="openSub('syncBackup')">
+          <Icon name="refresh" :size="22" class="me-dual-icon" />
+          <span class="me-dual-main">
+            <strong>同步</strong>
+            <small>{{ syncLabel }}</small>
+          </span>
+        </button>
+        <button class="me-dual-card" @click="openSub('notes')">
+          <Icon name="bookmark" :size="22" class="me-dual-icon" />
+          <span class="me-dual-main">
+            <strong>笔记</strong>
+            <small>{{ bookmarks.length }} 条</small>
+          </span>
+        </button>
       </div>
       <template v-for="g in groups" :key="g.title">
-        <div class="set-menu-group-title">{{ g.title }}</div>
-        <section class="set-menu-card">
+        <div class="set-menu-group-title me-group-title">{{ g.title }}</div>
+        <section class="set-menu-card me-group-card">
           <button
             v-for="row in g.rows"
             :key="row.title"
-            class="set-menu-row"
+            class="set-menu-row me-group-row"
             @click="row.action()"
           >
-            <span class="set-menu-icon">
-              <Icon :name="row.icon" :size="19" />
+            <span class="set-menu-icon me-group-icon">
+              <Icon :name="row.icon" :size="22" />
             </span>
             <span class="set-menu-main">
-              <span class="set-menu-title">{{ row.title }}</span>
+              <span class="set-menu-title me-group-row-title">{{ row.title }}</span>
             </span>
-            <span v-if="row.value" class="set-menu-value">{{ row.value }}</span>
-            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+            <span v-if="row.value" class="set-menu-value me-group-value">{{ row.value }}</span>
+            <Icon name="chevronRight" :size="18" class="set-menu-chev me-group-chev" />
           </button>
         </section>
       </template>
@@ -960,6 +1228,8 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
 
     <!-- 二级页 -->
     <template v-else>
+      <ProfilePage v-if="sub === 'profile'" @back="backToList" @toast="showToast" />
+      <template v-else>
       <div class="set-sub-head">
         <button class="round-btn set-sub-back" aria-label="返回设置" @click="backToList">
           <Icon name="back" :size="19" />
@@ -967,10 +1237,119 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         <div class="set-sub-head-main">
           <h1>{{ TITLES[sub].title }}</h1>
         </div>
+        <button
+          v-if="sub === 'appearanceHome'"
+          class="set-sub-reset"
+          @click="resetAppearance"
+        >恢复默认</button>
       </div>
+
+
+
+      <!-- 分类管理 -->
+      <template v-if="sub === 'categories'">
+        <section class="set-card">
+          <div v-for="c in store.categories" :key="c.id" class="set-row">
+            <span class="set-icon"><Icon name="layers" :size="18" /></span>
+            <span class="set-main">
+              <input
+                v-if="renamingId === c.id" v-model="renameText"
+                class="set-inline-input" aria-label="分类新名称"
+                @keyup.enter="commitRename"
+              />
+              <span v-else class="set-title">{{ c.name }}</span>
+            </span>
+            <button v-if="renamingId === c.id" class="btn-tonal" @click="commitRename">保存</button>
+            <template v-else>
+              <button class="btn-tonal" :aria-pressed="!!c.hidden" @click="toggleCategoryHidden(c.id, c.name, !!c.hidden)">{{ c.hidden ? "已隐藏" : "隐藏" }}</button>
+              <button class="btn-tonal" @click="startRename(c.id, c.name)">重命名</button>
+              <button class="btn-tonal set-danger-btn" @click="askDeleteCategory(c.id, c.name)">删除</button>
+            </template>
+          </div>
+          <div class="set-row">
+            <span class="set-icon"><Icon name="grid" :size="18" /></span>
+            <span class="set-main">
+              <input
+                v-model="newCategoryName" class="set-inline-input"
+                placeholder="新分类名，如：追更中" aria-label="新分类名"
+                @keyup.enter="addCategory"
+              />
+            </span>
+            <button class="btn-tonal" @click="addCategory">新建</button>
+          </div>
+        </section>
+      </template>
+
+      <!-- 笔记：书签备注真列表 -->
+      <template v-if="sub === 'notes'">
+        <section v-if="sortedNotes.length" class="set-menu-card profile-achievements me-list">
+          <div v-for="n in sortedNotes" :key="n.id" class="profile-achievement">
+            <span class="profile-achievement-icon"><Icon name="bookmark" :size="18" /></span>
+            <button class="profile-achievement-main me-note-main" @click="emit('open', n.sourceId, n.mangaId)">
+              <strong>{{ n.bookName }}<small class="me-note-chapter"> {{ n.chapterName }}</small></strong>
+              <small class="me-note-text">{{ n.content || n.bookText }}</small>
+              <small>{{ noteDate(n.time) }}</small>
+            </button>
+            <button class="btn-tonal set-danger-btn" @click="deleteBookmark(n.id)">删除</button>
+          </div>
+        </section>
+        <section v-else class="set-card"><p class="set-note set-note-standalone">还没有笔记。小说里长按选字点「书签」，或在目录页加书签，这里就会有。</p></section>
+      </template>
+
+      <!-- 作者管理：统计/书签里真有的作者 -->
+      <template v-if="sub === 'authors'">
+        <section class="set-menu-card profile-achievements me-list">
+          <div v-for="a in authorRows" :key="a.name" class="profile-achievement">
+            <span class="profile-achievement-icon"><Icon name="user" :size="18" /></span>
+            <span class="profile-achievement-main">
+              <strong>{{ a.name }}</strong>
+              <small>{{ [...a.books].join("、") }}</small>
+            </span>
+            <span class="profile-achievement-state">{{ a.books.size }} 本<span v-if="a.seconds"> · {{ formatDuration(a.seconds) }}</span></span>
+          </div>
+        </section>
+      </template>
 
       <!-- 外观与首页 -->
       <template v-if="sub === 'appearanceHome'">
+        <!-- 实时预览卡（照 Koreplay 主题页）：风格色/深浅/圆角/玻璃改动立刻可见 -->
+        <section class="appearance-preview" aria-label="外观预览">
+          <div class="appearance-preview-head">
+            <span>预览</span>
+            <span class="appearance-preview-summary">{{ accentName }} · {{ settings.theme === "light" ? "浅色" : "深色" }} · 圆角 {{ settings.cornerRadius }}px</span>
+          </div>
+          <div class="appearance-preview-body" aria-hidden="true">
+            <div class="appearance-preview-covers">
+              <div class="appearance-preview-cover">
+                <span class="appearance-preview-cover-art art-a"><span class="appearance-preview-badge">更新至 12 话</span></span>
+                <span class="appearance-preview-cover-name">正在追更</span>
+              </div>
+              <div class="appearance-preview-cover">
+                <span class="appearance-preview-cover-art art-b"></span>
+                <span class="appearance-preview-cover-name">新番</span>
+              </div>
+              <div class="appearance-preview-cover">
+                <span class="appearance-preview-cover-art art-c"></span>
+                <span class="appearance-preview-cover-name">书架</span>
+              </div>
+            </div>
+            <div class="appearance-preview-chips">
+              <span class="appearance-preview-chip active">全部</span>
+              <span class="appearance-preview-chip">漫画</span>
+              <span class="appearance-preview-chip">小说</span>
+              <span class="switch on appearance-preview-switch"><span class="switch-thumb"></span></span>
+            </div>
+            <div class="appearance-preview-progress"><span></span></div>
+            <div class="appearance-preview-bottom">
+              <span class="appearance-preview-read"><Icon name="book" :size="15" />继续阅读</span>
+              <span class="appearance-preview-nav">
+                <span class="active"><Icon name="home" :size="17" /><small>首页</small></span>
+                <span><Icon name="layers" :size="17" /><small>书架</small></span>
+                <span><Icon name="user" :size="17" /><small>我的</small></span>
+              </span>
+            </div>
+          </div>
+        </section>
         <section class="set-card">
           <div class="set-row set-row-stack">
             <span class="set-icon"><Icon :name="settings.theme === 'light' ? 'sun' : 'moon'" :size="18" /></span>
@@ -1000,12 +1379,8 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
               >
                 <span
                   class="quick-style-dot"
-                  :style="{
-                    background: `linear-gradient(135deg, var(--surface) 50%, ${
-                      settings.theme === 'dark' ? a.dark.primary : a.light.primary
-                    } 50%)`,
-                  }"
-                ></span>
+                  :style="{ '--accent': settings.theme === 'dark' ? a.dark.primary : a.light.primary }"
+                ><Icon v-if="settings.accent === a.id" name="check" :size="15" /></span>
                 <span class="quick-style-name">{{ a.name }}</span>
               </button>
             </div>
@@ -1046,7 +1421,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
 
         <details class="set-details">
-          <summary>液态玻璃<span>低频调整</span></summary>
+          <summary>液态玻璃<span class="set-details-value">模糊 {{ settings.glassBlur }} · 圆角 {{ settings.cornerRadius }}px</span></summary>
         <section class="set-card">
           <div class="set-row set-row-col">
             <div class="set-row-head">
@@ -1165,39 +1540,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </div>
         </section>
 
-        <details class="set-details">
-          <summary>分类管理<span>{{ store.categories.length }} 个</span></summary>
-        <section class="set-card">
-          <div v-for="c in store.categories" :key="c.id" class="set-row">
-            <span class="set-icon"><Icon name="layers" :size="18" /></span>
-            <span class="set-main">
-              <input
-                v-if="renamingId === c.id" v-model="renameText"
-                class="set-inline-input" aria-label="分类新名称"
-                @keyup.enter="commitRename"
-              />
-              <span v-else class="set-title">{{ c.name }}</span>
-            </span>
-            <button v-if="renamingId === c.id" class="btn-tonal" @click="commitRename">保存</button>
-            <template v-else>
-              <button class="btn-tonal" :aria-pressed="!!c.hidden" @click="toggleCategoryHidden(c.id, c.name, !!c.hidden)">{{ c.hidden ? "已隐藏" : "隐藏" }}</button>
-              <button class="btn-tonal" @click="startRename(c.id, c.name)">重命名</button>
-              <button class="btn-tonal set-danger-btn" @click="askDeleteCategory(c.id, c.name)">删除</button>
-            </template>
-          </div>
-          <div class="set-row">
-            <span class="set-icon"><Icon name="grid" :size="18" /></span>
-            <span class="set-main">
-              <input
-                v-model="newCategoryName" class="set-inline-input"
-                placeholder="新分类名，如：追更中" aria-label="新分类名"
-                @keyup.enter="addCategory"
-              />
-            </span>
-            <button class="btn-tonal" @click="addCategory">新建</button>
-          </div>
-        </section>
-        </details>
+
 
         <div class="set-group-title">检查更新</div>
         <section class="set-card">
@@ -1623,40 +1966,9 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
       </template>
 
-      <!-- 备份与存储 -->
-      <template v-else-if="sub === 'backupStorage'">
-        <div class="set-group-title">备份与恢复</div>
-        <section class="set-menu-card">
-          <button class="set-menu-row" :disabled="exporting" @click="exportBackup">
-            <span class="set-menu-icon"><Icon name="download" :size="19" /></span>
-            <span class="set-menu-title">导出备份</span>
-            <span class="set-menu-value">书架 {{ shelfCount }} · 历史 {{ historyCount }} · 源 {{ storedSourceCount }}</span>
-            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
-          </button>
-          <button class="set-menu-row" @click="fileInput?.click()">
-            <span class="set-menu-icon"><Icon name="upload" :size="19" /></span>
-            <span class="set-menu-title">导入恢复</span>
-            <span class="set-menu-value">选择 JSON 文件</span>
-            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
-          </button>
-        </section>
-        <input
-          ref="fileInput" type="file" accept="application/json,.json"
-          class="set-file-input" @change="onImportFile"
-        />
-        <p class="set-note set-note-standalone">备份可能含登录状态，只自己保管。</p>
-        <section class="set-card">
-          <div class="set-row set-row-stack">
-            <span class="set-icon"><Icon name="refresh" :size="18" /></span>
-            <span class="set-main"><span class="set-title">自动备份</span></span>
-            <div class="segmented">
-              <button :class="{ active: settings.autoBackupDays === 0 }" @click="updateSettings({ autoBackupDays: 0 })">关</button>
-              <button :class="{ active: settings.autoBackupDays === 1 }" @click="updateSettings({ autoBackupDays: 1 }); if (!isTauri) showToast('自动备份只在安卓 App 内生效')">每天</button>
-              <button :class="{ active: settings.autoBackupDays === 7 }" @click="updateSettings({ autoBackupDays: 7 }); if (!isTauri) showToast('自动备份只在安卓 App 内生效')">每周</button>
-              <button :class="{ active: settings.autoBackupDays === 30 }" @click="updateSettings({ autoBackupDays: 30 }); if (!isTauri) showToast('自动备份只在安卓 App 内生效')">每月</button>
-            </div>
-          </div>
-        </section>
+      <!-- 同步与备份：WebDAV 同步 + 本地备份 + 自动备份同一页 -->
+      <template v-else-if="sub === 'syncBackup'">
+        <div class="set-group-title">WebDAV 同步</div>
         <section class="set-menu-card">
           <button class="set-menu-row" :aria-expanded="davExpanded" @click="davExpanded = !davExpanded">
             <span class="set-menu-icon"><Icon name="cloud" :size="19" /></span>
@@ -1729,7 +2041,42 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             </div>
           </details>
         </section>
-        <div class="set-group-title">存储与缓存</div>
+        <div class="set-group-title">本地备份</div>
+        <section class="set-menu-card">
+          <button class="set-menu-row" :disabled="exporting" @click="exportBackup">
+            <span class="set-menu-icon"><Icon name="download" :size="19" /></span>
+            <span class="set-menu-title">导出备份</span>
+            <span class="set-menu-value">书架 {{ shelfCount }} · 历史 {{ historyCount }} · 源 {{ storedSourceCount }}</span>
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+          </button>
+          <button class="set-menu-row" @click="fileInput?.click()">
+            <span class="set-menu-icon"><Icon name="upload" :size="19" /></span>
+            <span class="set-menu-title">导入恢复</span>
+            <span class="set-menu-value">选择 JSON 文件</span>
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+          </button>
+        </section>
+        <input
+          ref="fileInput" type="file" accept="application/json,.json"
+          class="set-file-input" @change="onImportFile"
+        />
+        <p class="set-note set-note-standalone">备份可能含登录状态，只自己保管。</p>
+        <section class="set-card">
+          <div class="set-row set-row-stack">
+            <span class="set-icon"><Icon name="refresh" :size="18" /></span>
+            <span class="set-main"><span class="set-title">自动备份</span><small v-if="lastBackupAt">上次备份 {{ new Date(lastBackupAt).getMonth() + 1 }}月{{ new Date(lastBackupAt).getDate() }}日 {{ String(new Date(lastBackupAt).getHours()).padStart(2, "0") }}:{{ String(new Date(lastBackupAt).getMinutes()).padStart(2, "0") }}</small></span>
+            <div class="segmented segmented-wrap">
+              <button :class="{ active: settings.autoBackupDays === 0 }" @click="updateSettings({ autoBackupDays: 0 })">关</button>
+              <button :class="{ active: settings.autoBackupDays === 1 }" @click="updateSettings({ autoBackupDays: 1 }); if (!isTauri) showToast('自动备份只在安卓 App 内生效')">每天</button>
+              <button :class="{ active: settings.autoBackupDays === 7 }" @click="updateSettings({ autoBackupDays: 7 }); if (!isTauri) showToast('自动备份只在安卓 App 内生效')">每周</button>
+              <button :class="{ active: settings.autoBackupDays === 30 }" @click="updateSettings({ autoBackupDays: 30 }); if (!isTauri) showToast('自动备份只在安卓 App 内生效')">每月</button>
+            </div>
+          </div>
+        </section>
+      </template>
+
+      <!-- 存储与缓存 -->
+      <template v-else-if="sub === 'storage'">
         <section class="set-card">
           <div class="set-row">
             <span class="set-icon"><Icon name="image" :size="18" /></span>
@@ -1777,25 +2124,85 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
         </section>
       </template>
 
-      <!-- 关于：单卡整合，版本/更新/直链/自动检查/仓库 -->
-      <template v-else>
-        <section class="set-card about-card">
-          <div class="set-row">
-            <span class="set-icon set-icon-solid"><Icon name="book" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">漫读</span>
-            </span>
-            <span class="set-value">v{{ APP_VERSION }}</span>
+      <!-- 帮助中心：常见问题手风琴 -->
+      <template v-else-if="sub === 'help'">
+        <section class="set-card">
+          <div v-for="(f, i) in FAQ" :key="f.q" class="faq-item">
+            <button class="set-row set-row-btn faq-q" @click="openFaq = openFaq === i ? -1 : i">
+              <span class="set-icon"><Icon name="help" :size="18" /></span>
+              <span class="set-main"><span class="set-title">{{ f.q }}</span></span>
+              <Icon :name="openFaq === i ? 'chevronUp' : 'chevronDown'" :size="16" class="set-menu-chev" />
+            </button>
+            <p v-if="openFaq === i" class="faq-a">{{ f.a }}</p>
           </div>
-          <div class="set-row">
+        </section>
+      </template>
+
+      <!-- 更新日志 -->
+      <template v-else-if="sub === 'changelog'">
+        <section v-for="c in CHANGELOG" :key="c.version" class="set-card changelog-card">
+          <div class="changelog-head">
+            <strong>{{ c.version }}</strong>
+            <span v-if="c.date">{{ c.date }}</span>
+          </div>
+          <ul class="changelog-list">
+            <li v-for="item in c.items" :key="item">{{ item }}</li>
+          </ul>
+        </section>
+      </template>
+
+      <!-- 隐私政策 / 用户协议：与首次声明同一份全文 -->
+      <template v-else-if="sub === 'statement'">
+        <section class="set-card statement-card">
+          <template v-for="sec in STATEMENT_SECTIONS" :key="sec.title">
+            <h3>{{ sec.title }}</h3>
+            <p>{{ sec.body }}</p>
+          </template>
+        </section>
+      </template>
+
+      <!-- 关于：照参考图结构，只放真功能 -->
+      <template v-else>
+        <div class="about-hero">
+          <img class="about-logo" :src="yomariIcon" alt="Yomari 图标" />
+          <div class="about-name">Yomari</div>
+          <div class="about-version">v{{ APP_VERSION }}<template v-if="APP_BUILD_NUMBER"> · Build #{{ APP_BUILD_NUMBER }}</template></div>
+        </div>
+
+        <section class="set-card about-card">
+          <button class="set-row set-row-btn" @click="openSub('help')">
+            <span class="set-icon"><Icon name="help" :size="18" /></span>
+            <span class="set-main"><span class="set-title">帮助中心</span></span>
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+          </button>
+          <button class="set-row set-row-btn" @click="openSub('changelog')">
+            <span class="set-icon"><Icon name="toc" :size="18" /></span>
+            <span class="set-main"><span class="set-title">更新日志</span></span>
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+          </button>
+          <button class="set-row set-row-btn" :disabled="appUpdateState.checking" @click="runAppUpdateCheck">
             <span class="set-icon"><Icon name="refresh" :size="18" /></span>
             <span class="set-main">
-              <span class="set-title">{{ updateStatusLabel }}</span>
+              <span class="set-title">检查更新</span>
+              <small>{{ appUpdateState.checking ? t("update.checking") : updateStatusLabel }}</small>
             </span>
-            <button class="btn-tonal" :disabled="appUpdateState.checking" @click="runAppUpdateCheck">
-              {{ appUpdateState.checking ? t("update.checking") : "检查" }}
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+          </button>
+          <div class="set-row">
+            <span class="set-icon"><Icon name="bell" :size="18" /></span>
+            <span class="set-main">
+              <span class="set-title">自动检查更新</span>
+              <small>打开 App 时检查，有新版弹窗提醒</small>
+            </span>
+            <button class="switch" :class="{ on: settings.autoCheckAppUpdate }" role="switch"
+              :aria-checked="settings.autoCheckAppUpdate" aria-label="自动检查更新"
+              @click="updateSettings({ autoCheckAppUpdate: !settings.autoCheckAppUpdate })">
+              <span class="switch-thumb"></span>
             </button>
           </div>
+        </section>
+
+        <section class="set-card about-card">
           <div class="set-row">
             <span class="set-icon"><Icon name="download" :size="18" /></span>
             <span class="set-main">
@@ -1824,6 +2231,7 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
             >
               {{ updateDownloadState.phase === "failed" ? "重试下载" : updateInfo?.unknown ? "下载最新版" : "下载并安装" }}
             </button>
+            <span v-else class="set-value">{{ updateInfo ? "已是最新" : "未检查" }}</span>
           </div>
           <div v-if="updateDownloadState.phase === 'downloading'" class="update-progress">
             <div class="update-progress-bar">
@@ -1849,24 +2257,32 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           <div v-else-if="updateDownloadState.phase === 'failed'" class="update-progress">
             <span class="update-progress-text update-progress-error">{{ updateDownloadState.error }}</span>
           </div>
-          <div class="set-row">
-            <span class="set-icon"><Icon name="bell" :size="18" /></span>
-            <span class="set-main">
-              <span class="set-title">自动检查更新</span>
-            </span>
-            <button class="switch" :class="{ on: settings.autoCheckAppUpdate }" role="switch"
-              :aria-checked="settings.autoCheckAppUpdate" aria-label="自动检查更新"
-              @click="updateSettings({ autoCheckAppUpdate: !settings.autoCheckAppUpdate })">
-              <span class="switch-thumb"></span>
-            </button>
-          </div>
+        </section>
+
+        <section class="set-card about-card">
           <button class="set-row set-row-btn about-repo" @click="copyRepoUrl">
-            <span class="set-icon about-repo-icon"><Icon name="layers" :size="18" /></span>
+            <span class="set-icon about-repo-icon"><Icon name="globe" :size="18" /></span>
             <span class="set-main"><span class="set-title">开源仓库</span></span>
-            <span class="set-value">aaa0820/manga-reader</span>
+            <span class="set-value">aaa0820/yomari</span>
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+          </button>
+          <button class="set-row set-row-btn" @click="openWelcomeReview">
+            <span class="set-icon"><Icon name="sparkles" :size="18" /></span>
+            <span class="set-main"><span class="set-title">介绍与声明</span></span>
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+          </button>
+          <button class="set-row set-row-btn" @click="openStatement('隐私政策')">
+            <span class="set-icon"><Icon name="shield" :size="18" /></span>
+            <span class="set-main"><span class="set-title">隐私政策</span></span>
+            <Icon name="chevronRight" :size="16" class="set-menu-chev" />
+          </button>
+          <button class="set-row set-row-btn" @click="openStatement('用户协议')">
+            <span class="set-icon"><Icon name="fileText" :size="18" /></span>
+            <span class="set-main"><span class="set-title">用户协议</span></span>
             <Icon name="chevronRight" :size="16" class="set-menu-chev" />
           </button>
         </section>
+      </template>
       </template>
     </template>
 

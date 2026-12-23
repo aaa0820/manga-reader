@@ -508,12 +508,8 @@ onMounted(() => {
           >
             <span
               class="quick-style-dot"
-              :style="{
-                background: `linear-gradient(135deg, var(--surface) 50%, ${
-                  settings.theme === 'dark' ? a.dark.primary : a.light.primary
-                } 50%)`,
-              }"
-            ><Icon v-if="settings.accent === a.id" name="sparkles" :size="13" /></span>
+              :style="{ '--accent': settings.theme === 'dark' ? a.dark.primary : a.light.primary }"
+            ><Icon v-if="settings.accent === a.id" name="check" :size="14" /></span>
             <span class="quick-style-name">{{ a.name }}</span>
           </button>
         </div>

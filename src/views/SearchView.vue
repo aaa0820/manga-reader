@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { withTimeout } from "../platform";
 import { t } from "../i18n";
 import { settings } from "../store";
 import { getSource, listSources } from "../sources";
@@ -49,6 +50,13 @@ function initialSelection(): string {
 
 const sourceId = ref(initialSelection());
 const isAll = computed(() => sourceId.value === ALL_ID);
+const isNovel = computed(() => settings.contentMode === "novel");
+/* 源说明（Legado 书源 comment 可能几千字）：默认折叠两行，点展开看全文 */
+const noteExpanded = ref(false);
+const currentDescription = computed(
+  () => sources.value.find((s) => s.id === sourceId.value)?.description?.trim() ?? "",
+);
+const descriptionLong = computed(() => currentDescription.value.length > 90);
 const keyword = ref(props.initialKeyword ?? "");
 
 /* ---------- 单源搜索 ---------- */
@@ -89,15 +97,6 @@ const aggProgress = computed(() =>
 
 let searchSeq = 0;
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error("请求超时")), ms);
-    p.then(
-      (v) => { clearTimeout(t); resolve(v); },
-      (e) => { clearTimeout(t); reject(e); },
-    );
-  });
-}
 
 /** 组内去重（同 id 只留一条） */
 function dedupe(items: MangaSummary[]): MangaSummary[] {
@@ -188,6 +187,7 @@ async function runSearch() {
 function switchSource(id: string) {
   if (sourceId.value === id) return;
   sourceId.value = id;
+  noteExpanded.value = false;
   try { localStorage.setItem(MODE_KEY, id); } catch { /* 忽略 */ }
   runSearch();
 }
@@ -246,14 +246,14 @@ onMounted(runSearch);
       </button>
       <div class="search-head-main">
         <h1>{{ t("page.search") }}</h1>
-        <p>{{ isAll ? `同时在 ${sources.length} 个源里找书` : "在当前漫画源里找书" }}</p>
+        <p>{{ isAll ? `同时在 ${sources.length} 个源里找书` : isNovel ? "在当前小说书源里找书" : "在当前漫画源里找书" }}</p>
       </div>
     </div>
 
     <div v-if="!sources.length" class="empty-state">
       <div class="empty-icon"><Icon name="compass" :size="34" /></div>
-      <div class="empty-title">还没有漫画源</div>
-      <p>软件本身不带漫画内容，去插件仓库安装一个源就能搜索。</p>
+      <div class="empty-title">{{ isNovel ? "还没有小说书源" : "还没有漫画源" }}</div>
+      <p>软件本身不带{{ isNovel ? "小说" : "漫画" }}内容，去插件仓库安装一个源就能搜索。</p>
       <button class="btn-tonal" @click="emit('goRepo')">去插件仓库安装</button>
     </div>
 
@@ -286,6 +286,7 @@ onMounted(runSearch);
       >
         <Icon name="x" :size="19" />
       </button>
+      <button type="submit" class="search-submit-btn">{{ t("page.search") }}</button>
     </form>
 
     <div v-if="savedSearches.length" class="saved-search-row">
@@ -328,7 +329,15 @@ onMounted(runSearch);
         <Icon v-if="s.id === sourceId" name="check" :size="16" />{{ s.name }}
       </button>
     </div>
-    <p v-if="!isAll" class="source-note">{{ sources.find((s) => s.id === sourceId)?.description ?? "" }}。软件本身不带漫画内容，源由用户自行添加（源管理 → 插件仓库）。</p>
+    <p v-if="!isAll && currentDescription" class="source-note">
+      <span :class="{ 'source-note-clamp': descriptionLong && !noteExpanded }">{{ currentDescription }}</span>
+      <button
+        v-if="descriptionLong"
+        type="button"
+        class="source-note-toggle"
+        @click="noteExpanded = !noteExpanded"
+      >{{ noteExpanded ? "收起" : "展开" }}</button>
+    </p>
 
     <!-- 聚合搜索：进度 + 按源分组 -->
     <template v-if="isAll">
@@ -399,7 +408,7 @@ onMounted(runSearch);
 
     <div v-else-if="visibleResults.visible.length === 0" class="empty-state">
       <div class="empty-icon"><Icon name="search" :size="34" /></div>
-      <div class="empty-title">没有找到相关漫画</div>
+      <div class="empty-title">{{ isNovel ? "没有找到相关小说" : "没有找到相关漫画" }}</div>
       <p v-if="visibleResults.hiddenCount">
         {{ visibleResults.hiddenCount }} 本结果已被关键词屏蔽 / NSFW 安全模式隐藏，
         可在设置 → 屏蔽与隐私里调整。
@@ -427,3 +436,29 @@ onMounted(runSearch);
     </template>
   </div>
 </template>
+
+<style scoped>
+.source-note-clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.source-note-toggle {
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 0 2px 6px;
+}
+.search-submit-btn {
+  flex-shrink: 0;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 14px;
+  font-weight: 700;
+  box-shadow: var(--primary-shadow);
+}
+.search-submit-btn:active { transform: scale(0.96); }
+</style>

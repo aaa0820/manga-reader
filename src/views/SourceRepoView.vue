@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref } from "vue";
 import Icon from "../components/Icon.vue";
 import { bumpSources, removeFromSourceOrder } from "../sources";
 import {
@@ -10,7 +10,6 @@ import {
   getSavedSourceRepos, rememberSourceRepo,
   removeSourceRepo, setCurrentSourceRepo, type SavedSourceRepo,
 } from "../sourceRepos";
-import { registerBackHandler } from "../back";
 import { settings } from "../store";
 import type { SourceType } from "../types";
 
@@ -133,9 +132,15 @@ function entryType(e: RepoEntry): SourceType {
   if (/\.json($|\?)/i.test(file) || e.key?.startsWith("legado:") || /小说|书源/.test(`${e.name} ${e.description ?? ""}`)) return "novel";
   return "comic";
 }
+/** 页签数字 = 当前源库里可安装的条目数，不是已安装数（已安装在源管理看） */
 const typeCounts = computed(() => ({
   comic: entries.value.filter((e) => entryType(e) === "comic").length,
   novel: entries.value.filter((e) => entryType(e) === "novel").length,
+}));
+/** 已安装数：与仓库可装数分开显示，仓库为空/加载失败时也不误以为源没了 */
+const installedCounts = computed(() => ({
+  comic: storedList.value.filter((s) => (s.type ?? "comic") === "comic").length,
+  novel: storedList.value.filter((s) => s.type === "novel").length,
 }));
 const visibleEntries = computed(() => {
   const k = keyword.value.trim().toLowerCase();
@@ -181,14 +186,12 @@ function uninstall(e: RepoEntry) {
   refreshStored();
 }
 
-let unregisterAdd: (() => void) | undefined;
-watch(addOpen, (open) => {
-  unregisterAdd?.();
-  unregisterAdd = open
-    ? registerBackHandler(() => { addOpen.value = false; return true; })
-    : undefined;
-});
-onBeforeUnmount(() => unregisterAdd?.());
+/* 右上按钮：未展开是「+」添加源库，展开后变「×」——点 × 直接退出回源管理，
+   不只是收起添加面板；返回键不拦截添加面板，与 × 一致直接退出本页。 */
+function onPlusOrClose() {
+  if (addOpen.value) emit("back");
+  else addOpen.value = true;
+}
 onMounted(() => {
   if (currentUrl.value) void loadRepo(currentUrl.value);
   else addOpen.value = true;
@@ -211,7 +214,7 @@ onMounted(() => {
       </button>
       <button
         class="round-btn repo-round-btn" :class="{ open: addOpen }"
-        aria-label="添加源库" @click="addOpen = !addOpen"
+        :aria-label="addOpen ? '退出插件仓库' : '添加源库'" @click="onPlusOrClose"
       >
         <Icon name="plus" :size="22" />
       </button>
@@ -247,11 +250,15 @@ onMounted(() => {
       </template>
       <p v-else class="repo-empty">软件不内置源库。粘贴你自己的源配置库 index.json 地址，点「添加源库」。</p>
 
-      <div class="src-filter repo-type-filter" role="tablist" aria-label="按体系筛选">
-        <button :class="{ active: typeFilter === 'comic' }" @click="typeFilter = 'comic'">漫画源 {{ typeCounts.comic }}</button>
-        <button :class="{ active: typeFilter === 'novel' }" @click="typeFilter = 'novel'">小说书源 {{ typeCounts.novel }}</button>
+      <p class="repo-installed-note">
+        已安装：漫画源 {{ installedCounts.comic }} · 小说书源 {{ installedCounts.novel }}（在源管理查看）
+      </p>
+      <div v-if="currentUrl" class="src-filter repo-type-filter" role="tablist" aria-label="按体系筛选仓库条目">
+        <button :class="{ active: typeFilter === 'comic' }" @click="typeFilter = 'comic'">可装漫画源 {{ typeCounts.comic }}</button>
+        <button :class="{ active: typeFilter === 'novel' }" @click="typeFilter = 'novel'">可装小说书源 {{ typeCounts.novel }}</button>
       </div>
       <input
+        v-if="currentUrl"
         v-model="keyword" class="repo-search" type="search"
         placeholder="搜索扩展名称" :disabled="!entries.length"
       />
@@ -279,7 +286,7 @@ onMounted(() => {
         </div>
       </div>
       <p v-else-if="currentUrl && !loading" class="repo-empty">
-        {{ entries.length ? (typeCounts[typeFilter] ? "没有匹配的扩展" : (typeFilter === "novel" ? "这个源库没有小说书源" : "这个源库没有漫画源")) : "这个源库暂时没有条目" }}
+        {{ entries.length ? (typeCounts[typeFilter] ? "没有匹配的扩展" : (typeFilter === "novel" ? "这个源库没有可装的小说书源" : "这个源库没有可装的漫画源")) : "这个源库暂时没有可装条目" }}，已安装的源不受影响。
       </p>
       <p class="manager-note repo-note">只安装可信来源的源：源代码会在本机运行并联网请求漫画站点。软件本身不带漫画内容。</p>
     </div>

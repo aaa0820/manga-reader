@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onActivated, onMounted, ref } from "vue";
+import { withTimeout } from "../platform";
 import { t } from "../i18n";
 import { listSources } from "../sources";
 import type { ExploreSection, MangaSource, MangaSummary } from "../types";
@@ -42,15 +43,6 @@ const loading = computed(
 );
 const failed = computed(() => groups.value.filter((g) => g.status === "error"));
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error("请求超时")), ms);
-    p.then(
-      (v) => { clearTimeout(t); resolve(v); },
-      (e) => { clearTimeout(t); reject(e); },
-    );
-  });
-}
 
 /** 给一个源挑「最新」分区：标题命中最新/更新优先，其次第一个非分类/排行榜分区 */
 function pickSection(source: MangaSource): { section: ExploreSection; category: number } | null {
