@@ -726,7 +726,7 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
         </div>
         <template v-if="!collapsedGroups.has(group.name)">
       <template v-for="card in group.cards" :key="`${group.name}:${card.id}`">
-        <div class="src-swipe">
+        <div class="src-swipe" :class="{ 'menu-open': menuId === card.id }">
           <button class="src-swipe-del" :aria-label="`删除${card.name}`" @click="swipeRemove(card)">
             <Icon name="trash" :size="20" /><span>{{ confirmRemoveId === card.id ? "确认删除" : "删除" }}</span>
           </button>
@@ -983,6 +983,8 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
 }
 
 .src-swipe { position: relative; border-radius: 18px; overflow: hidden; }
+/* ⋮菜单打开时放开裁剪并抬到相邻卡片之上，否则菜单被卡片底边切掉 */
+.src-swipe.menu-open { overflow: visible; z-index: 30; }
 .src-swipe .src-card { position: relative; z-index: 1; touch-action: pan-y; transition: transform .22s ease; }
 .src-swipe .src-card.swiping { transition: none; }
 .src-swipe-del {

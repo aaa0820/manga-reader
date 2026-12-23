@@ -397,6 +397,7 @@ onMounted(() => {
     </template>
 
     <!-- 切换漫画源：底部弹层 -->
+    <Teleport to="body">
     <div v-if="showPicker" class="sheet-mask" @click.self="showPicker = false">
       <section class="source-sheet" role="dialog" aria-label="切换源">
         <div class="sheet-handle" aria-hidden="true"></div>
@@ -435,9 +436,11 @@ onMounted(() => {
         </div>
       </section>
     </div>
+    </Teleport>
 
     <!-- 快捷入口：高透毛玻璃面板浮在大图上；历史与更新流只在这里进（书架在底栏，不重复放）。
          常驻预渲染只切 class：每次 v-if 新挂载时 backdrop-filter 首帧未生效会闪一下 -->
+    <Teleport to="body">
     <div
       class="quick-mask"
       :class="{ open: showQuick }"
@@ -515,5 +518,6 @@ onMounted(() => {
         </div>
       </section>
     </div>
+    </Teleport>
   </div>
 </template>

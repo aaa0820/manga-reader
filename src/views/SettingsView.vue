@@ -73,7 +73,7 @@ import { openWelcomeReview } from "../firstLaunch";
 import { STATEMENT_SECTIONS } from "../statement";
 import ReaderSettings from "../components/ReaderSettings.vue";
 import ProfilePage from "../components/ProfilePage.vue";
-import { avatarPreset, levelInfo, profile } from "../profile";
+import { avatarPreset, displayBadges, levelInfo, profile } from "../profile";
 import { formatDuration, readingStats } from "../stats";
 import { bookmarks, deleteBookmark } from "../bookmarks";
 import { localBooks } from "../local";
@@ -1170,7 +1170,13 @@ const groups = computed<{ title: string; rows: MenuRow[] }[]>(() => [
           </span>
         </span>
         <span class="me-profile-name">{{ profile.nickname }}</span>
-        <Icon name="chevronRight" :size="18" class="set-menu-chev" />
+        <span v-if="displayBadges.badges.length" class="me-badges" aria-label="已解锁成就徽章">
+          <span v-for="b in displayBadges.badges" :key="b.id" class="me-badge" :class="[`ach-cat-${b.cat}`, `ach-tier-${b.tier}`]" :title="b.name">
+            <Icon :name="b.icon" :size="13" />
+          </span>
+          <span v-if="displayBadges.more" class="me-badge-more">+{{ displayBadges.more }}</span>
+        </span>
+        <Icon name="chevronRight" :size="18" class="set-menu-chev me-profile-chev" />
       </button>
       <!-- 等级卡（替代会员卡，假账号为自己开心） -->
       <button class="me-level-card" @click="openSub('profile')">

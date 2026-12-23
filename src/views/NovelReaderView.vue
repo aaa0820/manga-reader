@@ -7,7 +7,7 @@ import { getProgress, setProgress } from "../store";
 import { recordReadingSeconds, recordWords, readingStats, formatDuration, type StatsBookRef } from "../stats";
 import { registerBackHandler } from "../back";
 import { novelSettings as settings, novelEffectiveTheme, updateNovelSettings, switchNovelBg, NOVEL_BGS, NOVEL_NIGHT_BG, novelFontStack } from "../novelSettings";
-import { ensureNovelBgLoaded, novelBgBitmap, novelBgUrl } from "../novelBg";
+import { ensureNovelBgLoaded, novelBgUrl } from "../novelBg";
 import { setNativeKeepAwake, setNativeOrientation, setNativeVolumeKeys } from "../nativeReader";
 import { ensureCustomFontLoaded } from "../novelFont";
 import NovelReaderSettings from "../components/NovelReaderSettings.vue";
@@ -355,7 +355,7 @@ function settle(commit: boolean, velocity = 0) {
   phase.value = "settle";
   const token = ++settleToken;
   const durMs = settleMs.value;
-  const yFrom = dragY, yTo = viewport.value.h / 2;
+  const yFrom = dragY, yTo = settings.animation === "simulation" ? (dragY <= viewport.value.h / 2 ? 6 : viewport.value.h - 6) : viewport.value.h / 2;
   let t0 = 0;
   const step = (t: number) => {
     if (token !== settleToken || phase.value !== "settle") return;
@@ -466,13 +466,8 @@ const curlShade = computed(() => {
   return (settings.animation === "simulation" ? 0.34 : 0.16) * Math.sin(Math.PI * Math.min(1, pr * 0.92 + 0.04));
 });
 const linesOf = (idx: number) => pages.value[idx] ?? [];
-/* ---------- 仿真真卷页（照 Legado SimulationPageDelegate + 用户录屏）----------
-   Legado 做法：整页先渲成 bitmap，calcPoints 算两条贝塞尔折线，
-   依次画当前页平面区 / 下一页+阴影 / 当前页阴影 / 背面（矩阵镜像+渐变阴影）。
-   这里用 canvas 等效：整页位图（页眉+正文+页脚）预渲染，
-   折线随手指（触摸 Y 决定倾斜），卷带分条绘制背面镜像（圆柱非线性压缩），
-   带内渐变阴影（亮边→深灰脊）+ 下层投影，页眉页脚随整页一起卷。 */
-const curlCanvas = ref<HTMLCanvasElement | null>(null);
+/* ---------- 仿真真卷页（照 Legado SimulationPageDelegate 几何）----------
+   页眉/正文/页脚整页一起卷；渲染走 DOM 合成层（见下方 curlActive 段）。 */
 const headEl = ref<HTMLElement | null>(null);
 const footEl = ref<HTMLElement | null>(null);
 const stageEl = ref<HTMLElement | null>(null);
@@ -495,237 +490,149 @@ watch(stageH, () => {
   pageIndex.value = pageOfPara(currentPara.value);
 });
 onBeforeUnmount(() => stageRo?.disconnect());
-let dragY = 0; // 只供仿真 canvas 读，非响应式免每帧重渲染
+let dragY = 0; // 只供仿真读，非响应式免每帧重渲染
 const curlActive = computed(() =>
   settings.mode === "page" && settings.animation === "simulation" && phase.value !== "idle" && activeDir.value !== 0);
 const curlBandMax = computed(() => Math.max(56, Math.min(110, stageW.value * 0.19)));
-const bitmapCache = new Map<string, HTMLCanvasElement>();
-const charWidthCache = new Map<string, number>();
-function charWidth(ctx: CanvasRenderingContext2D, ch: string): number {
-  const key = ctx.font + "|" + ch;
-  let w = charWidthCache.get(key);
-  if (w === undefined) {
-    if (charWidthCache.size > 4000) charWidthCache.clear();
-    w = ctx.measureText(ch).width;
-    charWidthCache.set(key, w);
-  }
-  return w;
+/* 仿真 DOM 合成层（照 Legado 几何 + StPageFlip HTML 的 clip-path 路径）：
+   下层页 / 当前页平面区（clip-path 多边形）/ 背面镜像层（反射矩阵 transform）
+   + 三条渐变阴影层，每帧只改 clip-path/transform/opacity，GPU 合成。
+   旧 canvas 分条重绘（28 条 drawImage+clip+渐变）在 WebView 软件/混合光栅下
+   掉帧到个位数帧/动画，是真机「僵硬」主因；DOM 层 4x CPU 节流实测满 60fps。
+   几何：页角为拖拽角、触摸点=页角+位移，折线是两条二次贝塞尔
+   （中点法求控制点，Legado calcPoints 同款算法思路，代码自写）。 */
+const curlFrontIdx = computed(() => {
+  const cur = pageIndex.value;
+  return activeDir.value < 0 ? (cur - 1 >= 0 ? cur - 1 : -2) : cur;
+});
+const curlUnderIdx = computed(() => {
+  const cur = pageIndex.value;
+  return activeDir.value < 0 ? cur : (cur + 1 < pages.value.length ? cur + 1 : -3);
+});
+function curlBoundaryLabel(idx: number): string {
+  return idx === -2
+    ? (prevChapter.value ? `上一章 · ${prevChapter.value.title}` : "已经是第一章")
+    : (nextChapter.value ? `下一章 · ${nextChapter.value.title}` : "已经是最后一章");
 }
-function pageMetrics() {
-  const stageTop = stageEl.value?.getBoundingClientRect().top ?? 56;
-  const footTop = footEl.value?.getBoundingClientRect().top ?? viewport.value.h - 34;
-  return { stageTop, footTop };
+function curlFootPct(idx: number): number {
+  if (idx < 0 || !paragraphs.value.length) return 0;
+  const firstPara = pages.value[idx]?.[0]?.para ?? 0;
+  return Math.round(((firstPara + 1) / paragraphs.value.length) * 100);
 }
-function renderPageBitmap(idx: number): HTMLCanvasElement {
-  const W = stageW.value, H = viewport.value.h;
-  const { stageTop, footTop } = pageMetrics();
-  const sig = [settings.fontSize, settings.lineHeight, settings.paraGap, settings.indent, settings.justify,
-    settings.letterSpacing, settings.fontWeight, settings.fontFamily, settings.customFontName, settings.margin, settings.showHeader, settings.showFooter, theme.value.bg, theme.value.fg, theme.value.image, theme.value.dim, theme.value.mask, settings.bgImageName, clock.value, props.chapter.id, W, H,
-    Math.round(stageTop), Math.round(footTop), pages.value.length].join("|");
-  const key = `${idx}|${sig}`;
-  const hit = bitmapCache.get(key);
-  if (hit) return hit;
-  if (bitmapCache.size > 10) bitmapCache.clear();
-  const dpr = Math.min(1.5, window.devicePixelRatio || 1);
-  const cv = document.createElement("canvas");
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-  const ctx = cv.getContext("2d")!;
-  ctx.scale(dpr, dpr);
-  const fs = settings.fontSize;
-  ctx.fillStyle = theme.value.bg; ctx.fillRect(0, 0, W, H);
-  if (theme.value.image && novelBgBitmap.value) {
-    const bmp = novelBgBitmap.value;
-    const scale = Math.max(W / bmp.width, H / bmp.height);
-    const dw = bmp.width * scale, dh = bmp.height * scale;
-    ctx.drawImage(bmp, (W - dw) / 2, (H - dh) / 2, dw, dh);
-    if (theme.value.dim > 0) {
-      ctx.globalAlpha = theme.value.dim / 100;
-      ctx.fillStyle = theme.value.mask; ctx.fillRect(0, 0, W, H);
-      ctx.globalAlpha = 1;
-    }
-  }
-  ctx.fillStyle = theme.value.fg; ctx.textBaseline = "alphabetic";
-  // 页眉：章节名 + 时钟
-  if (settings.showHeader) {
-  ctx.globalAlpha = 0.55; ctx.font = `12px sans-serif`;
-  const headTitle = idx === -2 ? (prevChapter.value?.title ?? "") : idx === -3 ? (nextChapter.value?.title ?? "") : props.chapter.title;
-  let ht = headTitle;
-  while (ht && ctx.measureText(ht).width > W - 110) ht = ht.slice(0, -1);
-  ctx.fillText(ht, settings.margin, Math.max(20, stageTop - 16));
-  ctx.textAlign = "right"; ctx.fillText(clock.value, W - settings.margin, Math.max(20, stageTop - 16)); ctx.textAlign = "left";
-  }
-  // 页脚：进度 + 页码
-  ctx.font = `11px sans-serif`;
-  if (settings.showFooter && idx >= 0) {
-    const firstPara = pages.value[idx]?.[0]?.para ?? 0;
-    const pct = paragraphs.value.length ? Math.round(((firstPara + 1) / paragraphs.value.length) * 100) : 0;
-    ctx.fillText(`${pct}%`, settings.margin, footTop + 20);
-    ctx.textAlign = "right"; ctx.fillText(`${idx + 1}/${pages.value.length} 页`, W - settings.margin, footTop + 20); ctx.textAlign = "left";
-  }
-  ctx.globalAlpha = 1;
-  if (idx < 0) {
-    const label = idx === -2
-      ? (prevChapter.value ? `上一章 · ${prevChapter.value.title}` : "已经是第一章")
-      : (nextChapter.value ? `下一章 · ${nextChapter.value.title}` : "已经是最后一章");
-    ctx.globalAlpha = 0.55; ctx.font = `15px sans-serif`; ctx.textAlign = "center";
-    ctx.fillText(label, W / 2, H / 2); ctx.textAlign = "left"; ctx.globalAlpha = 1;
-    bitmapCache.set(key, cv);
-    return cv;
-  }
-  let y = stageTop;
-  if (idx === 0) {
-    // 章节标题：大字居中（照录屏标题页），可换行
-    const tfs = fs * 1.3;
-    ctx.font = `700 ${tfs}px sans-serif`; ctx.textAlign = "center";
-    const tLines: string[] = []; let cur = "";
-    for (const ch of props.chapter.title) {
-      if (cur && ctx.measureText(cur + ch).width > W - settings.margin * 2) { tLines.push(cur); cur = ""; }
-      cur += ch;
-    }
-    if (cur) tLines.push(cur);
-    for (const tl of tLines) { ctx.fillText(tl, W / 2, y + tfs); y += tfs * 1.4; }
-    ctx.textAlign = "left";
-    y += fs * 1.1 - tfs * 0.4;
-  }
-  const linePx = fs * settings.lineHeight;
-  for (const ln of linesOf(idx)) {
-    const indentW = ln.first ? fs * settings.indentChars : 0;
-    const avail = W - settings.margin * 2 - indentW;
-    // 测宽（含字距）算两端对齐的每字额外间距，与 DOM justify 一致
-    let textW = 0;
-    for (const run of ln.runs) {
-      ctx.font = `${run.bold ? Math.min(700, settings.fontWeight + 300) : settings.fontWeight} ${fs}px ${novelFontStack()}`;
-      for (const ch of run.text) textW += charWidth(ctx, ch) + settings.letterSpacing;
-    }
-    const nChars = [...ln.text].length;
-    const extra = settings.justify && !ln.last && nChars > 1
-      ? Math.max(0, (avail - textW) / (nChars - 1)) : 0;
-    let x = settings.margin + indentW;
-    const baseline = y + (linePx + fs * 0.78) / 2;
-    for (const run of ln.runs) {
-      ctx.font = `${run.bold ? Math.min(700, settings.fontWeight + 300) : settings.fontWeight} ${fs}px ${novelFontStack()}`;
-      ctx.fillStyle = run.color ?? theme.value.fg;
-      for (const ch of run.text) {
-        ctx.fillText(ch, x, baseline);
-        x += charWidth(ctx, ch) + settings.letterSpacing + extra;
-      }
-    }
-    y += linePx + (ln.last ? settings.paraGap * fs : 0);
-  }
-  ctx.fillStyle = theme.value.fg;
-  bitmapCache.set(key, cv);
-  return cv;
-}
+const curlEl = ref<HTMLElement | null>(null);
 let curlRaf = 0;
 function scheduleCurlDraw() {
   if (curlRaf) return;
-  curlRaf = requestAnimationFrame(() => { curlRaf = 0; drawCurl(); });
+  curlRaf = requestAnimationFrame(() => { curlRaf = 0; drawCurlDom(); });
 }
-function drawCurl() {
-  const cv = curlCanvas.value;
-  if (!cv || !curlActive.value) return;
-  const W = stageW.value, H = viewport.value.h;
-  const dpr = Math.min(1.5, window.devicePixelRatio || 1);
-  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
-    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+type CurlPt = { x: number; y: number };
+function drawCurlDom() {
+  const root = curlEl.value;
+  if (!root || !curlActive.value) return;
+  const W = stageW.value, H = viewport.value.h, dir = activeDir.value;
+  const mirror = dir < 0;
+  const lift = Math.abs(simDragX);
+  const cornerY = dragY <= H / 2 ? 0 : H;
+  // 触摸点（下一页坐标系）：页角被拖走 lift px，Y 跟手指
+  let tx = Math.max(-W * 0.4, Math.min(W - 0.1, W - lift));
+  let ty = Math.max(1, Math.min(H - 1, dragY));
+  if (cornerY === 0) ty = Math.min(ty, H * 0.94); else ty = Math.max(ty, H * 0.06);
+  const cx = W, cy = cornerY;
+  // 中点法求贝塞尔控制点/起点（折线是触摸点与页角连线的垂直平分线弯曲版）
+  let mx = (tx + cx) / 2, my = (ty + cy) / 2;
+  let c1x = mx - ((cy - my) * (cy - my)) / Math.max(0.1, cx - mx);
+  let c2y = my - ((cx - mx) * (cx - mx)) / (Math.abs(cy - my) < 0.1 ? 0.1 : cy - my);
+  let s1x = c1x - (cx - c1x) / 2;
+  if (s1x < 0 && tx > 0 && tx < W) {
+    // 折线起点出界：按比例回缩触摸点再算一次（Legado 同款修正）
+    const f1 = Math.abs(cx - tx);
+    const f2 = (W * f1) / Math.max(1, W - s1x);
+    tx = Math.abs(cx - f2);
+    ty = Math.abs(cy - (Math.abs(cx - tx) * Math.abs(cy - ty)) / Math.max(1, f1));
+    mx = (tx + cx) / 2; my = (ty + cy) / 2;
+    c1x = mx - ((cy - my) * (cy - my)) / Math.max(0.1, cx - mx);
+    c2y = my - ((cx - mx) * (cx - mx)) / (Math.abs(cy - my) < 0.1 ? 0.1 : cy - my);
+    s1x = c1x - (cx - c1x) / 2;
   }
-  const ctx = cv.getContext("2d")!;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const dir = activeDir.value;
-  const cur = pageIndex.value;
-  const frontIdx = dir > 0 ? cur : (cur - 1 >= 0 ? cur - 1 : -2);
-  const underIdx = dir > 0 ? (cur + 1 < pages.value.length ? cur + 1 : -3) : cur;
-  const front = renderPageBitmap(frontIdx);
-  const under = renderPageBitmap(underIdx);
-  const bandMax = curlBandMax.value;
-  // 折线位置：下一页 fold 从右边缘向左，上一页 fold 从左外向右
-  const foldX = dir > 0 ? W + simDragX : simDragX - bandMax;
-  const lifted = dir > 0 ? W - foldX : foldX + bandMax;
-  const pr = Math.max(0, Math.min(1, lifted / Math.max(1, W)));
-  const band = bandMax * Math.min(1, 0.18 + 0.82 * Math.sqrt(Math.min(1, lifted / (W * 0.5))));
-  // 阴影强度随折叠进度：起卷时淡、中段最深、卷完收掉，不阶梯跳变
-  const shadeK = Math.pow(Math.sin(Math.PI * Math.min(1, pr)), 0.7);
-  cv.dataset.foldProgress = pr.toFixed(3);
-  cv.dataset.foldX = String(Math.round(foldX));
-  // 折线倾斜：手指越靠页角折线越斜（Legado 按触摸角选页角），上限约 8°
-  const tilt = Math.max(-0.14, Math.min(0.14, (0.5 - dragY / Math.max(1, H)) * 0.28));
-  const n = { x: Math.cos(tilt), y: -Math.sin(tilt) };   // 法线（指向下层）
-  const d = { x: Math.sin(tilt), y: Math.cos(tilt) };    // 沿折线向下
-  const mid = { x: foldX, y: H / 2 };
-  const pt = (u: number, v: number) => ({ x: mid.x + n.x * u + d.x * v, y: mid.y + n.y * u + d.y * v });
-  const pathUv = (u0: number, u1: number) => {
-    const a = pt(u0, -H), b = pt(u1, -H), c = pt(u1, H), e = pt(u0, H);
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.lineTo(e.x, e.y); ctx.closePath();
+  const s1: CurlPt = { x: s1x, y: cy };
+  const s2: CurlPt = { x: cx, y: c2y - (cy - c2y) / 2 };
+  const c1: CurlPt = { x: c1x, y: cy };
+  const c2: CurlPt = { x: cx, y: c2y };
+  const t: CurlPt = { x: tx, y: ty };
+  const cross = (p1: CurlPt, p2: CurlPt, p3: CurlPt, p4: CurlPt): CurlPt => {
+    const a1 = (p2.y - p1.y) / (p2.x - p1.x || 0.1), b1 = (p1.x * p2.y - p2.x * p1.y) / (p1.x - p2.x || 0.1);
+    const a2 = (p4.y - p3.y) / (p4.x - p3.x || 0.1), b2 = (p3.x * p4.y - p4.x * p3.y) / (p3.x - p4.x || 0.1);
+    const x = (b2 - b1) / (a1 - a2 || 0.1);
+    return { x, y: a1 * x + b1 };
   };
-  const gradUv = (u0: number, u1: number, stops: [number, string][]) => {
-    const a = pt(u0, 0), b = pt(u1, 0);
-    const g = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-    for (const [o, c] of stops) g.addColorStop(o, c);
-    return g;
+  const end1 = cross(t, c1, s1, s2);
+  const end2 = cross(t, c2, s1, s2);
+  const v1: CurlPt = { x: (s1.x + 2 * c1.x + end1.x) / 4, y: (2 * c1.y + s1.y + end1.y) / 4 };
+  const v2: CurlPt = { x: (s2.x + 2 * c2.x + end2.x) / 4, y: (2 * c2.y + s2.y + end2.y) / 4 };
+  const bez = (a: CurlPt, c: CurlPt, b: CurlPt): CurlPt[] => {
+    const pts: CurlPt[] = [];
+    for (let i = 1; i < 6; i++) {
+      const k = i / 6, u = 1 - k;
+      pts.push({ x: u * u * a.x + 2 * u * k * c.x + k * k * b.x, y: u * u * a.y + 2 * u * k * c.y + k * k * b.y });
+    }
+    return pts;
   };
-  ctx.clearRect(0, 0, W, H);
-  // 只画可见子矩形（折线倾斜留 70px 余量），全屏 drawImage 是软件渲染大头
-  const underX = Math.max(0, foldX - 70);
-  ctx.drawImage(under, underX * dpr, 0, (W - underX) * dpr, H * dpr, underX, 0, W - underX, H);
-  // 2) 下层投影（卷带右侧，录屏的深灰影带外缘）
-  ctx.save(); pathUv(band, band + 58); ctx.clip();
-  ctx.fillStyle = gradUv(band, band + 58, [[0, `rgba(0,0,0,${(0.40 * shadeK).toFixed(3)})`], [0.35, `rgba(0,0,0,${(0.18 * shadeK).toFixed(3)})`], [1, "rgba(0,0,0,0)"]]);
-  ctx.fillRect(foldX + band - 70, 0, 58 + 140, H); ctx.restore();
-  // 3) 当前页平面区（折线左侧）
-  ctx.save(); pathUv(-W * 2, 0); ctx.clip();
-  const frontW = Math.max(0, Math.min(W, foldX + 70));
-  ctx.drawImage(front, 0, 0, frontW * dpr, H * dpr, 0, 0, frontW, H);
+  const pr = Math.max(0, Math.min(1, lift / Math.max(1, W + curlBandMax.value)));
+  const shadeK = Math.pow(Math.sin(Math.PI * Math.min(1, pr * 1.05)), 0.7);
+  root.dataset.foldProgress = pr.toFixed(3);
+  const mp = (p: CurlPt): CurlPt => (mirror ? { x: W - p.x, y: p.y } : p);
+  const poly = (pts: CurlPt[]) =>
+    `polygon(${pts.map(p => { const q = mp(p); return `${q.x.toFixed(1)}px ${q.y.toFixed(1)}px`; }).join(",")})`;
+  // 当前页平面区：整页矩形挖掉卷起区
+  const frontPts: CurlPt[] = cy === H
+    ? [{ x: 0, y: 0 }, { x: W, y: 0 }, s2, ...bez(s2, c2, end2), end2, t, end1, ...bez(end1, c1, s1), s1, { x: 0, y: H }]
+    : [{ x: 0, y: H }, { x: W, y: H }, s2, ...bez(s2, c2, end2), end2, t, end1, ...bez(end1, c1, s1), s1, { x: 0, y: 0 }];
+  const backPts: CurlPt[] = [v2, v1, end1, t, end2];
+  const frontEl = root.querySelector<HTMLElement>("[data-curl=front]");
+  const backWrap = root.querySelector<HTMLElement>("[data-curl=backwrap]");
+  const backEl = root.querySelector<HTMLElement>("[data-curl=back]");
+  const bandShade = root.querySelector<HTMLElement>("[data-curl=bandshade]");
+  const underShade = root.querySelector<HTMLElement>("[data-curl=undershade]");
+  const frontShade = root.querySelector<HTMLElement>("[data-curl=frontshade]");
+  if (frontEl) frontEl.style.clipPath = poly(frontPts);
+  if (backWrap) backWrap.style.clipPath = poly(backPts);
+  // 背面镜像：绕折线反射的仿射矩阵（Legado drawCurrentBackArea 同款）
+  if (backEl) {
+    const dis = Math.hypot(cx - c1.x, c2.y - cy) || 1;
+    const f8 = (cx - c1.x) / dis, f9 = (c2.y - cy) / dis;
+    let a = 1 - 2 * f9 * f9, b = 2 * f8 * f9, d = 1 - 2 * f8 * f8;
+    let px = c1.x, py = c1.y;
+    if (mirror) { b = -b; px = W - px; }
+    const txv = px - (a * px + b * py), tyv = py - (b * px + d * py);
+    backEl.style.transform = `matrix(${a.toFixed(4)},${b.toFixed(4)},${b.toFixed(4)},${d.toFixed(4)},${txv.toFixed(1)},${tyv.toFixed(1)})`;
+  }
+  // 阴影层：沿折线法线方向的渐变条，rotate+translate 定位，只动 transform/opacity
+  const foldMid = mp({ x: (v1.x + v2.x) / 2, y: (v1.y + v2.y) / 2 });
+  const cornerPt = mp({ x: cx, y: cy });
+  let nx = cornerPt.x - foldMid.x, ny = cornerPt.y - foldMid.y;
+  const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl; // 法线指向卷起区（下层一侧）
+  const angle = Math.atan2(ny, nx);
+  const bandW = Math.max(36, Math.min(130, lift * 0.55));
+  const place = (el: HTMLElement | null, offset: number, width: number, opacity: number) => {
+    if (!el) return;
+    el.style.width = `${width.toFixed(0)}px`;
+    el.style.opacity = String(opacity.toFixed(3));
+    el.style.transform =
+      `translate(${(foldMid.x + nx * offset).toFixed(1)}px,${(foldMid.y + ny * offset).toFixed(1)}px) rotate(${angle.toFixed(4)}rad) translateY(-50%)`;
+  };
+  // 卷带光影（亮边→深脊，渐变在 CSS 里），裁在背面区内
+  if (bandShade) {
+    bandShade.style.clipPath = poly(backPts);
+    const inner = bandShade.firstElementChild as HTMLElement | null;
+    place(inner, 0, bandW, 0.35 + 0.65 * shadeK);
+  }
+  // 下层投影：卷带外缘右侧的深灰影
+  place(underShade, bandW * 0.55, 48, 0.6 * shadeK);
   // 平面区靠折线阴影
-  ctx.fillStyle = gradUv(-34, 0, [[0, "rgba(0,0,0,0)"], [1, `rgba(0,0,0,${(0.20 * shadeK).toFixed(3)})`]]);
-  ctx.fillRect(foldX - 104, 0, 174, H); ctx.restore();
-  // 4) 卷带背面：分条镜像 + 圆柱非线性压缩（越靠外脊压缩越狠）
-  const srcStart = Math.max(0, Math.min(W, foldX));
-  const srcSpan = Math.max(1, W - srcStart);
-  const strips = 28;
-  for (let i = 0; i < strips; i++) {
-    const t0 = i / strips, t1 = (i + 1) / strips;
-    const u0 = t0 * band, u1 = t1 * band;
-    const s0 = srcStart + srcSpan * (1 - Math.cos(t0 * Math.PI / 2));
-    const s1 = srcStart + srcSpan * (1 - Math.cos(t1 * Math.PI / 2));
-    ctx.save();
-    pathUv(u0 - 0.6, u1 + 0.6); ctx.clip();
-    ctx.translate(mid.x, mid.y); ctx.rotate(-tilt);
-    ctx.translate(u0 + u1, 0); ctx.scale(-1, 1);
-    ctx.globalAlpha = 0.92;
-    ctx.drawImage(front, s0 * dpr, 0, Math.max(1, (s1 - s0) * dpr), H * dpr, u0, -H / 2, u1 - u0 + 0.8, H);
-    ctx.restore();
-  }
-  // 背面透灰 + 卷带光影：亮边 → 中段微暗 → 外脊深灰（照录屏）
-  ctx.save(); pathUv(0, band); ctx.clip();
-  ctx.fillStyle = theme.value.bg; ctx.globalAlpha = 0.24; ctx.fillRect(foldX - 70, 0, band + 140, H); ctx.globalAlpha = 1;
-  const bk = 0.35 + 0.65 * shadeK;
-  ctx.fillStyle = gradUv(0, band, [
-    [0, `rgba(255,255,255,${(0.34 * bk).toFixed(3)})`], [0.22, "rgba(255,255,255,.05)"],
-    [0.55, `rgba(0,0,0,${(0.10 * bk).toFixed(3)})`], [0.82, `rgba(0,0,0,${(0.42 * bk).toFixed(3)})`],
-    [0.96, `rgba(0,0,0,${(0.30 * bk).toFixed(3)})`], [1, `rgba(0,0,0,${(0.12 * bk).toFixed(3)})`],
-  ]);
-  ctx.fillRect(foldX - 70, 0, band + 140, H); ctx.restore();
-  // 折线亮边 + 卷带外缘线
-  for (const [u, style] of [[0, "rgba(0,0,0,.28)"], [band, "rgba(0,0,0,.35)"]] as const) {
-    const a = pt(u, -H / 2), b = pt(u, H / 2);
-    ctx.strokeStyle = style; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-  }
+  place(frontShade, -44, 44, 0.8 * shadeK);
 }
 watch([dragX, phase, activeDir], () => { if (curlActive.value) scheduleCurlDraw(); });
-/* 仿真位图空闲预热：翻页首帧同步渲两页（逐字测宽）会卡住动画开头，
-   页码/分页变化后在空闲时先渲好当前与相邻页，动画帧只剩卷带绘制。 */
-let curlPrewarmTimer: ReturnType<typeof setTimeout> | undefined;
-watch([pageIndex, pages, () => settings.animation, () => settings.mode], () => {
-  clearTimeout(curlPrewarmTimer);
-  if (settings.animation !== "simulation" || settings.mode !== "page" || !pages.value.length) return;
-  curlPrewarmTimer = setTimeout(() => {
-    if (phase.value !== "idle") return;
-    for (const idx of [pageIndex.value, pageIndex.value + 1, pageIndex.value - 1]) {
-      if (idx >= 0 && idx < pages.value.length) renderPageBitmap(idx);
-    }
-  }, 120);
-});
+watch(curlActive, v => { if (v) void nextTick(scheduleCurlDraw); });
 
 function seekPct(v: number) {
   if (!paragraphs.value.length) return;
@@ -1591,7 +1498,34 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
       </div>
     </div>
     <div v-if="!settings.brightnessAuto && settings.brightnessShade" class="novel-shade" :style="{ opacity: settings.brightnessShade / 100 }"></div>
-    <canvas v-if="curlActive" ref="curlCanvas" class="novel-curl-canvas" :style="{ width: stageW + 'px' }"></canvas>
+    <!-- 仿真卷页 DOM 合成层：下层页/当前页平面区/背面镜像 + 阴影，每帧只改 clip-path/transform/opacity -->
+    <div v-if="settings.mode === 'page' && settings.animation === 'simulation'" v-show="curlActive" ref="curlEl" class="novel-curl-dom"
+      :style="{ width: stageW + 'px', fontSize: settings.fontSize + 'px', lineHeight: settings.lineHeight, letterSpacing: settings.letterSpacing + 'px', fontWeight: settings.fontWeight }">
+      <div v-for="kind in (['under', 'front', 'back'] as const)" :key="kind" class="novel-curl-layer"
+        :data-curl="kind === 'back' ? 'backwrap' : kind">
+        <div class="novel-curl-page" :data-curl="kind === 'back' ? 'back' : undefined"
+          :style="{ background: theme.image ? `url(${novelBgUrl}) center/cover` : theme.bg }">
+          <div v-if="theme.image && theme.dim > 0" class="novel-curl-bgmask" :style="{ background: theme.mask, opacity: theme.dim / 100 }"></div>
+          <div v-show="settings.showHeader" class="novel-head novel-curl-head"><span>{{ displayTitle }}</span><span>{{ clock }}</span></div>
+          <div class="novel-curl-stage">
+            <template v-if="(kind === 'under' ? curlUnderIdx : curlFrontIdx) >= 0">
+              <h1 v-if="(kind === 'under' ? curlUnderIdx : curlFrontIdx) === 0" class="novel-ch-title">{{ displayTitle }}</h1>
+              <div v-for="(ln, i) in linesOf(kind === 'under' ? curlUnderIdx : curlFrontIdx)" :key="i" class="novel-line"
+                :style="{ height: settings.fontSize * settings.lineHeight + 'px', marginBottom: ln.last ? settings.paraGap + 'em' : '0', paddingLeft: ln.first ? settings.indentChars + 'em' : '0', textAlign: settings.justify && !ln.last ? 'justify' : 'left', textAlignLast: settings.justify && !ln.last ? 'justify' : 'left' }"><span v-for="(run, ri) in ln.runs" :key="ri" :style="{ color: run.color, fontWeight: run.bold ? 700 : undefined }">{{ run.text }}</span></div>
+            </template>
+            <div v-else class="novel-boundary"><span>{{ curlBoundaryLabel(kind === 'under' ? curlUnderIdx : curlFrontIdx) }}</span></div>
+          </div>
+          <div v-show="settings.showFooter" class="novel-foot novel-curl-foot">
+            <span>{{ curlFootPct(kind === 'under' ? curlUnderIdx : curlFrontIdx) }}%</span>
+            <span v-if="(kind === 'under' ? curlUnderIdx : curlFrontIdx) >= 0">{{ (kind === 'under' ? curlUnderIdx : curlFrontIdx) + 1 }}/{{ pages.length }} 页</span>
+          </div>
+          <div v-if="kind === 'back'" class="novel-curl-backtint" :style="{ background: theme.bg }"></div>
+        </div>
+      </div>
+      <div class="novel-curl-shadewrap" data-curl="bandshade"><div class="novel-curl-grad band"></div></div>
+      <div class="novel-curl-grad under" data-curl="undershade"></div>
+      <div class="novel-curl-grad front" data-curl="frontshade"></div>
+    </div>
     <div v-show="settings.showFooter" ref="footEl" class="novel-foot" :style="{ visibility: curlActive ? 'hidden' : 'visible' }"><span>{{ progressPct }}%</span>
       <span v-if="settings.mode === 'page'">{{ pageIndex + 1 }}/{{ pages.length }} 页</span><span v-else>{{ chapterIdx + 1 }}/{{ chapters.length }} 章</span></div>
 
@@ -1954,7 +1888,22 @@ void setNativeKeepAwake(false); void setNativeOrientation("auto"); void setNativ
 .novel-body.paged{padding-top:10px}
 .novel-line{white-space:nowrap;overflow:hidden}
 .novel-ch-title{font-size:1.3em;line-height:1.4;margin:0 0 1.1em;font-weight:700;text-align:center}
-.novel-curl-canvas{position:absolute;top:0;bottom:0;left:50%;transform:translateX(-50%);height:100%;z-index:1;pointer-events:none}
+.novel-curl-dom{position:absolute;top:0;bottom:0;left:50%;transform:translateX(-50%);height:100%;z-index:1;pointer-events:none;overflow:hidden}
+.novel-curl-layer{position:absolute;inset:0;will-change:clip-path}
+.novel-curl-layer[data-curl=under]{z-index:0}
+.novel-curl-layer[data-curl=front]{z-index:2}
+.novel-curl-layer[data-curl=backwrap]{z-index:4}
+.novel-curl-page{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden;transform-origin:0 0;will-change:transform}
+.novel-curl-bgmask{position:absolute;inset:0;pointer-events:none}
+.novel-curl-head{position:static;flex:none;background:transparent}
+.novel-curl-stage{position:relative;flex:1;margin:8px 0 44px;padding:0 var(--novel-margin,18px);overflow:hidden}
+.novel-curl-foot{background:transparent}
+.novel-curl-backtint{position:absolute;inset:0;opacity:.4;pointer-events:none}
+.novel-curl-shadewrap{position:absolute;inset:0;z-index:5;pointer-events:none;will-change:clip-path}
+.novel-curl-grad{position:absolute;left:0;top:0;height:200%;transform-origin:0 0;pointer-events:none;will-change:transform,opacity}
+.novel-curl-grad.band{background:linear-gradient(to right,rgba(255,255,255,.55),rgba(255,255,255,.08) 22%,rgba(0,0,0,.16) 55%,rgba(0,0,0,.62) 84%,rgba(0,0,0,.28))}
+.novel-curl-grad.under{z-index:1;background:linear-gradient(to right,rgba(0,0,0,.5),rgba(0,0,0,.2) 38%,transparent)}
+.novel-curl-grad.front{z-index:3;background:linear-gradient(to right,transparent,rgba(0,0,0,.32))}
 .novel-para{margin:0;text-align:justify;word-break:break-word}
 .novel-state{text-align:center;padding:40px 0;opacity:.75}
 .novel-end{display:flex;gap:12px;justify-content:center;padding:28px 0 10px}

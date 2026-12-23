@@ -111,6 +111,14 @@ export const LEVELS: LevelDef[] = [
   { level: 10, title: "藏书大家", hours: 90 },
   { level: 11, title: "文曲星君", hours: 130 },
   { level: 12, title: "书圣", hours: 200 },
+  { level: 13, title: "汗牛充栋", hours: 300 },
+  { level: 14, title: "皓首穷经", hours: 430 },
+  { level: 15, title: "学贯中西", hours: 580 },
+  { level: 16, title: "博古通今", hours: 750 },
+  { level: 17, title: "书通二酉", hours: 950 },
+  { level: 18, title: "文星高照", hours: 1200 },
+  { level: 19, title: "一代宗师", hours: 1500 },
+  { level: 20, title: "书神", hours: 1900 },
 ];
 
 export const levelInfo = computed(() => {
@@ -157,33 +165,60 @@ export const profileOverview = computed(() => {
   };
 });
 
+export type AchievementCat = "time" | "streak" | "finish" | "books" | "notes" | "chapters" | "days";
 export interface Achievement {
   id: string; icon: string; name: string; desc: string;
+  /** 类别（决定徽章配色） */ cat: AchievementCat;
+  /** 档位 1~3，同类最高档为 3（金色星角标） */ tier: 1 | 2 | 3;
   done: boolean; /** 当前值文案 */ current: string;
 }
 
 export const achievements = computed<Achievement[]>(() => {
   const o = profileOverview.value;
   const h = o.seconds / 3600;
-  const mk = (id: string, icon: string, name: string, desc: string, done: boolean, current: string): Achievement =>
-    ({ id, icon, name, desc, done, current });
+  const mk = (id: string, cat: AchievementCat, tier: 1 | 2 | 3, icon: string, name: string, desc: string, done: boolean, current: string): Achievement =>
+    ({ id, cat, tier, icon, name, desc, done, current });
   return [
-    mk("first", "bookOpen", "开卷有益", "累计阅读满 10 分钟", o.seconds >= 600, `${Math.floor(o.seconds / 60)} 分钟`),
-    mk("hour10", "clock", "十时之功", "累计阅读满 10 小时", h >= 10, `${h.toFixed(1)} 小时`),
-    mk("hour50", "clock", "五十时辰", "累计阅读满 50 小时", h >= 50, `${h.toFixed(1)} 小时`),
-    mk("streak3", "sun", "三日不辍", "连续阅读 3 天", o.longestStreak >= 3, `最长 ${o.longestStreak} 天`),
-    mk("streak7", "sparkles", "七日之约", "连续阅读 7 天", o.longestStreak >= 7, `最长 ${o.longestStreak} 天`),
-    mk("streak30", "shield", "月无虚日", "连续阅读 30 天", o.longestStreak >= 30, `最长 ${o.longestStreak} 天`),
-    mk("finish1", "check", "读完一本", "读完 1 本书", o.finished >= 1, `${o.finished} 本`),
-    mk("finish10", "layers", "十全十美", "读完 10 本书", o.finished >= 10, `${o.finished} 本`),
-    mk("books20", "compass", "涉猎广博", "读过 20 本书", o.books >= 20, `${o.books} 本`),
-    mk("notes10", "bookmark", "批注满篇", "留下 10 条书签笔记", o.notes >= 10, `${o.notes} 条`),
-    mk("chapters100", "scroll", "百话斩", "读完 100 话/章", o.chapters >= 100, `${o.chapters} 话`),
-    mk("days30", "history", "三十而立", "累计阅读 30 天", o.activeDays >= 30, `${o.activeDays} 天`),
+    mk("first", "time", 1, "bookOpen", "开卷有益", "累计阅读满 10 分钟", o.seconds >= 600, `${Math.floor(o.seconds / 60)} 分钟`),
+    mk("hour1", "time", 1, "clock", "初尝甜头", "累计阅读满 1 小时", h >= 1, `${h.toFixed(1)} 小时`),
+    mk("hour10", "time", 2, "medal", "十时之功", "累计阅读满 10 小时", h >= 10, `${h.toFixed(1)} 小时`),
+    mk("hour50", "time", 2, "flame", "五十时辰", "累计阅读满 50 小时", h >= 50, `${h.toFixed(1)} 小时`),
+    mk("hour100", "time", 3, "trophy", "百炼成钢", "累计阅读满 100 小时", h >= 100, `${h.toFixed(1)} 小时`),
+    mk("streak3", "streak", 1, "sun", "三日不辍", "连续阅读 3 天", o.longestStreak >= 3, `最长 ${o.longestStreak} 天`),
+    mk("streak7", "streak", 1, "sparkles", "七日之约", "连续阅读 7 天", o.longestStreak >= 7, `最长 ${o.longestStreak} 天`),
+    mk("streak30", "streak", 2, "shield", "月无虚日", "连续阅读 30 天", o.longestStreak >= 30, `最长 ${o.longestStreak} 天`),
+    mk("streak100", "streak", 3, "crown", "百日筑基", "连续阅读 100 天", o.longestStreak >= 100, `最长 ${o.longestStreak} 天`),
+    mk("finish1", "finish", 1, "check", "读完一本", "读完 1 本书", o.finished >= 1, `${o.finished} 本`),
+    mk("finish10", "finish", 1, "layers", "十全十美", "读完 10 本书", o.finished >= 10, `${o.finished} 本`),
+    mk("finish30", "finish", 2, "mountain", "书山有路", "读完 30 本书", o.finished >= 30, `${o.finished} 本`),
+    mk("finish50", "finish", 3, "waves", "学海无涯", "读完 50 本书", o.finished >= 50, `${o.finished} 本`),
+    mk("books20", "books", 1, "compass", "涉猎广博", "读过 20 本书", o.books >= 20, `${o.books} 本`),
+    mk("books50", "books", 2, "globe", "博闻强识", "读过 50 本书", o.books >= 50, `${o.books} 本`),
+    mk("books100", "books", 3, "flag", "阅尽千帆", "读过 100 本书", o.books >= 100, `${o.books} 本`),
+    mk("notes10", "notes", 1, "bookmark", "批注满篇", "留下 10 条书签笔记", o.notes >= 10, `${o.notes} 条`),
+    mk("notes50", "notes", 2, "feather", "妙笔生花", "留下 50 条书签笔记", o.notes >= 50, `${o.notes} 条`),
+    mk("notes100", "notes", 3, "edit", "著书立说", "留下 100 条书签笔记", o.notes >= 100, `${o.notes} 条`),
+    mk("chapters100", "chapters", 1, "scroll", "百话斩", "读完 100 话/章", o.chapters >= 100, `${o.chapters} 话`),
+    mk("chapters500", "chapters", 2, "zap", "势如破竹", "读完 500 话/章", o.chapters >= 500, `${o.chapters} 话`),
+    mk("chapters1000", "chapters", 3, "gem", "千章万卷", "读完 1000 话/章", o.chapters >= 1000, `${o.chapters} 话`),
+    mk("days30", "days", 1, "calendar", "三十而立", "累计阅读 30 天", o.activeDays >= 30, `${o.activeDays} 天`),
+    mk("days100", "days", 3, "sunrise", "日积月累", "累计阅读 100 天", o.activeDays >= 100, `${o.activeDays} 天`),
   ];
 });
 
 export const unlockedCount = computed(() => achievements.value.filter((a) => a.done).length);
+
+/**
+ * 昵称后展示的徽章：已解锁里档位最高的 5 个（成就表按类别由易到难排列，
+ * 取靠后的即高档），超出部分以 +N 表示。无解锁时为空，界面不占位。
+ */
+export const displayBadges = computed(() => {
+  const unlocked = achievements.value.filter((a) => a.done);
+  return {
+    badges: unlocked.slice(-5).reverse(),
+    more: Math.max(0, unlocked.length - 5),
+  };
+});
 
 // readingStats 引用保证概览随统计变化（statsTotal 已依赖 days，这里兜底 books）
 void readingStats;

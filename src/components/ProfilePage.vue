@@ -127,7 +127,10 @@ const joinedLabel = computed(() => {
     <div class="set-menu-group-title">成就徽章 · 已解锁 {{ unlockedCount }}/{{ achievements.length }}</div>
     <section class="set-menu-card profile-achievements">
       <div v-for="a in achievements" :key="a.id" class="profile-achievement" :class="{ locked: !a.done }">
-        <span class="profile-achievement-icon"><Icon :name="a.icon" :size="20" /></span>
+        <span class="profile-achievement-icon" :class="[`ach-cat-${a.cat}`, `ach-tier-${a.tier}`]">
+          <Icon :name="a.icon" :size="20" />
+          <span v-if="a.tier === 3" class="ach-tier-star"><Icon name="star" :size="10" filled /></span>
+        </span>
         <span class="profile-achievement-main">
           <strong>{{ a.name }}</strong>
           <small>{{ a.desc }}</small>

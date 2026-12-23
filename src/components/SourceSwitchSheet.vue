@@ -97,6 +97,7 @@ function scoreLabel(score: number): string {
 </script>
 
 <template>
+  <Teleport to="body">
   <div class="sheet-mask" @click.self="emit('close')">
     <div class="source-sheet switch-sheet" role="dialog" aria-label="智能换源">
       <div class="sheet-handle"></div>
@@ -164,4 +165,5 @@ function scoreLabel(score: number): string {
       </p>
     </div>
   </div>
+  </Teleport>
 </template>

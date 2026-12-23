@@ -916,6 +916,7 @@ onDeactivated(() => {
     </template>
 
     <!-- 系列展开：各卷列表，可排序/移出/解散 -->
+    <Teleport to="body">
     <div
       v-if="expandedSeries"
       class="sheet-mask"
@@ -1000,5 +1001,6 @@ onDeactivated(() => {
         </div>
       </div>
     </div>
+    </Teleport>
   </div>
 </template>
