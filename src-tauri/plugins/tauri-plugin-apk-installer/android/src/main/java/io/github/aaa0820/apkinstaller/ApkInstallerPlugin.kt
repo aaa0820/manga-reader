@@ -267,7 +267,7 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
                 activity.startActivity(fallback)
                 invoke.resolve()
             } catch (e2: Exception) {
-                invoke.reject("打不开系统设置，请到系统设置里允许漫读安装未知应用")
+                invoke.reject("打不开系统设置，请到系统设置里允许 Yomari 安装未知应用")
             }
         }
     }
@@ -933,7 +933,7 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
             }
             invoke.resolve(configureResponse())
         } catch (e: Exception) {
-            invoke.reject("请求读取手机状态权限失败，请到系统设置里给漫读开启该权限")
+            invoke.reject("请求读取手机状态权限失败，请到系统设置里给 Yomari 开启该权限")
         }
     }
 
@@ -964,7 +964,7 @@ class ApkInstallerPlugin(private val activity: Activity) : Plugin(activity) {
             activity.startActivity(intent)
             invoke.resolve()
         } catch (e: Exception) {
-            invoke.reject("打不开悬浮窗授权页，请到系统设置里允许漫读显示悬浮窗")
+            invoke.reject("打不开悬浮窗授权页，请到系统设置里允许 Yomari 显示悬浮窗")
         }
     }
 
