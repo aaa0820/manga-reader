@@ -1,6 +1,12 @@
 import { reactive } from "vue";
 import { httpGet } from "./platform";
 import { settings } from "./store";
+import {
+  compareVersions,
+  isUpdateNewerThanCurrent,
+  shouldShowUpdate,
+  updateInfoKey,
+} from "./appUpdateLogic";
 
 /**
  * 应用内更新检查：优先读滚动 Release「latest」里的 version.json 资产
@@ -81,18 +87,18 @@ function loadPersisted(): Persisted {
 
 const persisted = loadPersisted();
 {
+  // 缓存的 latest 是旧版本 App 在更新前查到的，isNewer 是当时的判定：
+  // 装上新版后必须按当前构建号重判。相等/更旧一律清掉并允许立即重查，
+  // 否则同版本会误报「发现新版本」（v1.0.244 真机 bug：缓存 #244 在
+  // 已装 244 后仍弹窗，且自动检查优先弹缓存、24h 内不联网核对）。
   const cached = persisted.latest;
-  const cachedBuild = cached
-    ? Number(cached.label.replace(/^#/, "")) || 0
-    : 0;
-  if (
-    cached &&
-    APP_BUILD_NUMBER > 0 &&
-    cachedBuild > 0 &&
-    cachedBuild < APP_BUILD_NUMBER
-  ) {
-    persisted.latest = undefined;
-    persisted.lastCheckAt = 0;
+  if (cached && APP_BUILD_NUMBER > 0) {
+    if (isUpdateNewerThanCurrent(cached, APP_BUILD_NUMBER, APP_VERSION)) {
+      cached.isNewer = true;
+    } else {
+      persisted.latest = undefined;
+      persisted.lastCheckAt = 0;
+    }
   }
 }
 
@@ -114,15 +120,6 @@ function persist() {
       latest: appUpdateState.latest ?? undefined,
     } satisfies Persisted));
   } catch { /* 静默 */ }
-}
-
-function compareVersions(a: string, b: string): number {
-  const pa = a.replace(/^v/i, "").split(/[.-]/).map((x) => parseInt(x, 10) || 0);
-  const pb = b.replace(/^v/i, "").split(/[.-]/).map((x) => parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
-  }
-  return 0;
 }
 
 async function getJson(url: string): Promise<{ status: number; data: unknown }> {
@@ -278,7 +275,7 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo> {
 }
 
 function infoKey(info: AppUpdateInfo): string {
-  return `${info.kind}:${info.label}`;
+  return updateInfoKey(info);
 }
 
 /* ---------- 更新弹窗 ----------
@@ -298,14 +295,19 @@ function todayKey(): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-/** 是否该为这个版本弹窗（manual=手动检查，忽略稍后/跳过） */
+/** 是否该为这个版本弹窗（manual=手动检查，忽略稍后/跳过；
+ *  同版本/旧版本永不弹，判定按当前构建号重算、不信缓存 isNewer） */
 export function shouldShowUpdatePopup(info: AppUpdateInfo, manual = false): boolean {
-  if (!info.isNewer || info.unknown) return false;
-  if (manual) return true;
-  const key = infoKey(info);
-  if (persisted.skippedKey === key || persisted.dismissedKey === key) return false;
-  if (persisted.snoozedKey === key && persisted.snoozedOn === todayKey()) return false;
-  return true;
+  return shouldShowUpdate(info, {
+    manual,
+    currentBuildNumber: APP_BUILD_NUMBER,
+    currentVersion: APP_VERSION,
+    skippedKey: persisted.skippedKey,
+    dismissedKey: persisted.dismissedKey,
+    snoozedKey: persisted.snoozedKey,
+    snoozedOn: persisted.snoozedOn,
+    today: todayKey(),
+  });
 }
 
 /** 满足条件就弹窗，返回是否已弹 */
