@@ -23,6 +23,7 @@ import type { ReadingProgress, ShelfCategory, ShelfItem } from "./types";
 import { downloads, replaceDownloads, type DownloadedChapter } from "./downloads";
 import { applySourceRepoBackup, exportSourceRepoBackup } from "./sourceRepos";
 import { readingStats, replaceReadingStats, type ReadingStats } from "./stats";
+import { profileForBackup, replaceProfile, type LocalProfile } from "./profile";
 import {
   replaceSavedSearches,
   sanitizeSavedSearches,
@@ -70,6 +71,8 @@ export interface BackupFile {
   updateFeed?: UpdateFeedEntry[];
   /** 阅读统计（时长/页数/话数/排行）；旧备份没有，恢复时保留本机 */
   readingStats?: ReadingStats;
+  /** 本地账号（昵称/头像）；旧备份没有，恢复时保留本机 */
+  profile?: LocalProfile;
   /** 已保存的源库（index.json）地址列表与当前源库；旧备份没有这几项 */
   sourceRepos?: string[];
   currentSourceRepo?: string;
@@ -117,6 +120,7 @@ export function buildBackup(): BackupFile {
     updateSnapshot,
     updateFeed: [...updateFeed.entries],
     readingStats: JSON.parse(JSON.stringify(readingStats)) as ReadingStats,
+    profile: profileForBackup(),
     sourceOrder: [...sourceOrderIds()],
     bookReaderSettings: JSON.parse(JSON.stringify(bookReaderSettings)) as Record<
       string,
@@ -159,7 +163,7 @@ export function parseBackup(text: string): BackupFile {
   }
   if (!isObj(raw)) throw new Error("备份格式不正确：根节点不是对象。");
   if (raw.app !== "manga-reader" || raw.type !== "backup") {
-    throw new Error("这不是漫读的备份文件（app/type 标记不匹配）。");
+    throw new Error("这不是 Yomari 的备份文件（app/type 标记不匹配）。");
   }
   if (raw.version !== 1) {
     throw new Error(`不支持的备份版本：${String(raw.version)}（当前只支持 v1）。`);
@@ -314,6 +318,7 @@ export function applyBackup(backup: BackupFile) {
   }
   // 旧备份没有统计时保留本机现有统计，不清空
   if (backup.readingStats !== undefined) replaceReadingStats(backup.readingStats);
+  if (backup.profile !== undefined) replaceProfile(backup.profile);
   // 旧备份没有每本独立设置时保留本机现有的，不清空
   if (backup.bookReaderSettings !== undefined) {
     replaceBookReaderSettings(backup.bookReaderSettings);

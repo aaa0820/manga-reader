@@ -238,7 +238,7 @@ async function fetchRemote(): Promise<RemoteBackup | null> {
     backup = parseBackup(res.body);
   } catch (e) {
     throw new Error(
-      `云端文件不是有效的漫读备份（${e instanceof Error ? e.message : String(e)}），` +
+      `云端文件不是有效的 Yomari 备份（${e instanceof Error ? e.message : String(e)}），` +
         "请检查地址是否指向正确目录，或用「上传覆盖」重建。",
     );
   }

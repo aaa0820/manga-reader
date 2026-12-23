@@ -1,4 +1,5 @@
 import { getSource, listSources} from "./sources";
+import { withTimeout } from "./platform";
 import { getProgress, migrateMangaIdentity, shelfItem} from "./store";
 import type { Chapter, MangaSource, MangaSummary} from "./types";
 
@@ -49,15 +50,6 @@ const SEARCH_TIMEOUT_MS = 20_000;
 const CONCURRENCY = 4;
 const PER_SOURCE_LIMIT = 4;
 
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-return new Promise<T>((resolve, reject) => {
-const t = setTimeout(() => reject(new Error("请求超时")), ms);
-p.then(
-(v) => { clearTimeout(t); resolve(v);},
-(e) => { clearTimeout(t); reject(e);},
-);
-});
-}
 
 /** 标题归一化：全角转半角、去标点空白、统一大小写，去掉常见后缀噪声 */
 export function normalizeTitle(title: string): string {

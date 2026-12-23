@@ -19,6 +19,17 @@ export const isTauri =
 export const isAndroid =
   typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
 
+/** Promise 超时（换源/最新/搜索共用一份，原三处各抄一份） */
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("请求超时")), ms);
+    p.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
+
 async function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(cmd, args);
@@ -143,7 +154,7 @@ const inflight = new Map<string, Promise<string>>();
 const transformedCoverCache = new Map<string, Promise<string>>();
 
 const APP_UA =
-  "MangaReader/1.0.0 (open-source manga reader; +https://github.com/aaa0820/manga-reader)";
+  "MangaReader/1.0.0 (open-source manga reader; +https://github.com/aaa0820/yomari)";
 
 /**
  * MangaDex 图片域名（uploads 封面、at-home 章节图）会把浏览器样式

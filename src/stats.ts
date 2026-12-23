@@ -274,18 +274,7 @@ function sumDays(keys: string[]): StatsDay {
   return out;
 }
 
-/** 最近 n 天（含今天）的日期键，旧→新 */
-export function recentDayKeys(n: number): string[] {
-  const out: string[] = [];
-  const today = new Date();
-  for (let i = n - 1; i >= 0; i--) {
-    out.push(dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - i)));
-  }
-  return out;
-}
-
 export const statsToday = computed(() => sumDays([dayKey()]));
-export const statsLast7Days = computed(() => sumDays(recentDayKeys(7)));
 export const statsTotal = computed<StatsDay & { books: number; activeDays: number }>(() => {
   const total = sumDays(Object.keys(readingStats.days));
   return {
@@ -330,29 +319,6 @@ export const statsLongestStreak = computed(() => {
   }
   return best;
 });
-
-/** 排行：按阅读时长降序（时长相同比页数），取前 n 本 */
-export const statsRanking = computed<StatsBook[]>(() =>
-  Object.values(readingStats.books)
-    .sort((a, b) => b.seconds - a.seconds || b.pages - a.pages || b.lastReadAt - a.lastReadAt)
-    .slice(0, 10),
-);
-
-/** 最近 7 天逐日（旧→新），统计页柱状图用 */
-export const statsWeekBars = computed(() =>
-  recentDayKeys(7).map((key) => {
-    const d = readingStats.days[key];
-    const [, m, day] = key.split("-").map(Number);
-    return {
-      key,
-      label: `${m}/${day}`,
-      seconds: d?.seconds ?? 0,
-      pages: d?.pages ?? 0,
-      chapters: d?.chapters ?? 0,
-      isToday: key === dayKey(),
-    };
-  }),
-);
 
 /** 时长文案：<1 分钟显示秒，<1 小时显示分钟，之后 X 小时 Y 分 */
 export function formatDuration(seconds: number): string {

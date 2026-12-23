@@ -1,3 +1,5 @@
+// 必须第一个 import：其它模块写 localStorage 之前先判断是不是全新安装
+import "./firstLaunch";
 import { createApp } from "vue";
 import App from "./App.vue";
 import { isAndroid, isTauri } from "./platform";

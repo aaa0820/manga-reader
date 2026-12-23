@@ -21,8 +21,11 @@ import { isAndroid, isTauri } from "./platform";
 import { homeSourceIdFor, settings, setTheme } from "./store";
 import { t } from "./i18n";
 import LockScreen from "./components/LockScreen.vue";
+import WelcomePage from "./components/WelcomePage.vue";
+import { closeWelcomeReview, welcomeState } from "./firstLaunch";
 import { installAutoLock, lockNow, lockState } from "./appLock";
-import { maybeAutoCheckAppUpdate, openAboutRequest } from "./appUpdate";
+import { maybeAutoCheckAppUpdate, snoozeUpdatePopup, updatePopupState } from "./appUpdate";
+import UpdatePopup from "./components/UpdatePopup.vue";
 import { getSource, listSources } from "./sources";
 import type { SwitchOutcome } from "./switchSource";
 import { maybeAutoPullWebdav } from "./webdav";
@@ -88,7 +91,7 @@ const tabs = computed<{ name: Tab; label: string; icon: string }[]>(() => [
   { name: "home", label: t("nav.home"), icon: "home" },
   { name: "shelf", label: t("nav.shelf"), icon: "book" },
   { name: "sources", label: t("nav.sources"), icon: "layers" },
-  { name: "settings", label: t("nav.settings"), icon: "settings" },
+  { name: "settings", label: t("nav.settings"), icon: "user" },
 ]);
 
 const showNav = computed(() =>
@@ -215,6 +218,15 @@ async function exitApp() {
  */
 function goBack() {
   if (lockState.locked) return; // 锁屏时返回键不穿透到下层页面
+  if (welcomeState.show) {
+    // 介绍页：重看可返回关闭；首次打开必须勾选声明点「开始使用」，返回不跳过
+    closeWelcomeReview();
+    return;
+  }
+  if (updatePopupState.show) {
+    snoozeUpdatePopup(); // 返回关更新弹窗 = 稍后，当天不再弹
+    return;
+  }
   if (consumeBackByOverlay()) return;
   const r = route.value;
   switch (r.name) {
@@ -297,6 +309,14 @@ function isTypingTarget(e: KeyboardEvent): boolean {
 }
 function onKeydown(e: KeyboardEvent) {
   if (lockState.locked) return; // 锁屏时只认密码框
+  if (welcomeState.show) {
+    if (e.key === "Escape") closeWelcomeReview();
+    return; // 介绍页期间快捷键不穿透
+  }
+  if (updatePopupState.show) {
+    if (e.key === "Escape") snoozeUpdatePopup();
+    return; // 更新弹窗期间快捷键不穿透
+  }
   if (e.key === "Escape") {
     if (showShortcuts.value) { showShortcuts.value = false; return; }
     goBack();
@@ -351,32 +371,29 @@ async function maybeAutoBackup() {
 }
 
 onMounted(async () => {
-  // 首屏后空闲预加载常用懒加载视图，进详情/阅读/设置不闪
+  // 首屏后空闲只预加载阅读路径（详情/漫画阅读/小说阅读），进书不闪；
+  // 设置/源管理/搜索等低频页按需加载，不在空闲期白解析 ~126KB JS 抢主线程
   const idle = (window as any).requestIdleCallback as ((cb: () => void) => void) | undefined;
   (idle ?? ((cb: () => void) => setTimeout(cb, 800)))(() => {
     void import("./views/DetailView.vue"); void import("./views/ReaderView.vue");
-    void import("./views/NovelReaderView.vue"); void import("./views/SettingsView.vue");
-    void import("./views/SourcesView.vue");
+    void import("./views/NovelReaderView.vue");
   });
   void trimCacheToLimit().catch(() => {});
-  void maybeAutoBackup();
-  // WebDAV 打开自动拉取（开启时）：后台跑，不阻塞界面与返回键注册；
-  // 只有拉到新备份或有冲突需要手动处理时才弹提示
-  void maybeAutoPullWebdav(showToast);
+  // 首次打开介绍页期间不跑自动备份/同步/更新提示，进 App 后下次打开再跑
+  if (!welcomeState.show) {
+    void maybeAutoBackup();
+    // WebDAV 打开自动拉取（开启时）：后台跑，不阻塞界面与返回键注册；
+    // 只有拉到新备份或有冲突需要手动处理时才弹提示
+    void maybeAutoPullWebdav(showToast);
+  }
   installAutoLock();
-  // 应用更新自动检查（每天最多一次，有新版才提示；锁屏时不弹）
-  if (!lockState.locked) {
-    // 有新版提示点开直达设置→关于更新区
-    void maybeAutoCheckAppUpdate((msg) =>
-      showToast(msg, () => {
-        openAboutRequest.pending = true;
-        route.value = { name: "settings" };
-      }),
-    );
+  // 应用更新自动检查（每天最多联网查一次，有新版弹窗提醒；锁屏/介绍页时不弹）
+  if (!lockState.locked && !welcomeState.show) {
+    void maybeAutoCheckAppUpdate();
   }
   // 追更自动检查（设置开关）：打开时后台查书架新话，6 小时内不重复查；
   // 切回前台时同样补查（App 在后台被挂起期间不会自己查）
-  if (!lockState.locked) maybeAutoCheckShelfUpdates(showToast);
+  if (!lockState.locked && !welcomeState.show) maybeAutoCheckShelfUpdates(showToast);
   document.addEventListener("visibilitychange", onVisibilityForAutoCheck);
   window.addEventListener("keydown", onKeydown);
   if (isTauri && isAndroid) {
@@ -434,6 +451,16 @@ const pageComponents = {
   latest: LatestView, stats: StatsView, sources: SourcesView, settings: SettingsView,
 } as const;
 const isPageRoute = computed(() => route.value.name in pageComponents);
+/** 转场舞台 key：每个路由一格，含插件仓库/搜索/详情等叠加页。
+ * 全部路由共用同一个 Transition out-in，旧页完全离场（卸载）后新页才挂载，
+ * 进出叠加页也不会两页同帧叠加残影（此前叠加页在 Transition 外，
+ * 旧页离场动画与新页进场同帧共存，安卓 WebView 合成层互相透出约 1 秒）。 */
+const routeStageKey = computed(() => {
+  const r = route.value;
+  if (r.name === "search") return `search:${r.sourceId}:${r.keyword}`;
+  if (r.name === "detail") return `detail:${r.sourceId}:${r.mangaId}`;
+  return r.name;
+});
 const pageHandlers = {
   open: (s: string, m: string) => openDetail(s, m, route.value.name as Page),
   search: (s: string, k: string) => openSearch(s, k, route.value.name as Page),
@@ -520,6 +547,8 @@ function openReaderFromHistory(
 
 <template>
   <LockScreen v-if="lockState.locked" />
+  <WelcomePage v-if="welcomeState.show && !lockState.locked" />
+  <UpdatePopup v-if="updatePopupState.show && !welcomeState.show && !lockState.locked" />
 
   <NovelReaderView
     v-if="route.name === 'reader' && isNovelRoute"
@@ -548,42 +577,46 @@ function openReaderFromHistory(
 
   <div v-else class="app-shell">
     <main class="app-main" :class="{ 'no-nav': !showNav }">
-      <Transition v-if="isPageRoute" name="page" mode="out-in">
-        <KeepAlive>
-          <component
-            :is="pageComponents[route.name as Page]"
-            :key="route.name"
-            v-on="pageHandlers"
+      <!-- 全路由同一转场舞台：out-in 保证旧页卸载后新页才挂载，永不叠加 -->
+      <Transition name="page" mode="out-in">
+        <div :key="routeStageKey" class="route-stage">
+          <KeepAlive v-if="isPageRoute">
+            <component
+              :is="pageComponents[route.name as Page]"
+              :key="route.name"
+              v-on="pageHandlers"
+            />
+          </KeepAlive>
+          <SourceRepoView
+            v-else-if="route.name === 'sourceRepo'"
+            @back="route = { name: 'sources' }"
           />
-        </KeepAlive>
+          <SearchView
+            v-else-if="route.name === 'search'"
+            :key="`${route.sourceId}:${route.keyword}`"
+            :initial-source-id="route.sourceId || undefined"
+            :initial-keyword="route.keyword"
+            @open="openFromSearch"
+            @back="backFromSearch"
+            @go-repo="route = { name: 'sourceRepo' }"
+          />
+          <DetailView
+            v-else-if="route.name === 'detail'"
+            :key="`${route.sourceId}:${route.mangaId}`"
+            :source-id="route.sourceId"
+            :manga-id="route.mangaId"
+            @back="backFromDetail(route.from)"
+            @read="openReader"
+            @open="openFromDetail"
+            @search="searchFromDetail"
+            @switch-source="switchDetailSource"
+          />
+        </div>
       </Transition>
-      <SourceRepoView
-        v-else-if="route.name === 'sourceRepo'"
-        @back="route = { name: 'sources' }"
-      />
-      <SearchView
-        v-else-if="route.name === 'search'"
-        :key="`${route.sourceId}:${route.keyword}`"
-        :initial-source-id="route.sourceId || undefined"
-        :initial-keyword="route.keyword"
-        @open="openFromSearch"
-        @back="backFromSearch"
-        @go-repo="route = { name: 'sourceRepo' }"
-      />
-      <DetailView
-        v-else-if="route.name === 'detail'"
-        :key="`${route.sourceId}:${route.mangaId}`"
-        :source-id="route.sourceId"
-        :manga-id="route.mangaId"
-        @back="backFromDetail(route.from)"
-        @read="openReader"
-        @open="openFromDetail"
-        @search="searchFromDetail"
-        @switch-source="switchDetailSource"
-      />
     </main>
 
     <!-- 底栏胶囊 + 右侧分离的圆形搜索按钮（参考图），随底栏一起显隐 -->
+    <Transition name="dock">
     <div v-if="showNav" class="bottom-dock">
       <nav class="bottom-nav">
         <button
@@ -600,6 +633,7 @@ function openReaderFromHistory(
         <Icon name="search" :size="26" />
       </button>
     </div>
+    </Transition>
   </div>
 
   <div v-if="showShortcuts" class="shortcut-mask" @click.self="showShortcuts = false">

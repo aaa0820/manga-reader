@@ -20,7 +20,7 @@ import { settings } from "./store";
 export const APP_VERSION = String(import.meta.env.VITE_APP_VERSION ?? "1.0.1");
 export const APP_BUILD_ID = Number(import.meta.env.VITE_APP_BUILD_ID ?? 0) || 0;
 export const APP_BUILD_NUMBER = Number(import.meta.env.VITE_APP_BUILD_NUMBER ?? 0) || 0;
-const REPO = "aaa0820/manga-reader";
+const REPO = "aaa0820/yomari";
 export const REPO_URL = `https://github.com/${REPO}`;
 
 const STATE_KEY = "manga-reader:app-update";
@@ -30,6 +30,10 @@ export interface AppUpdateInfo {
   kind: "release" | "build";
   /** release: 版本号；build: Build #run_number */
   label: string;
+  /** 完整版本号（如 1.0.226），弹窗展示用；旧缓存可能没有 */
+  version?: string;
+  /** 更新说明（version.json 的 notes / Release 说明）；没有就不编，弹窗显示版本信息 */
+  notes?: string;
   url: string;
   publishedAt: string;
   /** 是否确认比当前新（本地开发构建无法确认时为 false） */
@@ -47,7 +51,13 @@ export interface AppUpdateInfo {
 
 interface Persisted {
   lastCheckAt: number;
+  /** 旧版 toast 已提示过的版本（迁移为「跳过」，不再弹窗骚扰同一版本） */
   dismissedKey: string;
+  /** 用户点「跳过此版本」的版本 key，下个版本再弹 */
+  skippedKey: string;
+  /** 用户点「稍后」的版本 key + 本地日期（YYYY-MM-DD），当天不再弹 */
+  snoozedKey: string;
+  snoozedOn: string;
   latest?: AppUpdateInfo;
 }
 
@@ -59,11 +69,14 @@ function loadPersisted(): Persisted {
       return {
         lastCheckAt: typeof p.lastCheckAt === "number" ? p.lastCheckAt : 0,
         dismissedKey: typeof p.dismissedKey === "string" ? p.dismissedKey : "",
+        skippedKey: typeof p.skippedKey === "string" ? p.skippedKey : "",
+        snoozedKey: typeof p.snoozedKey === "string" ? p.snoozedKey : "",
+        snoozedOn: typeof p.snoozedOn === "string" ? p.snoozedOn : "",
         latest: p.latest,
       };
     }
   } catch { /* 坏数据当没查过 */ }
-  return { lastCheckAt: 0, dismissedKey: "" };
+  return { lastCheckAt: 0, dismissedKey: "", skippedKey: "", snoozedKey: "", snoozedOn: "" };
 }
 
 const persisted = loadPersisted();
@@ -95,6 +108,9 @@ function persist() {
     localStorage.setItem(STATE_KEY, JSON.stringify({
       lastCheckAt: appUpdateState.lastCheckAt,
       dismissedKey: persisted.dismissedKey,
+      skippedKey: persisted.skippedKey,
+      snoozedKey: persisted.snoozedKey,
+      snoozedOn: persisted.snoozedOn,
       latest: appUpdateState.latest ?? undefined,
     } satisfies Persisted));
   } catch { /* 静默 */ }
@@ -120,7 +136,7 @@ async function getJson(url: string): Promise<{ status: number; data: unknown }> 
 }
 
 const VERSION_JSON_URL = `${REPO_URL}/releases/download/latest/version.json`;
-const APK_DIRECT_URL = `${REPO_URL}/releases/download/latest/manga-reader-arm64.apk`;
+const APK_DIRECT_URL = `${REPO_URL}/releases/download/latest/yomari-arm64.apk`;
 
 /** 读 Release 里的 version.json（固定直链，不经 API、不限流）。
  *  旧 Release 没这个资产时返回 null，调用方退到 API。 */
@@ -145,9 +161,12 @@ async function checkViaVersionJson(): Promise<AppUpdateInfo | null> {
         : version
           ? compareVersions(version, APP_VERSION) > 0
           : false;
+  const notes = String(data.notes ?? data.releaseNotes ?? "").trim();
   return {
     kind: "release",
     label: buildNumber ? `#${buildNumber}` : version.replace(/^v/i, ""),
+    version: version.replace(/^v/i, "") || (buildNumber ? `1.0.${buildNumber}` : ""),
+    notes: notes || undefined,
     url: APK_DIRECT_URL,
     publishedAt: String(data.publishedAt ?? ""),
     isNewer,
@@ -187,9 +206,17 @@ export async function checkAppUpdate(): Promise<AppUpdateInfo> {
         const buildNo = name.match(/Build #(\d+)/)?.[1] ?? body.match(/Build #(\d+)/)?.[1];
         const assets = Array.isArray(r.assets) ? (r.assets as Record<string, unknown>[]) : [];
         const apk = assets.find((a) => String(a.name ?? "").endsWith(".apk"));
+        // Release 说明去掉 CI 写的 run_id/直链样板行，剩下的才是真说明
+        const notes = body
+          .split("\n")
+          .filter((l) => !/^run_id:/.test(l.trim()) && !l.includes("固定直链"))
+          .join("\n")
+          .trim();
         const info: AppUpdateInfo = {
           kind: "release",
           label: buildNo ? `#${buildNo}` : tag.replace(/^v/i, ""),
+          version: buildNo ? `1.0.${buildNo}` : tag.replace(/^v/i, ""),
+          notes: notes || undefined,
           // 直达 APK 文件，免登录不用解压；没有资产时退回 Release 页
           url: String(apk?.browser_download_url ?? r.html_url ?? `${REPO_URL}/releases`),
           publishedAt: String(r.published_at ?? ""),
@@ -254,34 +281,81 @@ function infoKey(info: AppUpdateInfo): string {
   return `${info.kind}:${info.label}`;
 }
 
-/** 启动自动检查（设置开启且距上次 ≥24h）：发现新版才回调提示，失败静默。 */
-export async function maybeAutoCheckAppUpdate(notify: (msg: string) => void) {
-  if (!settings.autoCheckAppUpdate) return;
-  if (Date.now() - appUpdateState.lastCheckAt < AUTO_CHECK_INTERVAL_MS) {
-    // 上次已查到新版但还没提示过（比如刚装上就关了）：补提示一次
-    const latest = appUpdateState.latest;
-    if (latest?.isNewer && !latest.unknown && persisted.dismissedKey !== infoKey(latest)) {
-      persisted.dismissedKey = infoKey(latest);
-      persist();
-      notify(updateMessage(latest));
-    }
-    return;
+/* ---------- 更新弹窗 ----------
+ * 自动检查发现新版弹窗提醒（版本号/大小/说明）：
+ * 「立即更新」走 App 内下载安装；「稍后」当天不再弹同一版本；
+ * 「跳过此版本」记住该版本不再弹，下个版本再弹。
+ * 手动检查也弹同款（用户主动查的，不受稍后/跳过限制）。
+ * 限流/查不到（unknown）不弹窗，界面明说原因即可。 */
+export const updatePopupState = reactive({
+  show: false,
+  info: null as AppUpdateInfo | null,
+});
+
+function todayKey(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** 是否该为这个版本弹窗（manual=手动检查，忽略稍后/跳过） */
+export function shouldShowUpdatePopup(info: AppUpdateInfo, manual = false): boolean {
+  if (!info.isNewer || info.unknown) return false;
+  if (manual) return true;
+  const key = infoKey(info);
+  if (persisted.skippedKey === key || persisted.dismissedKey === key) return false;
+  if (persisted.snoozedKey === key && persisted.snoozedOn === todayKey()) return false;
+  return true;
+}
+
+/** 满足条件就弹窗，返回是否已弹 */
+export function maybeShowUpdatePopup(info: AppUpdateInfo, manual = false): boolean {
+  if (!shouldShowUpdatePopup(info, manual)) return false;
+  updatePopupState.info = info;
+  updatePopupState.show = true;
+  return true;
+}
+
+/** 「稍后」/返回键关闭：当天不再弹同一版本，明天打开还会提醒 */
+export function snoozeUpdatePopup() {
+  const info = updatePopupState.info;
+  if (info) {
+    persisted.snoozedKey = infoKey(info);
+    persisted.snoozedOn = todayKey();
+    persist();
   }
+  updatePopupState.show = false;
+}
+
+/** 「跳过此版本」：这个版本不再弹，下个版本再弹 */
+export function skipUpdatePopup() {
+  const info = updatePopupState.info;
+  if (info) {
+    persisted.skippedKey = infoKey(info);
+    persist();
+  }
+  updatePopupState.show = false;
+}
+
+/** 无条件关弹窗（安装器已调起等场景，不记稍后/跳过） */
+export function closeUpdatePopup() {
+  updatePopupState.show = false;
+}
+
+/** 启动自动检查（设置开启、距上次检查 ≥24h 才联网查）：
+ *  缓存里已有新版且没被稍后/跳过时直接弹窗（稍后过的次日也靠这条再弹）；
+ *  发现新版弹窗，失败/限流静默不弹。 */
+export async function maybeAutoCheckAppUpdate() {
+  if (!settings.autoCheckAppUpdate) return;
+  const cached = appUpdateState.latest;
+  if (cached && maybeShowUpdatePopup(cached)) return;
+  if (Date.now() - appUpdateState.lastCheckAt < AUTO_CHECK_INTERVAL_MS) return;
   try {
     const info = await checkAppUpdate();
-    if (info.isNewer && !info.unknown && persisted.dismissedKey !== infoKey(info)) {
-      persisted.dismissedKey = infoKey(info);
-      persist();
-      notify(updateMessage(info));
-    }
+    maybeShowUpdatePopup(info);
   } catch { /* 自动检查失败不打扰，手动检查时再报错 */ }
 }
 
-export function updateMessage(info: AppUpdateInfo): string {
-  return info.kind === "release"
-    ? `有新版 Build ${info.label}，点这里去更新`
-    : `有新构建 Build #${info.label}，点这里去更新`;
-}
 
 /* ---------- App 内下载安装 ---------- */
 
