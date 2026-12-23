@@ -99,4 +99,8 @@ impl<R: Runtime> ApkInstaller<R> {
     pub fn tts_audio_resume(&self) -> crate::Result<()> { Ok(()) }
 
     pub fn tts_audio_stop(&self) -> crate::Result<()> { Ok(()) }
+
+    pub fn open_install_settings(&self) -> crate::Result<()> {
+        Err(crate::Error::Message("应用内安装只支持安卓".to_string()))
+    }
 }

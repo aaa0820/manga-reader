@@ -124,4 +124,10 @@ impl<R: Runtime> ApkInstaller<R> {
     pub fn tts_audio_stop(&self) -> crate::Result<()> {
         self.0.run_mobile_plugin::<()>("ttsAudioStop", ()).map_err(Into::into)
     }
+
+    pub fn open_install_settings(&self) -> crate::Result<()> {
+        self.0
+            .run_mobile_plugin::<()>("openInstallSettings", ())
+            .map_err(Into::into)
+    }
 }
