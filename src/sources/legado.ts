@@ -63,6 +63,8 @@ export interface LegadoSourceJson {
   /** 登录表单 UI 定义（Legado loginUi）：本宿主不渲染表单，统一走 WebView 登录 */
   loginUi?: string;
   enabledCookieJar?: boolean;
+  /** 并发率（Legado concurrentRate）："1000"=每秒 1 次，"80/5000"=5 秒 80 次 */
+  concurrentRate?: string;
 }
 
 /** 判断一段文本是不是 Legado 书源 JSON（单个对象或数组取第一个文本源） */
@@ -1037,6 +1039,119 @@ function splitLastStatement(code: string): [string, string] | null {
   return [code.slice(0, boundary), tail];
 }
 
+/** 找与 code[start] 处开括号匹配的闭括号下标（跳过字符串/正则），找不到 -1 */
+function matchBracket(code: string, start: number): number {
+  const open = code[start];
+  const close = open === "(" ? ")" : open === "{" ? "}" : "]";
+  let depth = 0, prevSig = "";
+  for (let i = start; i < code.length; i++) {
+    const skip = skipJsLiteral(code, i, prevSig);
+    if (skip > i) { if (!(code[i] === "/" && (code[i + 1] === "/" || code[i + 1] === "*"))) prevSig = ")"; i = skip - 1; continue; }
+    if (code[i] === open) depth++;
+    else if (code[i] === close && --depth === 0) return i;
+    if (!/\s/.test(code[i])) prevSig = code[i];
+  }
+  return -1;
+}
+
+/** if/else 分支块 -> 表达式：块内尾表达式作值（Rhino 完成值语义） */
+function blockToExpr(inner: string): string {
+  const t = inner.trim();
+  if (!t) return "undefined";
+  const split = splitLastStatement(t);
+  if (split) return `(await (async () => { ${split[0]}; return (${split[1]}); })())`;
+  const ct = completionTransform(t);
+  if (ct) return `(await (async () => { ${ct} })())`;
+  return `(await (async () => { return (${t.replace(/;$/, "")}); })())`;
+}
+
+/** 解析 s 开头的 if/else 链为三元表达式，返回 [表达式, 消费长度] */
+function ifToExpr(s: string): [string, number] | null {
+  const head = s.match(/^if\s*\(/);
+  if (!head) return null;
+  const condStart = head[0].length - 1;
+  const condEnd = matchBracket(s, condStart);
+  if (condEnd < 0) return null;
+  const cond = s.slice(condStart + 1, condEnd);
+  let pos = condEnd + 1;
+  const branch = (): string | null => {
+    while (pos < s.length && /\s/.test(s[pos])) pos++;
+    if (s[pos] === "{") {
+      const end = matchBracket(s, pos);
+      if (end < 0) return null;
+      const inner = s.slice(pos + 1, end);
+      pos = end + 1;
+      return blockToExpr(inner);
+    }
+    // 单语句分支：取到顶层分号（或 else 前）
+    let depth = 0, prevSig = "";
+    for (let i = pos; i < s.length; i++) {
+      const skip = skipJsLiteral(s, i, prevSig);
+      if (skip > i) { prevSig = ")"; i = skip - 1; continue; }
+      if ("([{".includes(s[i])) depth++;
+      else if (")]}".includes(s[i])) depth--;
+      else if (s[i] === ";" && depth === 0) {
+        const stmt = s.slice(pos, i).trim();
+        pos = i + 1;
+        return stmt ? blockToExpr(stmt) : "undefined";
+      }
+      if (!/\s/.test(s[i])) prevSig = s[i];
+    }
+    return null;
+  };
+  const thenExpr = branch();
+  if (thenExpr === null) return null;
+  let elseExpr = "undefined";
+  const rest = s.slice(pos);
+  const elseMatch = rest.match(/^\s*else\b/);
+  if (elseMatch) {
+    pos += elseMatch[0].length;
+    const after = s.slice(pos).trimStart();
+    if (/^if\s*\(/.test(after)) {
+      const nested = ifToExpr(after);
+      if (!nested) return null;
+      elseExpr = nested[0];
+      pos = s.length - after.length + nested[1];
+    } else {
+      const e = branch();
+      if (e === null) return null;
+      elseExpr = e;
+    }
+  }
+  return [`((${cond}) ? ${thenExpr} : ${elseExpr})`, pos];
+}
+
+/**
+ * 无 return 且以 if/else 结尾的规则 JS（文库 ruleContent：
+ * if (result.match("不再提供该小说")) { …api 正文… } else { result }）
+ * 在 Rhino 里取完成值，宿主原样执行返回 undefined、正文为空。
+ * 把尾部 if/else 链改写成三元表达式并 return。
+ */
+function completionTransform(code: string): string | null {
+  const starts = [0];
+  let depth = 0, prevSig = "";
+  for (let i = 0; i < code.length; i++) {
+    const skip = skipJsLiteral(code, i, prevSig);
+    if (skip > i) { if (!(code[i] === "/" && (code[i + 1] === "/" || code[i + 1] === "*"))) prevSig = ")"; i = skip - 1; continue; }
+    if ("([{".includes(code[i])) depth++;
+    else if (")]}".includes(code[i])) depth--;
+    else if (code[i] === ";" && depth === 0) starts.push(i + 1);
+    if (!/\s/.test(code[i])) prevSig = code[i];
+  }
+  for (let k = starts.length - 1; k >= 0; k--) {
+    const rest = code.slice(starts[k]);
+    const trimmed = rest.trimStart();
+    if (!/^if\s*\(/.test(trimmed)) continue;
+    const parsed = ifToExpr(trimmed);
+    if (!parsed) continue;
+    const tail = trimmed.slice(parsed[1]).trim().replace(/;$/, "").trim();
+    if (tail) continue; // if 链后还有语句，不是尾完成值
+    const head = code.slice(0, starts[k]).trim();
+    return `${head ? `${head}\n` : ""}return ${parsed[0]};`;
+  }
+  return null;
+}
+
 /** Legado 的 java.ajax/connect/post 等是同步返回，宿主里是 async。
  *  书源同步用返回值（content=java.ajax(...) 后立刻 content.indexOf）
  *  时自动补 await：把未 await 的调用包成 (await java.ajax(...))。
@@ -1112,7 +1227,24 @@ async function runJs(rawCode: string, ctx: Ctx, result: AnyObj): Promise<AnyObj>
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     new Function(...params, `return (async () => { ${inject}\n${inner} })();`);
   let fn: AnyObj;
-  if (/\breturn\b/.test(code)) {
+  // 只认顶层 return：文库 ruleContent 的 encode 函数内部有 return，
+  // 全文正则误判「已有 return」会原样执行、if/else 完成值丢失正文为空
+  let hasTopReturn = false;
+  {
+    let depth = 0, prevSig = "";
+    for (let i = 0; i < code.length && !hasTopReturn; i++) {
+      const skip = skipJsLiteral(code, i, prevSig);
+      if (skip > i) { if (!(code[i] === "/" && (code[i + 1] === "/" || code[i + 1] === "*"))) prevSig = ")"; i = skip - 1; continue; }
+      if (code[i] === "{") depth++;
+      else if (code[i] === "}") depth--;
+      else if (depth === 0 && code.startsWith("return", i)
+        && !/[\w$]/.test(code[i - 1] ?? "") && !/[\w$]/.test(code[i + 6] ?? "")) {
+        hasTopReturn = true;
+      }
+      if (!/\s/.test(code[i])) prevSig = code[i];
+    }
+  }
+  if (hasTopReturn) {
     fn = compile(body);
   } else {
     // 无 return 的规则按 Rhino 习惯取最后表达式的值：
@@ -1123,7 +1255,14 @@ async function runJs(rawCode: string, ctx: Ctx, result: AnyObj): Promise<AnyObj>
       if (split) {
         try { fn = compile(`${lib}\n${split[0]};return (${split[1]}\n);`); }
         catch { fn = compile(body); }
-      } else fn = compile(body);
+      } else {
+        // 以 if/else 结尾取完成值（文库 ruleContent），否则返回 undefined
+        const ct = completionTransform(code);
+        if (ct) {
+          try { fn = compile(`${lib}\n${ct}`); }
+          catch { fn = compile(body); }
+        } else fn = compile(body);
+      }
     }
   }
   // 递归保护：java.ajax -> fetchRaw -> header/UrlOption JS -> java.ajax
@@ -1350,18 +1489,21 @@ async function evalRuleListInner(rule: string, ctx: Ctx): Promise<string[]> {
     }
     return out;
   }
+  // 尾随 @js: 必须先于 ## 拆：文库 ruleContent 是
+  // `id.content@html##本文来自.*|…！\n@js:\n…`，先拆 ## 会把整段 JS
+  // 吞进替换正则，JS 永不执行（不再提供该小说的 API 兜底失效）。
+  // 前段（含 ## 净化）先求值，结果作 result 喂给尾 JS。
+  const tailJs = rule.match(/^([\s\S]+?)@js:([\s\S]*)$/i);
+  if (tailJs && tailJs[1].trim() && !/^@js:$/i.test(tailJs[1].trim())) {
+    const base = await evalRuleList(tailJs[1], ctx);
+    const r = await runJs(tailJs[2], ctx, base.length > 1 ? base : (base[0] ?? ""));
+    return jsValueToStrings(r);
+  }
   const [main, re, rep] = splitReplace(rule);
   const finish = (vals: string[]) => vals.map((v) => applyReplace(v, re, rep));
   const jsMatch = main.match(JS_RULE_RE) ?? main.match(JS_TAG_RE);
   if (jsMatch) {
     const r = await runJs(jsMatch[1], ctx, undefined);
-    return finish(jsValueToStrings(r));
-  }
-  // 尾随 @js:（前段结果作 result）
-  const tailJs = main.match(/^([\s\S]+?)@js:([\s\S]*)$/i);
-  if (tailJs && !/^@/.test(tailJs[1])) {
-    const base = await evalRuleList(tailJs[1], ctx);
-    const r = await runJs(tailJs[2], ctx, base.length > 1 ? base : (base[0] ?? ""));
     return finish(jsValueToStrings(r));
   }
   return evalRuleListSync(rule, ctx) ?? [];
@@ -1503,18 +1645,19 @@ async function evalElementsInner(rule: string, ctx: Ctx): Promise<Ctx[]> {
     }
     return out;
   }
+  // 尾随 @js: 先于 ## 拆（同 evalRuleListInner，防 JS 被吞进替换正则）
+  const tailJs = rule.match(/^([\s\S]+?)@js:([\s\S]*)$/i);
+  if (tailJs && tailJs[1].trim()) {
+    const base = await evalElements(tailJs[1], ctx);
+    const r = await runJs(tailJs[2], ctx,
+      base.map((c) => (c.node?.nodeType === 1 ? (c.node as Element).outerHTML : c.raw ?? "")));
+    return r == null ? base : jsValueToCtxList(r, ctx);
+  }
   const [main] = splitReplace(rule);
   const jsMatch = main.match(JS_RULE_RE) ?? main.match(JS_TAG_RE);
   if (jsMatch) {
     const r = await runJs(jsMatch[1], ctx, undefined);
     return jsValueToCtxList(r, ctx);
-  }
-  const tailJs = main.match(/^([\s\S]+?)@js:([\s\S]*)$/i);
-  if (tailJs && !/^@/.test(tailJs[1])) {
-    const base = await evalElements(tailJs[1], ctx);
-    const r = await runJs(tailJs[2], ctx,
-      base.map((c) => (c.node?.nodeType === 1 ? (c.node as Element).outerHTML : c.raw ?? "")));
-    return r == null ? base : jsValueToCtxList(r, ctx);
   }
   if (rule.includes("{{")) {
     const out = await renderTemplate(rule, ctx);
@@ -1743,6 +1886,58 @@ interface RawResponse {
   headers: Record<string, string>;
 }
 
+/**
+ * 同 host 请求串行限速（只限 Legado 文本请求，漫画图片链不走 fetchRaw）。
+ * 文库这类站点限流严：详情->目录->正文连发 + 自动缓存下一章并发，
+ * 无间隔连打直接 HTTP 429（真机）。遵守源 concurrentRate
+ * （"1000"=每秒 1 次、"80/5000"=5 秒 80 次），缺省 800ms 间隔。
+ * 队列只罩网络段：JS 解析/规则求值在队列外，java.ajax 嵌套不死锁。
+ */
+const hostQueues = new Map<string, { chain: Promise<unknown>; lastStart: number }>();
+
+function concurrentIntervalMs(source: LegadoSourceJson): number {
+  const raw = (source.concurrentRate ?? "").trim();
+  const m = raw.match(/^(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?$/);
+  if (m) {
+    const interval = m[2] ? parseFloat(m[2]) / Math.max(parseFloat(m[1]), 1)
+      : parseFloat(m[1]);
+    if (interval > 0) return Math.min(interval, 10000);
+  }
+  return 800;
+}
+
+const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+function enqueueHost<T>(
+  host: string, intervalMs: number,
+  task: (markStart: () => void) => Promise<T>,
+): Promise<T> {
+  let q = hostQueues.get(host);
+  if (!q) { q = { chain: Promise.resolve(), lastStart: 0 }; hostQueues.set(host, q); }
+  const queue = q;
+  const run = queue.chain.then(async () => {
+    const wait = queue.lastStart + intervalMs - Date.now();
+    if (wait > 0) await sleepMs(wait);
+    queue.lastStart = Date.now();
+    return task(() => { queue.lastStart = Date.now(); });
+  });
+  queue.chain = run.catch(() => { /* 单个请求失败不堵队列 */ });
+  return run;
+}
+
+/** 429 退避：优先 Retry-After（秒或 HTTP 日期），否则 1.5/3/6 秒 */
+function retryAfterMs(headers: Record<string, string>, attempt: number): number {
+  const raw = Object.entries(headers)
+    .find(([k]) => k.toLowerCase() === "retry-after")?.[1]?.trim();
+  if (raw) {
+    const secs = Number(raw);
+    if (Number.isFinite(secs) && secs >= 0) return Math.min(Math.max(secs * 1000, 1000), 15000);
+    const at = Date.parse(raw);
+    if (Number.isFinite(at)) return Math.min(Math.max(at - Date.now(), 1000), 15000);
+  }
+  return [1500, 3000, 6000][Math.min(attempt, 2)];
+}
+
 async function fetchRaw(
   tpl: string, ctx: Ctx, source: LegadoSourceJson,
   extra?: { method?: string; body?: string; headers?: Record<string, string> },
@@ -1782,7 +1977,7 @@ async function fetchRaw(
   // 带 cf_clearance 的请求走安卓原生网络栈：rustls 的 TLS 指纹与
   // Chrome 差太远，CF 可能认 cookie 不认指纹仍 403（哔哩真机）。
   // 原生通道失败回退 Rust，不挡正常请求。
-  const doFetch = async (): Promise<RawResponse> => {
+  const doFetchOnce = async (): Promise<RawResponse> => {
     if (/(^|;\s*)cf_clearance=/.test(cookie)) {
       try {
         const r = await nativeHttpRequest(method, url, reqHeaders, body);
@@ -1792,13 +1987,23 @@ async function fetchRaw(
     const r = await httpRequest(method, url, reqHeaders, body, { timeoutMs: 20000 });
     return { status: r.status, body: r.body, headers: r.headers ?? {}, url };
   };
-  const r = await Promise.race([
-    doFetch(),
-    new Promise<never>((_, reject) => setTimeout(
-      () => reject(new Error(
-        `请求超时（35 秒）：${url}。站点可能拦截当前网络（VPN 出口/地区），可关 VPN/换节点或换个书源重试`,
-      )), 35000)),
-  ]);
+  // 同 host 串行限速 + 429 退避重试（最多重试 3 次）：文库连发即 429，
+  // 直接报错让用户手动重试只会再撞限流。退避期间占队列，后续请求顺延。
+  const r = await enqueueHost(hostOf(url), concurrentIntervalMs(source),
+    async (markStart) => {
+      for (let attempt = 0; ; attempt++) {
+        if (attempt > 0) markStart();
+        const resp = await Promise.race([
+          doFetchOnce(),
+          new Promise<never>((_, reject) => setTimeout(
+            () => reject(new Error(
+              `请求超时（35 秒）：${url}。站点可能拦截当前网络（VPN 出口/地区），可关 VPN/换节点或换个书源重试`,
+            )), 35000)),
+        ]);
+        if (resp.status !== 429 || attempt >= 3) return resp;
+        await sleepMs(retryAfterMs(resp.headers, attempt));
+      }
+    });
   const respHeaders = r.headers ?? {};
   // 存 Set-Cookie 进 jar（登录/防爬 cookie 靠它续命）
   const setCookie = Object.entries(respHeaders)
@@ -1829,6 +2034,9 @@ async function fetchCtx(
   const cfChallenge = /just a moment|enable javascript and cookies|cf-challenge|attention required/i
     .test(r.body.slice(0, 4096));
   if (r.status < 200 || r.status >= 400 || cfChallenge) {
+    if (r.status === 429) {
+      throw new Error("站点限流（HTTP 429），已自动退避重试仍被拦：请稍等一会儿再试，连点重试只会延长限流");
+    }
     const hint = (r.status === 403 || cfChallenge)
       ? (source.loginUrl
         ? "。站点有人机验证：去源管理点这个源的「网页登录」，过验证/登录后再试"
@@ -2716,6 +2924,7 @@ export function adaptLegadoSource(
         } catch { return false; }
         return false;
       };
+      let lastRaw = "";
       for (let guard = 0; guard < 10 && url && !seen.has(url); guard++) {
         seen.add(url);
         let ctx = await fetchCtx(url, {
@@ -2724,6 +2933,7 @@ export function adaptLegadoSource(
           chapter: { url: chapterId, title: "", bookUrl: mangaId ?? "", baseUrl: chapterId, index: 0 },
         } as Ctx, source);
         ctx = await applyInit(ctx, rule);
+        lastRaw = ctx.raw ?? "";
         if (!title && rule.title) title = (await getString(rule.title, ctx)) || undefined;
         let content = await getString(rule.content, ctx);
         if (rule.replaceRegex) {
@@ -2738,7 +2948,19 @@ export function adaptLegadoSource(
         // 避免把下一章整章并进来（宿主没传 nextChapterUrl）
         url = isNextPage(next) ? next : "";
       }
-      if (!paragraphs.length) throw new Error("正文为空，可能是源规则失效或站点改版");
+      if (!paragraphs.length) {
+        // 错误页/提示页被当正文解析时给可读原因，不裸报「正文为空」
+        if (/too many requests|请求过于频繁|访问过于频繁|rate.?limit/i.test(lastRaw.slice(0, 8192))) {
+          throw new Error("站点限流，返回的是限流提示页：请稍等一会儿再试");
+        }
+        if (/不再提供该小说|已下架|版权原因/.test(lastRaw)) {
+          throw new Error("站点已不再提供该小说（版权下架），源的备用接口也没取到正文");
+        }
+        if (/just a moment|enable javascript and cookies|cf-challenge/i.test(lastRaw.slice(0, 8192))) {
+          throw new Error("拿到的是人机验证页：去源管理点这个源的「网页登录」，过验证/登录后再试");
+        }
+        throw new Error("正文为空，可能是源规则失效或站点改版");
+      }
       return { paragraphs, title };
     },
   };
