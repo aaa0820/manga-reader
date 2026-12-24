@@ -21,7 +21,10 @@ import {
   hashBytes, hmacBytes,
 } from "./convert";
 import type { Chapter, ChapterText, ExploreSection, MangaDetail, MangaSource, MangaSummary, PageImage, SourceType } from "../types";
-import { adaptLegadoSource, htmlToParagraphs, parseLegadoJson } from "./legado";
+import {
+  adaptLegadoSource, htmlToParagraphs, parseLegadoJson, parseLegadoJsonList,
+  type LegadoSourceJson,
+} from "./legado";
 
 export interface StoredSource {
   key: string;
@@ -720,32 +723,34 @@ export function parseSourceMeta(code: string, url: string): StoredSource {
   return stored;
 }
 
-/** 直接粘贴源代码/书源 JSON 添加（Legado 书源常以 JSON 文本分享） */
-export function addSourceFromCode(code: string): StoredSource {
-  const stored = parseSourceMeta(code, "");
-  const dupes = loadStoredSources().filter((s) => s.key === stored.key);
-  if (dupes.length) {
-    const existing = dedupeStoredSources(dupes)[0];
-    stored.settings = existing.settings; stored.data = existing.data;
-    stored.cookies = existing.cookies; stored.enabled = existing.enabled;
-    if (existing.adult !== undefined) stored.adult = existing.adult;
-  }
-  persist(stored, true);
-  instances.delete(stored.key);
-  instanceStored.delete(stored.key);
-  adaptedCache = null;
-  adaptedSignature = "";
-  return stored;
+export interface SourceImportResult {
+  /** 本次导入落盘的源（新增+覆盖更新） */
+  added: StoredSource[];
+  /** 其中覆盖已有同 key 源的数量 */
+  updated: number;
+  /** 跳过数：合集内重复 bookSourceUrl、非文本书源 */
+  skipped: number;
+  /** 失败数：合集内不是书源/缺字段的条目 */
+  failed: number;
 }
 
-export async function addSourceFromUrl(url: string, description?: string): Promise<StoredSource> {
-  if (!/^https?:\/\//i.test(url.trim())) throw new Error("源地址需以 http:// 或 https:// 开头");
-  const { status, body } = await httpGet(url);
-  if (status < 200 || status >= 300) throw new Error(`下载源失败（HTTP ${status}）：${url}`);
-  const stored = parseSourceMeta(body, url);
-  if (!stored.description && description?.trim()) stored.description = description.trim();
+/** 导入结果一句话报数（成功/覆盖/跳过/失败） */
+export function importResultText(r: SourceImportResult): string {
+  if (r.added.length === 1 && !r.skipped && !r.failed) {
+    const a = r.added[0];
+    return `${r.updated ? "已更新" : "已添加"}源「${a.name}」${a.version ? " v" + a.version : ""}`;
+  }
+  const parts = [`成功 ${r.added.length} 个`];
+  if (r.updated) parts.push(`覆盖更新 ${r.updated} 个`);
+  if (r.skipped) parts.push(`跳过 ${r.skipped} 个`);
+  if (r.failed) parts.push(`失败 ${r.failed} 个`);
+  return `导入完成：${parts.join("，")}`;
+}
+
+/** 落盘一条并保留已有设置/数据/cookie，返回是否覆盖更新 */
+function persistImported(stored: StoredSource, description?: string): boolean {
   const dupes = loadStoredSources().filter((s) => s.key === stored.key);
-  if (dupes.length) { // 更新：保留设置/数据/cookie（多条重复时先合并）
+  if (dupes.length) {
     const existing = dedupeStoredSources(dupes)[0];
     stored.settings = existing.settings; stored.data = existing.data;
     stored.cookies = existing.cookies; stored.enabled = existing.enabled;
@@ -753,15 +758,74 @@ export async function addSourceFromUrl(url: string, description?: string): Promi
     if (existing.adult !== undefined) stored.adult = existing.adult;
     if (!stored.description) stored.description = existing.description;
   }
+  if (!stored.description && description?.trim()) stored.description = description.trim();
   persist(stored, true);
   instances.delete(stored.key);
   instanceStored.delete(stored.key);
   adaptedCache = null;
   adaptedSignature = "";
-  return stored;
+  return dupes.length > 0;
 }
 
-export interface RepoEntry { type?: SourceType; name: string; key?: string; version?: string; description?: string; fileName?: string; filename?: string; url?: string }
+/**
+ * 粘贴/文件导入：Venera JS 源单个，或 Legado 书源单个/合集数组批量。
+ * 合集逐条落盘（每条 code 只存自己的 JSON，不再整包存第一条的 key），
+ * 同 bookSourceUrl 去重覆盖，坏条目计数不中断整批。
+ */
+export function addSourcesFromCode(code: string, url = "", description?: string): SourceImportResult {
+  const legado = parseLegadoJsonList(code);
+  if (legado) {
+    if (!legado.sources.length) {
+      throw new Error(`没有可导入的文本书源（跳过非文本书源 ${legado.skippedType} 个）`);
+    }
+    const seen = new Set<string>();
+    const added: StoredSource[] = [];
+    let updated = 0;
+    let skipped = legado.skippedType;
+    for (const src of legado.sources) {
+      const key = `legado:${src.bookSourceUrl.trim()}`;
+      if (seen.has(key)) { skipped++; continue; }
+      seen.add(key);
+      const stored: StoredSource = {
+        key, name: src.bookSourceName.trim(), version: "",
+        description: src.bookSourceComment || "Legado 书源",
+        url, code: JSON.stringify(src), enabled: true, kind: "legado", type: "novel",
+        addedAt: Date.now(), settings: {}, data: {}, cookies: {},
+      };
+      if (persistImported(stored, description)) updated++;
+      added.push(stored);
+    }
+    return { added, updated, skipped, failed: legado.invalid };
+  }
+  const stored = parseSourceMeta(code, url);
+  const wasUpdate = persistImported(stored, description);
+  return { added: [stored], updated: wasUpdate ? 1 : 0, skipped: 0, failed: 0 };
+}
+
+/** 直接粘贴源代码/书源 JSON 添加（单条入口，合集请用 addSourcesFromCode） */
+export function addSourceFromCode(code: string): StoredSource {
+  return addSourcesFromCode(code).added[0];
+}
+
+/** URL 导入：单个 .js/.json，或 Legado 书源合集 URL（返回数组）批量导入 */
+export async function addSourcesFromUrl(url: string, description?: string): Promise<SourceImportResult> {
+  if (!/^https?:\/\//i.test(url.trim())) throw new Error("源地址需以 http:// 或 https:// 开头");
+  const { status, body } = await httpGet(url);
+  if (status < 200 || status >= 300) throw new Error(`下载源失败（HTTP ${status}）：${url}`);
+  return addSourcesFromCode(body, url, description);
+}
+
+export async function addSourceFromUrl(url: string, description?: string): Promise<StoredSource> {
+  return (await addSourcesFromUrl(url, description)).added[0];
+}
+
+export interface RepoEntry {
+  type?: SourceType; name: string; key?: string; version?: string;
+  description?: string; fileName?: string; filename?: string; url?: string;
+  /** 地址本身是 Legado 书源合集时，条目内嵌该书源 JSON，点安装直接导入这一条；
+   *  条目缓存落盘前会剥掉（见 sourceRepos），刷新后恢复 */
+  legado?: LegadoSourceJson;
+}
 
 /** 源库条目对应的源 .js 完整 URL（条目自带 url 优先，否则按索引地址拼接文件名）。 */
 export function repoEntryUrl(indexUrl: string, e: RepoEntry): string {
@@ -776,6 +840,21 @@ export async function fetchRepoIndex(indexUrl: string): Promise<{ entries: RepoE
   if (status < 200 || status >= 300) throw new Error(`下载源库索引失败（HTTP ${status}）`);
   let parsed: unknown;
   try { parsed = JSON.parse(body); } catch { throw new Error("源库索引不是有效的 JSON"); }
+  // 地址是 Legado 书源合集（数组元素是书源对象）：逐条变成可装条目，
+  // 此前按 Venera 索引过滤（要 name+url）一条都剩不下，看着像「只能加 venera 源」
+  const legado = parseLegadoJsonList(body);
+  if (legado?.sources.length) {
+    const entries: RepoEntry[] = legado.sources.map((src) => ({
+      type: "novel" as SourceType,
+      name: src.bookSourceName.trim(),
+      key: `legado:${src.bookSourceUrl.trim()}`,
+      description: src.bookSourceGroup
+        ? `Legado 书源 · 分组 ${src.bookSourceGroup}`
+        : (src.bookSourceComment || "Legado 书源"),
+      legado: src,
+    }));
+    return { entries, resolve: (e) => repoEntryUrl(indexUrl, e) };
+  }
   if (!Array.isArray(parsed)) throw new Error("源库索引不是 JSON 数组");
   const entries = parsed.filter(
     (e): e is RepoEntry =>

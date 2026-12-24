@@ -6,7 +6,8 @@ import {
   sortBySourceOrder, sourceOrderIds,
 } from "../sources";
 import {
-  addSourceFromCode, addSourceFromUrl, getSourceSettings, loadStoredSources,
+  addSourcesFromCode, addSourcesFromUrl, getSourceSettings, importResultText,
+  loadStoredSources,
   removeStoredSource, replaceStoredSources, runSourceSettingCallback, setSourceSetting,
   setStoredSourceAdult, setStoredSourceEnabled,
   type SourceSettingDef, type StoredSource,
@@ -51,7 +52,7 @@ interface SourceCard {
 
 const storedList = ref<StoredSource[]>([...loadStoredSources()]);
 const addOpen = ref(false);
-/** 单个源 .js 输入：记住上次填的，进面板自动带出 */
+/** 添加输入：URL 记住上次填的；也可粘贴书源 JSON/合集或选文件批量导入 */
 const addUrl = ref(getLastSourceUrl());
 const busy = ref(false);
 const msg = ref("");
@@ -249,15 +250,36 @@ function foldAllGroups(fold: boolean) {
 }
 
 async function addByUrl(url: string, description?: string, remember = false) {
-  if (!url.trim()) { msg.value = "先粘贴源 .js 文件的 URL"; return; }
-  if (remember) setLastSourceUrl(url); // 手动输入的单个源地址记住，下次自动带出
+  const input = url.trim();
+  if (!input) { msg.value = "先粘贴源 URL、书源 JSON 或书源合集"; return; }
+  // 粘贴的 JSON/合集不记进「上次 URL」，免得下次打开面板塞满整段文本
+  if (remember && /^https?:\/\//i.test(input)) setLastSourceUrl(input);
   busy.value = true; msg.value = "";
   try {
-    const added = /^[{[]/.test(url.trim())
-      ? addSourceFromCode(url.trim())
-      : await addSourceFromUrl(url.trim(), description);
-    msg.value = `已添加源「${added.name}」${added.version ? "v" + added.version : ""}`;
-    typeFilter.value = added.type ?? "comic";
+    const result = /^[{[]/.test(input)
+      ? addSourcesFromCode(input)
+      : await addSourcesFromUrl(input, description);
+    msg.value = importResultText(result);
+    typeFilter.value = result.added[0]?.type ?? "comic";
+    if (/^[{[]/.test(input)) addUrl.value = "";
+    refresh();
+  } catch (e) {
+    msg.value = e instanceof Error ? e.message : String(e);
+  } finally { busy.value = false; }
+}
+
+/** 从文件导入：.json 书源/合集、.js 漫画源都认，批量报数 */
+async function addByFile(ev: Event) {
+  const input = ev.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  busy.value = true; msg.value = "";
+  try {
+    const text = await file.text();
+    const result = addSourcesFromCode(text);
+    msg.value = importResultText(result);
+    typeFilter.value = result.added[0]?.type ?? "comic";
     refresh();
   } catch (e) {
     msg.value = e instanceof Error ? e.message : String(e);
@@ -635,15 +657,24 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
     </div>
 
     <div v-if="addOpen" class="src-add-panel">
-      <div class="manager-row">
-        <input v-model="addUrl" type="url" placeholder="粘贴单个源 .js 文件的 URL" />
-        <button class="btn-tonal manager-add-btn" :disabled="busy" @click="addByUrl(addUrl, undefined, true)">添加源</button>
+      <textarea
+        v-model="addUrl" class="src-add-input" rows="3"
+        placeholder="粘贴源 URL，或阅读书源 JSON / 书源合集（数组）批量导入"
+      ></textarea>
+      <div class="src-add-actions">
+        <button class="btn-tonal manager-add-btn" :disabled="busy" @click="addByUrl(addUrl, undefined, true)">
+          {{ busy ? "导入中…" : "添加 / 导入" }}
+        </button>
+        <label class="btn-tonal manager-add-btn src-file-btn">
+          从文件导入
+          <input type="file" accept=".json,.js,.txt" hidden @change="addByFile" />
+        </label>
       </div>
       <button class="src-repo-link" @click="emit('goRepo')">
-        <Icon name="globe" :size="18" />去插件仓库浏览安装
+        <Icon name="globe" :size="18" />去插件仓库浏览安装（漫画源和小说书源都能装）
         <Icon name="chevronRight" :size="16" />
       </button>
-      <p class="manager-note">只添加可信来源的源。</p>
+      <p class="manager-note">漫画源（Venera JS）和小说书源（阅读/Legado JSON）都能加；合集一次批量导入，同地址自动覆盖。只添加可信来源的源。</p>
     </div>
 
     <p v-if="msg" class="manager-msg">{{ msg }}</p>
@@ -921,6 +952,17 @@ onBeforeUnmount(() => { document.removeEventListener("click", onDocClick); unreg
 </template>
 
 <style scoped>
+/* 批量导入面板：粘贴合集/文件导入 */
+.src-add-input {
+  width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px;
+  border: 1px solid var(--outline); border-radius: 14px;
+  background: var(--surface); color: var(--text);
+  padding: 10px 12px; font: inherit; font-size: 13.5px; line-height: 1.5;
+}
+.src-add-input:focus { border-color: var(--primary); outline: none; }
+.src-add-input::placeholder { color: var(--muted); }
+.src-add-actions { display: flex; gap: 10px; margin-top: 10px; }
+.src-add-actions .manager-add-btn { flex: 1; text-align: center; cursor: pointer; }
 /* 分组/校验新增样式（style.css 由其他批维护，这里自带 scoped） */
 .src-toolbar { display: flex; align-items: center; gap: 8px; }
 .src-check-toggle {

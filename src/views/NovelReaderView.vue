@@ -175,7 +175,23 @@ function wrapPara(text: string, para: number, width: number): NovelLine[] {
   else lines[lines.length - 1].last = true;
   return lines;
 }
+/* 自定义字体从 IndexedDB 异步加载：加载完成前 canvas 按回退字体测宽断行，
+ * 字体到位后字宽变了、行还按旧宽度排，字就跑位/溢出（酷安反馈）。
+ * 加载完成 bump 一次让 pages 重算重分页；切字体同理。 */
+const fontReadyTick = ref(0);
+watch(
+  () => [settings.fontFamily, settings.customFontName] as const,
+  ([family, name]) => {
+    if (family === "custom") {
+      void ensureCustomFontLoaded(name).then((ok) => { if (ok) fontReadyTick.value++; });
+    } else {
+      fontReadyTick.value++;
+    }
+  },
+  { immediate: true },
+);
 const pages = computed<NovelLine[][]>(() => {
+  void fontReadyTick.value;
   const width = Math.min(viewport.value.w, 720) - settings.margin * 2;
   const linePx = settings.fontSize * settings.lineHeight;
   const gapPx = settings.paraGap * settings.fontSize;
@@ -1286,7 +1302,6 @@ onMounted(() => {
   document.addEventListener("selectionchange", onSelectionChange);
   window.addEventListener("keydown", onKeydown); window.addEventListener("native-volume-key", onNativeVolumeKey); window.addEventListener("resize", onResize); tickClock();
   void setNativeOrientation(settings.orientation);
-  if (settings.fontFamily === "custom") void ensureCustomFontLoaded(settings.customFontName);
   if (settings.bgMode === "image") void ensureNovelBgLoaded(settings.bgImageName); clockTimer=setInterval(tickClock,30000);
   document.addEventListener("visibilitychange", onVisibility);
   syncImmersive();

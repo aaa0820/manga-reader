@@ -780,7 +780,7 @@ onMounted(() => {
           </button>
         </div>
 
-        <div v-if="onShelf && store.categories.length" class="detail-categories">
+        <div v-if="!isNovel && onShelf && store.categories.length" class="detail-categories">
           <span class="detail-categories-label">分类</span>
           <button
             v-for="c in store.categories" :key="c.id"
@@ -789,7 +789,8 @@ onMounted(() => {
           >{{ c.name }}{{ c.hidden ? " · 隐藏" : "" }}</button>
         </div>
 
-        <!-- 章节 -->
+        <!-- 章节（仅漫画；小说走上方目录卡的 NovelTocPage，详情页不再重复摊列表） -->
+        <template v-if="!isNovel">
         <div class="detail-ch-head">
           <h2>共 {{ chapters.length }} 章</h2>
           <span v-if="unreadCount && progress" class="detail-ch-sub">{{ unreadCount }} 话未读</span>
@@ -821,7 +822,7 @@ onMounted(() => {
           <button v-for="(g, gi) in chapterGroups" :key="g.label"
             :class="{ active: gi === activeGroup }" @click="chapterGroup = gi">{{ g.label }}</button>
         </div>
-        <div v-if="chapters.length" class="detail-ch-list" :class="{ 'novel-ch-list': isNovel }">
+        <div v-if="chapters.length" class="detail-ch-list">
           <button
             v-for="c in visibleChapters"
             :key="c.id"
@@ -870,6 +871,8 @@ onMounted(() => {
             </span>
           </button>
         </div>
+
+        </template>
 
         <!-- 建议：同源 explore 推荐，标注分区名 -->
         <template v-if="recommendations.length && !isNovel">

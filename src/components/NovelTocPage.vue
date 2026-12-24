@@ -29,6 +29,15 @@ const emit = defineEmits<{
 }>();
 
 const query = ref("");
+/* 正序/倒序：默认正序（旧→新），选择持久化；详情页下方列表已撤，顺序切换只在这里 */
+const ORDER_KEY = "novelTocReversed";
+const reversed = ref((() => {
+  try { return localStorage.getItem(ORDER_KEY) === "1"; } catch { return false; }
+})());
+function toggleOrder() {
+  reversed.value = !reversed.value;
+  try { localStorage.setItem(ORDER_KEY, reversed.value ? "1" : "0"); } catch { /* 静默 */ }
+}
 const tab = ref<"toc" | "bookmark">("toc");
 const listEl = ref<HTMLElement | null>(null);
 const toast = ref("");
@@ -77,11 +86,12 @@ function refreshCached() {
   cachedIds.value = s;
 }
 
-const tocChapters = computed(() =>
-  props.chapters
+const tocChapters = computed(() => {
+  const list = props.chapters
     .map((c, i) => ({ c, i }))
-    .filter(({ c }) => !query.value || c.title.includes(query.value)),
-);
+    .filter(({ c }) => !query.value || c.title.includes(query.value));
+  return reversed.value ? list.reverse() : list;
+});
 const myBookmarks = computed(() =>
   bookBookmarks(props.sourceId, props.mangaId).filter(
     (b) =>
@@ -119,6 +129,7 @@ onBeforeUnmount(() => {
       <button aria-label="返回" @click="emit('close')"><Icon name="back" :size="22" /></button>
       <strong>目录</strong><span class="spacer"></span>
       <span class="novel-toc-count">共 {{ chapters.length }} 章</span>
+      <button v-if="chapters.length > 1" class="novel-toc-order" :aria-label="reversed ? '当前倒序，点按切正序' : '当前正序，点按切倒序'" @click="toggleOrder">{{ reversed ? "倒序" : "正序" }}</button>
     </div>
     <div class="novel-toc-search"><Icon name="search" :size="18" />
       <input v-model="query" placeholder="搜索" aria-label="搜索目录或书签"></div>
@@ -167,6 +178,7 @@ onBeforeUnmount(() => {
 .novel-toc-head button{border:0;background:transparent;color:inherit;display:flex}
 .novel-toc-head .spacer{flex:1}
 .novel-toc-count{font-size:13px;color:var(--muted,#888)}
+.novel-toc-order{border:0;background:var(--surface,#fff);color:inherit;border-radius:999px;padding:6px 14px;font-size:13px;font-weight:600}
 .novel-toc-search{margin:0 16px;display:flex;align-items:center;gap:8px;background:var(--surface,#fff);border-radius:14px;padding:11px 14px;color:var(--muted,#888)}
 .novel-toc-search input{flex:1;border:0;background:transparent;color:var(--text,#111);font-size:15px;outline:none;min-width:0}
 .novel-toc-tab{margin:12px 16px 0;background:var(--surface,#fff);border-radius:14px;padding:5px;display:flex}

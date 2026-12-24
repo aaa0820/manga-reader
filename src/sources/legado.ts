@@ -70,18 +70,59 @@ export interface LegadoSourceJson {
 
 /** 判断一段文本是不是 Legado 书源 JSON（单个对象或数组取第一个文本源） */
 export function parseLegadoJson(code: string): LegadoSourceJson | null {
+  return parseLegadoJsonList(code)?.sources[0] ?? null;
+}
+
+export interface LegadoImportParse {
+  /** 可导入的文本书源（bookSourceType 缺省或 0） */
+  sources: LegadoSourceJson[];
+  /** 数组里不是书源对象/缺名称或地址的条目数 */
+  invalid: number;
+  /** 非文本书源（音频/图片/文件）条目数，本宿主不支持、跳过 */
+  skippedType: number;
+  /** 原始条目总数（单个对象为 1） */
+  total: number;
+}
+
+/**
+ * 解析 Legado 书源导入文本：单个对象、书源合集数组都认。
+ * 此前只取数组第一条，合集粘贴/合集 URL 导入只进一个源（酷安反馈），
+ * 现批量导入全部。不是书源 JSON 返回 null（交给 JS 源解析）。
+ */
+export function parseLegadoJsonList(code: string): LegadoImportParse | null {
   const t = code.trim();
   if (!t.startsWith("{") && !t.startsWith("[")) return null;
+  let parsed: AnyObj;
   try {
-    const parsed = JSON.parse(t) as AnyObj;
-    const list = Array.isArray(parsed) ? parsed : [parsed];
-    const hit = list.find(
-      (x) => x && typeof x.bookSourceName === "string" && typeof x.bookSourceUrl === "string",
-    );
-    return hit ?? null;
+    parsed = JSON.parse(t) as AnyObj;
   } catch {
     return null;
   }
+  // 少数合集包一层 {data:[...]} / {sources:[...]}
+  if (!Array.isArray(parsed) && parsed && typeof parsed === "object") {
+    const inner = [parsed.data, parsed.sources, parsed.bookSources]
+      .find((x) => Array.isArray(x) && x.some((y: AnyObj) => y?.bookSourceUrl));
+    if (inner) parsed = inner;
+  }
+  const list = Array.isArray(parsed) ? parsed : [parsed];
+  const sources: LegadoSourceJson[] = [];
+  let invalid = 0;
+  let skippedType = 0;
+  for (const x of list) {
+    if (!x || typeof x !== "object"
+      || typeof x.bookSourceName !== "string" || !x.bookSourceName.trim()
+      || typeof x.bookSourceUrl !== "string" || !x.bookSourceUrl.trim()) {
+      invalid++;
+      continue;
+    }
+    if (typeof x.bookSourceType === "number" && x.bookSourceType !== 0) {
+      skippedType++;
+      continue;
+    }
+    sources.push(x as LegadoSourceJson);
+  }
+  if (!sources.length && !skippedType) return null;
+  return { sources, invalid, skippedType, total: list.length };
 }
 
 /* ---------- 规则引擎 ---------- */

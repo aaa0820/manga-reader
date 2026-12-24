@@ -74,14 +74,17 @@ export function rememberSourceRepo(url: string, entries?: RepoEntry[]): SavedSou
   const s = loadState();
   const u = url.trim();
   if (!u) return s.repos;
+  // Legado 合集条目内嵌书源 JSON，缓存只留元信息防撑爆 localStorage；
+  // 进仓库页会后台刷新，刷新后条目恢复可装
+  const cached = entries?.map(({ legado: _legado, ...rest }) => rest);
   const existing = s.repos.find((r) => r.url === u);
   if (existing) {
     if (entries) {
-      existing.entries = entries;
+      existing.entries = cached;
       existing.updatedAt = Date.now();
     }
   } else {
-    s.repos.push({ url: u, entries, updatedAt: entries ? Date.now() : undefined });
+    s.repos.push({ url: u, entries: cached, updatedAt: entries ? Date.now() : undefined });
   }
   s.currentUrl = u;
   saveState();

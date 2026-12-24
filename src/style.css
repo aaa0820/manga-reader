@@ -4625,9 +4625,6 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 .novel-intro-card p{margin:0}
 .novel-intro-card p.clamped{display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
 .novel-intro-card button{border:0;background:transparent;color:var(--detail-accent);font-weight:700;padding:8px 0 0}
-.detail-ch-list.novel-ch-list{flex-direction:column;flex-wrap:nowrap;gap:8px}
-.detail-ch-list.novel-ch-list .detail-ch-item{width:100%;border-radius:14px;justify-content:flex-start;background:color-mix(in srgb,rgb(var(--detail-rgb)) 13%,var(--surface));border-color:rgba(var(--detail-rgb),0.16)}
-.detail-ch-list.novel-ch-list .detail-ch-item.current{background:color-mix(in srgb,rgb(var(--detail-rgb)) 26%,var(--surface));border-color:rgba(var(--detail-rgb),0.45)}
 .novel-detail-bottom{position:fixed;left:0;right:0;bottom:0;z-index:20;display:flex;gap:14px;padding:12px 18px calc(14px + var(--safe-bottom));background:color-mix(in srgb,var(--bg) 72%,transparent);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
 .novel-detail-bottom button{flex:1;height:50px;border:0;border-radius:16px;font-size:16px;font-weight:750}
 .novel-detail-bottom .shelf{background:color-mix(in srgb,rgb(var(--detail-rgb)) 24%,var(--surface));color:var(--text)}
@@ -4729,14 +4726,14 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 @media (min-width:720px){.manga-detail-page .manga-detail-hero{height:clamp(460px,60vh,660px)}}
 
 /* 章节胶囊固定两列等宽：此前 flex-wrap 按内容宽排，三位数话号超半宽就独占一排，
-   出现有的一个有的两个。改 grid 两列，标题单行截断，下载钮固定不挤。小说整行列表不变。 */
-.detail-ch-list:not(.novel-ch-list){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
-.detail-ch-list:not(.novel-ch-list) .detail-ch-item{width:100%;min-width:0;box-sizing:border-box}
-.detail-ch-list:not(.novel-ch-list) .detail-ch-main{flex:1 1 auto;min-width:0}
+   出现有的一个有的两个。改 grid 两列，标题单行截断，下载钮固定不挤。 */
+.detail-ch-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.detail-ch-list .detail-ch-item{width:100%;min-width:0;box-sizing:border-box}
+.detail-ch-list .detail-ch-main{flex:1 1 auto;min-width:0}
 .detail-ch-title-text{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.detail-ch-list:not(.novel-ch-list) .detail-ch-title{max-width:none;min-width:0}
-.detail-ch-list:not(.novel-ch-list) .detail-ch-sub2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.detail-ch-list:not(.novel-ch-list) .detail-ch-download{flex:none}
+.detail-ch-list .detail-ch-title{max-width:none;min-width:0}
+.detail-ch-list .detail-ch-sub2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.detail-ch-list .detail-ch-download{flex:none}
 
 /* 小说详情头部对齐：此前 align-items:flex-end 底对齐，右侧（长标题+标签）比封面高，
    封面被压下沉、标题高出封面顶。改顶对齐：封面顶与标题顶同线；
@@ -5436,6 +5433,8 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 /* ---------- 小说详情参考图 1比1（2026-12-23）：全幅封面 hero + 左封面卡右信息列
    + 字数/标签深色胶囊 + 三卡 + 简介卡 + 底部双钮，底色随封面取色 ---------- */
 .novel-detail-page{
+  /* 下方目录撤掉后内容可能不满屏：底色渐变须铺满整屏，不露白底 */
+  min-height:100dvh;
   background:
     linear-gradient(180deg, rgba(var(--detail-rgb),.55), rgba(var(--detail-rgb),.80) 52%, rgba(var(--detail-rgb),.90)),
     var(--bg);
@@ -5536,3 +5535,12 @@ input, textarea, select { font-size: 14px; line-height: 1.4; }
 :root[data-theme="dark"] .novel-detail-page .novel-detail-cards button{background:color-mix(in srgb,rgb(var(--detail-rgb)) 30%,var(--surface))}
 :root[data-theme="dark"] .novel-detail-page .novel-intro-card{background:color-mix(in srgb,rgb(var(--detail-rgb)) 24%,var(--surface))}
 :root[data-theme="dark"] .novel-detail-page .novel-detail-bottom .shelf{background:color-mix(in srgb,rgb(var(--detail-rgb)) 34%,var(--surface))}
+
+/* 插件仓库一键批量安装（书源合集） */
+.repo-install-all { width: 100%; justify-content: center; margin-top: 12px; }
+
+/* 切源弹层分组标题（源管理分组在切换处同步显示） */
+.source-sheet-group {
+  margin: 12px 4px 2px; font-size: 12.5px; font-weight: 700; color: var(--muted);
+}
+.source-sheet-group:first-child { margin-top: 2px; }

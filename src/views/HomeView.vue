@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from "vue";
-import { listSources } from "../sources";
+import { displayGroupsOf, listSources, UNGROUPED } from "../sources";
+import { loadStoredSources } from "../sources/venera";
+import { loadGroupOverrides } from "../sourceCheck";
 import { ACCENTS, homeSourceIdFor, settings, setAccent, setContentMode, setHomeSource, setTheme } from "../store";
 import type { MangaSummary } from "../types";
 import MangaCard from "../components/MangaCard.vue";
@@ -20,6 +22,30 @@ const emit = defineEmits<{
 }>();
 
 const sources = computed(() => listSources(settings.contentMode));
+/**
+ * 切源弹层按分组展示（源管理里分好的组在这里也要看得见、找得到）：
+ * 此前弹层是平铺列表，分组信息完全不显示，用户反馈「分类后在切换
+ * 那边不显示」。多分组源在每个组出现；没有命名分组时保持平铺。
+ */
+const pickerGroups = computed(() => {
+  const overrides = loadGroupOverrides();
+  const storedByKey = new Map(loadStoredSources().map((x) => [x.key, x]));
+  const groups = new Map<string, typeof sources.value>();
+  for (const src of sources.value) {
+    const stored = storedByKey.get(src.id.replace(/^venera:/, ""));
+    const names = stored ? displayGroupsOf(stored, overrides) : [UNGROUPED];
+    for (const g of names) {
+      const list = groups.get(g) ?? [];
+      list.push(src);
+      groups.set(g, list);
+    }
+  }
+  const named = [...groups.keys()].some((g) => g !== UNGROUPED);
+  if (!named) return [{ name: "", list: sources.value }];
+  return [...groups.entries()]
+    .sort(([a], [b]) => (a === UNGROUPED ? 1 : b === UNGROUPED ? -1 : a.localeCompare(b, "zh")))
+    .map(([name, list]) => ({ name, list }));
+});
 const allSourceCount = computed(() => listSources().length);
 const isNovel = computed(() => settings.contentMode === "novel");
 const modeLabel = computed(() => isNovel.value ? "小说" : "漫画");
@@ -418,9 +444,11 @@ onMounted(() => {
           </button>
         </div>
         <div class="source-sheet-list">
+          <template v-for="g in pickerGroups" :key="g.name || 'all'">
+          <p v-if="g.name" class="source-sheet-group">{{ g.name }} · {{ g.list.length }}</p>
           <button
-            v-for="s in sources"
-            :key="s.id"
+            v-for="s in g.list"
+            :key="`${g.name}:${s.id}`"
             class="source-sheet-item"
             :class="{ active: s.id === current?.id, dim: !s.explore?.length }"
             @click="pickSource(s.id)"
@@ -433,6 +461,7 @@ onMounted(() => {
             </span>
             <Icon v-if="s.id === current?.id" name="check" :size="22" class="source-sheet-check" />
           </button>
+          </template>
         </div>
       </section>
     </div>

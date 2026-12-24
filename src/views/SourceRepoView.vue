@@ -3,7 +3,8 @@ import { computed, onMounted, ref } from "vue";
 import Icon from "../components/Icon.vue";
 import { bumpSources, removeFromSourceOrder } from "../sources";
 import {
-  addSourceFromUrl, fetchRepoIndex, loadStoredSources, removeStoredSource,
+  addSourcesFromCode, addSourcesFromUrl, fetchRepoIndex, importResultText,
+  loadStoredSources, removeStoredSource,
   repoEntryUrl, type RepoEntry, type StoredSource,
 } from "../sources/venera";
 import {
@@ -90,7 +91,7 @@ function deleteCurrentRepo() {
 
 async function addRepo() {
   const url = newRepoUrl.value.trim();
-  if (!url) { msg.value = "先粘贴源配置库 index.json 的 URL"; return; }
+  if (!url) { msg.value = "先粘贴源库 index.json 或阅读书源合集的 URL"; return; }
   savedRepos.value = [...rememberSourceRepo(url)]; // 先保存，加载失败也不用重输
   currentUrl.value = url;
   newRepoUrl.value = "";
@@ -159,14 +160,35 @@ async function install(e: RepoEntry) {
   installing.value = id;
   msg.value = "";
   try {
-    const added = await addSourceFromUrl(repoEntryUrl(currentUrl.value, e), e.description);
-    msg.value = `已安装「${added.name}」v${added.version}`;
+    const result = e.legado
+      ? addSourcesFromCode(JSON.stringify(e.legado), currentUrl.value)
+      : await addSourcesFromUrl(repoEntryUrl(currentUrl.value, e), e.description);
+    msg.value = importResultText(result).replace("已添加源", "已安装").replace("已更新源", "已更新");
     refreshStored();
   } catch (err) {
     msg.value = err instanceof Error ? err.message : String(err);
   } finally {
     installing.value = null;
   }
+}
+
+/** 一键安装当前筛选下全部未装条目（书源合集不用一个一个点） */
+async function installAllVisible() {
+  if (installing.value) return;
+  const targets = visibleEntries.value.filter((e) => stateOf(e) === "install");
+  if (!targets.length) { msg.value = "当前列表没有未安装的源"; return; }
+  installing.value = "__all__";
+  let ok = 0; let fail = 0;
+  for (const e of targets) {
+    try {
+      if (e.legado) addSourcesFromCode(JSON.stringify(e.legado), currentUrl.value);
+      else await addSourcesFromUrl(repoEntryUrl(currentUrl.value, e), e.description);
+      ok++;
+    } catch { fail++; }
+  }
+  installing.value = null;
+  msg.value = `批量安装完成：成功 ${ok} 个${fail ? `，失败 ${fail} 个` : ""}`;
+  refreshStored();
 }
 
 const confirmUninstallId = ref<string | null>(null);
@@ -221,7 +243,7 @@ onMounted(() => {
     </div>
 
     <div v-if="addOpen" class="repo-add">
-      <input v-model="newRepoUrl" type="url" placeholder="粘贴你的源配置库 index.json 地址" />
+      <input v-model="newRepoUrl" type="url" placeholder="粘贴源库 index.json 或阅读书源合集地址" />
       <button class="btn-tonal repo-add-btn" @click="addRepo">添加源库</button>
     </div>
 
@@ -248,7 +270,7 @@ onMounted(() => {
           </span>
         </div>
       </template>
-      <p v-else class="repo-empty">软件不内置源库。粘贴你自己的源配置库 index.json 地址，点「添加源库」。</p>
+      <p v-else class="repo-empty">软件不内置源库。粘贴你自己的源库 index.json，或阅读书源合集地址，漫画源和小说书源都能装。</p>
 
       <p class="repo-installed-note">
         已安装：漫画源 {{ installedCounts.comic }} · 小说书源 {{ installedCounts.novel }}（在源管理查看）
@@ -263,6 +285,12 @@ onMounted(() => {
         placeholder="搜索扩展名称" :disabled="!entries.length"
       />
 
+      <button
+        v-if="visibleEntries.some((e) => stateOf(e) === 'install')"
+        class="btn-tonal repo-install-all" :disabled="installing !== null"
+        @click="installAllVisible"
+      >{{ installing === "__all__" ? "批量安装中…" : `一键安装当前列表未装的 ${visibleEntries.filter((e) => stateOf(e) === "install").length} 个` }}</button>
+
       <p v-if="msg" class="manager-msg repo-msg">{{ msg }}</p>
 
       <div v-if="visibleEntries.length" class="repo-list">
@@ -270,7 +298,7 @@ onMounted(() => {
           <div class="repo-item-main">
             <span class="repo-item-name">{{ e.name }}</span>
             <small :class="{ 'repo-item-installed': stateOf(e) !== 'install' }">
-              v{{ e.version ?? "?" }}<template v-if="stateOf(e) === 'uninstall'"> · 已安装</template><template v-else-if="stateOf(e) === 'update'"> · 有更新（已装 v{{ installedOf(e)?.version }}）</template><template v-else-if="e.description"> · {{ e.description }}</template>
+              <template v-if="e.version">v{{ e.version }}</template><template v-else>阅读书源</template><template v-if="stateOf(e) === 'uninstall'"> · 已安装</template><template v-else-if="stateOf(e) === 'update'"> · 有更新（已装 v{{ installedOf(e)?.version }}）</template><template v-else-if="e.description"> · {{ e.description }}</template>
             </small>
           </div>
           <button
